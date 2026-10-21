@@ -1,0 +1,160 @@
+"""Prompt assembly for image generation.
+
+Every request names each attached image by number and says what it is for. Approved
+references are the source of truth; the prompt tells the model to copy them rather
+than reinterpret them. Cut-out drawings (characters, props) come back on a transparent
+background, or a flat key color the studio removes, so they composite onto separate layers.
+"""
+
+from . import model
+
+HOUSE_STYLE = (
+    "High-end Japanese animation production quality: confident clean line art with consistent line weight, "
+    "flat cel coloring with one hard-edged shadow tone and sparing highlights, accurate anatomy and perspective, "
+    "on-model proportions."
+)
+
+
+def _style_line(project: dict | None, style_asset: dict | None) -> str:
+    parts = [HOUSE_STYLE]
+    if project and project.get("description"):
+        parts.append(f"Project look: {project['description']}")
+    if style_asset:
+        parts.append(f"Art style: {style_asset['name']}. {style_asset.get('description', '')}".strip())
+    return " ".join(parts)
+
+
+def _cutout_rule(key_color: str) -> str:
+    return (
+        "Background: fully transparent (alpha) around the subject. If you cannot produce transparency, use a "
+        f"perfectly flat, uniform {key_color} background with no gradient, texture, floor, cast shadow or "
+        f"vignette, and never use {key_color} anywhere on the subject."
+    )
+
+
+def image_list(images: list) -> str:
+    lines = [f"Image {i + 1}: {img['label']}" for i, img in enumerate(images)]
+    return "Attached images, in order:\n" + "\n".join(lines) if lines else "No images are attached."
+
+
+def reference_view(asset: dict, view: str, images: list, parents: list, project=None, style=None,
+                   direction: str = "", note: str = "") -> str:
+    """Prompt for one view of a reference sheet. `images` were chosen by the caller (with labels)."""
+    spec = model.view_spec(asset["kind"], view)
+    kind = asset["kind"]
+    lines = [f"Create one reference image for an animation production library: {asset['name']} ({kind})."]
+    if kind == "character":
+        lines.append(
+            "Draw the character's base body design wearing only plain, neutral, close-fitting gray underwear "
+            "(sports top and briefs or equivalent) so the body, proportions, skin, face and hair can be reused under "
+            "any outfit. No other clothing, shoes or accessories."
+        )
+    if kind == "composite":
+        names = ", ".join(f"{p['name']} ({p['kind']})" for p in parents)
+        lines.append(
+            f"This is a combination of existing approved designs: {names}. Dress the character exactly as the "
+            "outfit and accessory references show. The person's face, hair, skin, body proportions and height must "
+            "match the character references exactly; the garments must match their references in cut, color, "
+            "pattern, trim and fit. Do not invent new garments or details."
+        )
+    if kind == "environment" and parents:
+        lines.append("This is a variation of the referenced location: keep its architecture, layout, materials and "
+                     "palette recognizable while applying the changes described below.")
+    lines.append(f"Design description: {asset.get('description') or asset['name']}")
+    if asset.get("body") and kind in ("character", "composite"):
+        b = asset["body"]
+        lines.append(f"Body: about {b.get('height_m', 1.7):.2f} m tall; head size factor {b.get('head_scale', 1.0):.2f} "
+                     "relative to realistic proportions.")
+    lines.append(f"View: {spec[2] if spec else view}.")
+    if kind in model.CUTOUT_KINDS:
+        lines.append("Even, neutral studio lighting. Center the subject with a small margin; show the whole subject "
+                     "unless the view is a bust.")
+        lines.append(_cutout_rule(asset.get("key_color", "#00ff00")))
+    else:
+        lines.append("Fill the whole frame. Landscape composition.")
+    if images:
+        lines.append(image_list(images))
+        lines.append("Treat approved references as the source of truth for identity and design. Keep every detail "
+                     "consistent with them; change only the viewpoint requested.")
+    lines.append(_style_line(project, style))
+    if direction:
+        lines.append(f"Additional direction: {direction}")
+    if note:
+        lines.append(f"Correct these problems from the previous attempt: {note}")
+    lines.append("Output exactly one image. No text, labels, watermark, grid or turnaround collage.")
+    return "\n\n".join(lines)
+
+
+GUIDE_EXPLAINER = (
+    "The pose guide is a mannequin rendered from the exact shot camera. Its limbs on the character's own left side "
+    "are blue, on the right side red, and the torso is gray. The sphere is the head; the small cone and the "
+    "lighter face disc show where the face points. Match the pose, body scale, position on the canvas and camera "
+    "angle exactly, but never draw the mannequin, its colors or the floor grid."
+)
+
+
+def cel_drawing(subject: dict, shot: dict, frame: int, images: list, *, mode: str, expression: str = "",
+                t: float | None = None, project=None, style=None, direction: str = "", note: str = "",
+                size=(1536, 1024)) -> str:
+    """Prompt for a character drawing on a cel layer. mode: 'key' or 'inbetween'."""
+    seconds = frame / max(1, shot.get("fps", 24))
+    lines = []
+    if mode == "inbetween":
+        pct = round((t or 0.5) * 100)
+        lines.append(
+            f"Draw the in-between animation drawing of {subject['name']} for frame {frame} "
+            f"({seconds:.2f} s) of the shot \"{shot['name']}\". It sits {pct}% of the way from the start drawing to "
+            "the end drawing. Every line must belong to the same character model as those two drawings: identical "
+            "design, colors, line weight, lighting and size. Move only what the motion requires, following the pose "
+            "guide for the exact position of every body part. Keep clothing folds, hair and accessories continuous "
+            "between the two drawings."
+        )
+    else:
+        lines.append(
+            f"Draw the key animation drawing of {subject['name']} for frame {frame} ({seconds:.2f} s) of the shot "
+            f"\"{shot['name']}\"."
+        )
+    if shot.get("action"):
+        lines.append(f"What happens in this shot: {shot['action']}")
+    if expression:
+        lines.append(f"Facial expression: {expression}.")
+    lines.append(f"Character design: {subject.get('description') or subject['name']}")
+    lines.append(GUIDE_EXPLAINER)
+    lines.append(image_list(images))
+    lines.append(
+        f"Canvas: {size[0]}x{size[1]} landscape, the same framing as the pose guide, so the drawing lines up "
+        "with the background when layered. Draw only this character, nothing else: no background, no other "
+        "characters, no props unless they are worn or held."
+    )
+    lines.append(_cutout_rule(subject.get("key_color", "#00ff00")))
+    lines.append(_style_line(project, style))
+    if direction:
+        lines.append(f"Additional direction: {direction}")
+    if note:
+        lines.append(f"Correct these problems from the previous attempt: {note}")
+    lines.append("Output exactly one image. No text, labels or watermark.")
+    return "\n\n".join(lines)
+
+
+def background(shot: dict, images: list, env: dict | None, project=None, style=None, direction: str = "",
+               note: str = "", size=(1536, 1024)) -> str:
+    lines = [f"Paint the background plate for the shot \"{shot['name']}\"."]
+    if env:
+        lines.append(f"Location: {env['name']}. {env.get('description', '')}")
+    if shot.get("action"):
+        lines.append(f"Shot context (do not draw the characters): {shot['action']}")
+    lines.append(
+        "The layout guide shows the shot camera's exact viewpoint: the floor grid gives the ground plane and "
+        "horizon, and gray blocks mark where set pieces stand. Match that perspective, horizon height and "
+        "placement exactly, but paint finished scenery instead of the blocks and never draw the grid. Leave the "
+        "space where characters will stand clear and believable. No people or animals."
+    )
+    lines.append(image_list(images))
+    lines.append(f"Canvas: {size[0]}x{size[1]} landscape, fill the whole frame, painted anime background art.")
+    lines.append(_style_line(project, style))
+    if direction:
+        lines.append(f"Additional direction: {direction}")
+    if note:
+        lines.append(f"Correct these problems from the previous attempt: {note}")
+    lines.append("Output exactly one image. No text, labels or watermark.")
+    return "\n\n".join(lines)

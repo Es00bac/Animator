@@ -1,0 +1,48 @@
+"""Locations and default settings."""
+
+import os
+from pathlib import Path
+
+HOST = os.environ.get("ANIMATOR_HOST", "127.0.0.1")
+PORT = int(os.environ.get("ANIMATOR_PORT", "8765"))
+ROOT = Path(__file__).resolve().parent.parent
+WEB_DIR = ROOT / "web"
+
+
+def data_dir() -> Path:
+    base = os.environ.get("ANIMATOR_HOME")
+    if base:
+        return Path(base).expanduser()
+    xdg = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    return Path(xdg) / "animator"
+
+
+def server_url() -> str:
+    return os.environ.get("ANIMATOR_URL", f"http://{HOST}:{PORT}")
+
+
+# Settings stored in the database override these.
+DEFAULT_SETTINGS = {
+    # Codex image worker. The model and effort go to the Codex app-server; an empty
+    # value leaves the choice to the user's own ~/.codex/config.toml.
+    "codex_model": "gpt-6.1-sol",
+    "codex_effort": "max",
+    "codex_command": "codex",
+    "image_workers": 1,          # parallel Codex image turns (each counts against plan limits)
+    "queue_paused": False,
+    # Director agents that operate the studio through MCP tools.
+    "director_backend": "claude",  # "claude" or "codex"
+    "director_model": "",           # empty = the CLI's own default
+    "claude_command": "claude",
+    "max_directors": 2,
+    # Who must approve generated images before they become sources of truth.
+    # "human": wait for the user; "agent": a director may approve; "auto": approve on arrival.
+    "review_policy": {
+        "reference": "human",
+        "key": "human",
+        "inbetween": "agent",
+        "background": "human",
+    },
+    # Generation canvas. GPT image sizes: 1536x1024, 1024x1024, 1024x1536.
+    "gen_size": [1536, 1024],
+}

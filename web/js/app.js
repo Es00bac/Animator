@@ -1,0 +1,234 @@
+// Studio shell: shared state (ctx), selection, live events, tabs and module mounting.
+import { api, listen } from './api.js';
+import { el, toast, modal, form } from './ui.js';
+
+const ctx = {
+  api,
+  state: {
+    overview: null,     // /api/state
+    assets: [],         // library
+    project: null,      // current project (with shot_docs)
+    shot: null,         // current shot document
+    drawings: [],       // drawings of the current shot
+    jobs: [],           // recent jobs (all statuses)
+    notes: [],          // notes of the current shot
+    agents: [],
+    frame: 0,           // playhead
+    playing: false,
+    selection: { assetId: null, castId: null, layerId: null, jobId: null, noteId: null },
+  },
+  _handlers: {},
+  // Local pub/sub between modules. Events: 'frame', 'select', 'shot', 'assets', 'drawings', 'jobs',
+  // 'notes', 'agents', 'overview', 'event' (raw studio event), 'tab' ({area, tab}).
+  on(name, fn) { (this._handlers[name] ||= []).push(fn); },
+  emit(name, data) { (this._handlers[name] || []).forEach((fn) => { try { fn(data); } catch (e) { console.error(e); } }); },
+  setFrame(f) {
+    const shot = this.state.shot;
+    const max = shot ? shot.duration - 1 : 0;
+    const v = Math.max(0, Math.min(max, Math.round(f)));
+    if (v === this.state.frame) return;
+    this.state.frame = v;
+    this.emit('frame', v);
+  },
+  select(kind, id) {
+    this.state.selection[kind] = id;
+    this.emit('select', { kind, id });
+  },
+  showTab(area, tab) {
+    document.querySelectorAll(`[data-tabs="${area}"] button`).forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+    const parent = document.querySelector(`[data-tabs="${area}"]`).parentElement;
+    parent.querySelectorAll(':scope > [data-pane]').forEach((p) => p.classList.toggle('active', p.dataset.pane === tab));
+    this.emit('tab', { area, tab });
+  },
+  toast, modal, form, el,
+  async refresh(what) {
+    const s = this.state;
+    try {
+      if (what === 'overview' || what === 'all') { s.overview = await api.get('/api/state'); s.agents = s.overview.agents; this.emit('overview', s.overview); this.emit('agents', s.agents); }
+      if (what === 'assets' || what === 'all') { s.assets = await api.get('/api/assets'); this.emit('assets', s.assets); }
+      if (what === 'jobs' || what === 'all') { s.jobs = await api.get('/api/jobs?limit=400'); this.emit('jobs', s.jobs); }
+      if ((what === 'project' || what === 'all') && s.project) { s.project = await api.get(`/api/projects/${s.project.id}`); this.emit('project', s.project); }
+      if ((what === 'shot' || what === 'all') && s.shot) { s.shot = await api.get(`/api/shots/${s.shot.id}`); this.emit('shot', s.shot); }
+      if ((what === 'drawings' || what === 'all') && s.shot) { s.drawings = await api.get(`/api/shots/${s.shot.id}/drawings`); this.emit('drawings', s.drawings); }
+      if ((what === 'notes' || what === 'all') && s.shot) { s.notes = await api.get(`/api/notes?shot=${s.shot.id}`); this.emit('notes', s.notes); }
+    } catch (e) { console.error(e); }
+  },
+  async openProject(id) {
+    if (!id) { this.state.project = null; this.emit('project', null); return this.openShot(null); }
+    this.state.project = await api.get(`/api/projects/${id}`);
+    localStorage.setItem('animator.project', id);
+    this.emit('project', this.state.project);
+    const last = localStorage.getItem('animator.shot');
+    const shots = this.state.project.shots;
+    await this.openShot(shots.includes(last) ? last : shots[0] || null);
+  },
+  async openShot(id) {
+    const s = this.state;
+    s.shot = id ? await api.get(`/api/shots/${id}`) : null;
+    if (id) localStorage.setItem('animator.shot', id);
+    s.frame = 0;
+    s.selection.castId = s.shot?.cast[0]?.id || null;
+    s.selection.layerId = null;
+    await Promise.all([this.refresh('drawings'), this.refresh('notes')]);
+    this.emit('shot', s.shot);
+    this.emit('frame', 0);
+  },
+};
+window.animator = ctx; // handy for debugging in the console
+
+// Debounced refreshes driven by studio events.
+const pending = new Set();
+let timer = null;
+function schedule(what) {
+  pending.add(what);
+  clearTimeout(timer);
+  timer = setTimeout(() => { const list = [...pending]; pending.clear(); list.forEach((w) => ctx.refresh(w)); }, 120);
+}
+
+function onEvent(ev) {
+  ctx.emit('event', ev);
+  const t = ev.type;
+  const shotId = ctx.state.shot?.id;
+  if (t.startsWith('asset.')) schedule('assets');
+  if (t.startsWith('job.') || t === 'plan.inbetweens') { schedule('jobs'); schedule('overview'); if (ev.data.shot_id === shotId) schedule('drawings'); }
+  if (t.startsWith('job.approved') || t === 'asset.view_approved') schedule('assets');
+  if (t === 'shot.updated' && ev.data.shot_id === shotId) schedule('shot');
+  if (t.startsWith('shot.') || t.startsWith('project.')) schedule('project');
+  if (t.startsWith('project.') || t.startsWith('shot.created') || t.startsWith('shot.deleted')) { schedule('overview'); renderProjects(); }
+  if (t.startsWith('note.')) { schedule('notes'); schedule('overview'); }
+  if (t.startsWith('agent.') || t.startsWith('director.') || t === 'settings.updated') schedule('overview');
+}
+
+// Top bar ---------------------------------------------------------------------------------------
+const $ = (s) => document.querySelector(s);
+
+async function renderProjects() {
+  const projects = await api.get('/api/projects');
+  const sel = $('#project-select');
+  const current = ctx.state.project?.id;
+  sel.replaceChildren(el('option', { value: '' }, projects.length ? '— project —' : 'No projects yet'),
+    ...projects.map((p) => el('option', { value: p.id, selected: p.id === current }, p.name)));
+}
+
+function renderShots() {
+  const sel = $('#shot-select');
+  const p = ctx.state.project;
+  const shots = p?.shot_docs || [];
+  sel.replaceChildren(...(shots.length ? shots.map((s, i) => el('option', { value: s.id, selected: s.id === ctx.state.shot?.id }, `${i + 1}. ${s.name}`)) : [el('option', { value: '' }, 'No shots')]));
+}
+
+function renderQueue() {
+  const o = ctx.state.overview;
+  if (!o) return;
+  const j = o.jobs || {};
+  const parts = [];
+  if (j.running) parts.push(`${j.running} drawing`);
+  if (j.queued) parts.push(`${j.queued} queued`);
+  if (j.waiting) parts.push(`${j.waiting} waiting`);
+  if (j.review) parts.push(`${j.review} to review`);
+  if (j.failed) parts.push(`${j.failed} failed`);
+  $('#queue-status').textContent = parts.join(' · ') || 'Queue idle';
+  $('#queue-toggle').textContent = o.settings.queue_paused ? 'Resume queue' : 'Pause queue';
+  $('#queue-toggle').classList.toggle('warn', !!o.settings.queue_paused);
+  $('#review-count').textContent = j.review || '';
+  $('#notes-count').textContent = o.open_notes || '';
+  const chips = $('#agent-chips');
+  chips.replaceChildren(...(o.agents || []).filter((a) => a.state !== 'stopped').map((a) =>
+    el('span', { class: `chip state-${a.state}`, title: a.task || a.state }, el('i'), a.name)));
+}
+
+function wireTopbar() {
+  $('#project-select').addEventListener('change', (e) => ctx.openProject(e.target.value));
+  $('#shot-select').addEventListener('change', (e) => ctx.openShot(e.target.value));
+  $('#new-project').addEventListener('click', async () => {
+    const v = await form('New project', [
+      { name: 'name', label: 'Name', required: true },
+      { name: 'description', label: 'Look and feel', type: 'textarea', placeholder: 'e.g. late-90s TV anime, warm dusk palette' },
+      { name: 'fps', label: 'Frame rate', type: 'number', value: 24 },
+    ]);
+    if (!v) return;
+    const p = await api.post('/api/projects', { ...v, fps: Number(v.fps) || 24 });
+    await renderProjects();
+    await ctx.openProject(p.id);
+  });
+  $('#new-shot').addEventListener('click', async () => {
+    if (!ctx.state.project) return toast('Create or choose a project first', 'warn');
+    const v = await form('New shot', [
+      { name: 'name', label: 'Name', required: true },
+      { name: 'action', label: 'What happens', type: 'textarea' },
+      { name: 'seconds', label: 'Length (seconds)', type: 'number', value: 3 },
+    ]);
+    if (!v) return;
+    const s = await api.post(`/api/projects/${ctx.state.project.id}/shots`, { ...v, seconds: Number(v.seconds) || 3 });
+    await ctx.refresh('project');
+    await ctx.openShot(s.id);
+  });
+  $('#queue-toggle').addEventListener('click', async () => {
+    const paused = ctx.state.overview?.settings.queue_paused;
+    await api.post(`/api/queue/${paused ? 'resume' : 'pause'}`);
+    ctx.refresh('overview');
+  });
+  $('#settings-open').addEventListener('click', () => import('./settings.js').then((m) => m.open(ctx)).catch((e) => toast(e.message, 'error')));
+  document.querySelectorAll('nav.tabs').forEach((nav) => nav.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-tab]');
+    if (b) ctx.showTab(nav.dataset.tabs, b.dataset.tab);
+  }));
+}
+
+ctx.on('project', renderShots);
+ctx.on('shot', renderShots);
+ctx.on('overview', renderQueue);
+
+// Modules ---------------------------------------------------------------------------------------
+// Each module exports mount(container, ctx). A module that fails to load shows its error in place.
+const MODULES = [
+  ['library.js', '#library-pane'],
+  ['shotpanel.js', '#shot-pane'],
+  ['stage.js', '#stage-pane'],
+  ['viewport.js', '#rig-pane'],
+  ['sheet.js', '#sheet-pane'],
+  ['director.js', '#director-pane'],
+  ['activity.js', '#activity-pane'],
+  ['review.js', '#review-pane'],
+  ['notes.js', '#notes-pane'],
+  ['agents.js', '#agents-pane'],
+  ['timeline.js', '#timeline'],
+];
+
+async function boot() {
+  wireTopbar();
+  await Promise.all(MODULES.map(async ([file, sel]) => {
+    const host = document.querySelector(sel);
+    try {
+      const mod = await import(`./${file}`);
+      await mod.mount(host, ctx);
+    } catch (e) {
+      console.error(file, e);
+      host.replaceChildren(el('div', { class: 'empty error' }, `${file}: ${e.message}`));
+    }
+  }));
+  await ctx.refresh('all');
+  await renderProjects();
+  const last = localStorage.getItem('animator.project');
+  const projects = ctx.state.overview?.projects || [];
+  const pick = projects.find((p) => p.id === last) || projects[0];
+  if (pick) await ctx.openProject(pick.id);
+  listen(onEvent);
+  // Playback clock shared by all modules.
+  let lastT = 0;
+  const tick = (t) => {
+    if (ctx.state.playing && ctx.state.shot) {
+      const fps = ctx.state.shot.fps || 24;
+      if (t - lastT >= 1000 / fps) {
+        lastT = t;
+        const next = ctx.state.frame + 1 >= ctx.state.shot.duration ? 0 : ctx.state.frame + 1;
+        ctx.state.frame = next;
+        ctx.emit('frame', next);
+      }
+    }
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+
+boot();

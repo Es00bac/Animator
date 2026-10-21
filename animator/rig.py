@@ -1,0 +1,337 @@
+"""Humanoid mannequin rig, forward kinematics, pose presets and the 3D staging camera.
+
+World: meters, +Y up, floor at y=0. The default camera sits at +Z looking toward -Z,
+so screen right is +X. A character with yaw 0 faces the camera.
+
+Joint rotations are degrees [x, y, z] with body-relative meanings that are the same
+on both sides of the body (the code mirrors the right side for you):
+  x  flex: positive swings the part below the joint toward the character's front.
+     Shoulder/hip +x = arm/thigh forward. Elbow +x = bend. Knee +x = bend (shin back).
+     Spine/chest/neck/head +x = bend or nod forward. Wrist +x = flex palm-side.
+     Ankle +x = point the toes down; negative lifts the toes.
+  z  spread: on limbs, positive swings away from the body's midline (shoulder z 90 =
+     arm straight out to the side). On the spine, neck and head, positive leans or
+     tilts toward the character's own left.
+  y  twist: on the spine, neck and head, positive turns toward the character's own
+     left. On limbs, positive rotates the limb outward.
+A joint rotates everything below it: rotating l_shoulder moves the left upper arm,
+forearm and hand.
+
+Root: {"pos": [x, y, z], "yaw": deg}. pos is the floor point under the pelvis; raise y
+to jump. yaw 0 faces the camera (+Z), 90 faces screen right (+X), -90 screen left,
+180 faces away.
+"""
+
+import math
+
+from . import timing
+
+# name, parent, rest offset from parent (units of body height), bone radius (units of height)
+JOINTS = [
+    ("pelvis", None, (0.0, 0.53, 0.0), 0.0),
+    ("spine", "pelvis", (0.0, 0.09, 0.0), 0.060),
+    ("chest", "spine", (0.0, 0.13, 0.0), 0.075),
+    ("neck", "chest", (0.0, 0.09, 0.0), 0.070),
+    ("head", "neck", (0.0, 0.04, 0.0), 0.026),
+    ("l_shoulder", "chest", (0.11, 0.075, 0.0), 0.030),
+    ("l_elbow", "l_shoulder", (0.0, -0.17, 0.0), 0.032),
+    ("l_wrist", "l_elbow", (0.0, -0.15, 0.0), 0.026),
+    ("l_hand", "l_wrist", (0.0, -0.075, 0.0), 0.024),
+    ("r_shoulder", "chest", (-0.11, 0.075, 0.0), 0.030),
+    ("r_elbow", "r_shoulder", (0.0, -0.17, 0.0), 0.032),
+    ("r_wrist", "r_elbow", (0.0, -0.15, 0.0), 0.026),
+    ("r_hand", "r_wrist", (0.0, -0.075, 0.0), 0.024),
+    ("l_hip", "pelvis", (0.085, -0.03, 0.0), 0.055),
+    ("l_knee", "l_hip", (0.0, -0.23, 0.0), 0.050),
+    ("l_ankle", "l_knee", (0.0, -0.225, 0.0), 0.040),
+    ("l_toe", "l_ankle", (0.0, -0.03, 0.09), 0.030),
+    ("r_hip", "pelvis", (-0.085, -0.03, 0.0), 0.055),
+    ("r_knee", "r_hip", (0.0, -0.23, 0.0), 0.050),
+    ("r_ankle", "r_knee", (0.0, -0.225, 0.0), 0.040),
+    ("r_toe", "r_ankle", (0.0, -0.03, 0.09), 0.030),
+]
+JOINT_INDEX = {j[0]: j for j in JOINTS}
+# Joints that accept rotations in pose keys.
+POSABLE = ["pelvis", "spine", "chest", "neck", "head",
+           "l_shoulder", "l_elbow", "l_wrist", "r_shoulder", "r_elbow", "r_wrist",
+           "l_hip", "l_knee", "l_ankle", "r_hip", "r_knee", "r_ankle"]
+# Bones whose sole child points down: positive flex is a negative raw X rotation.
+_DOWN = {"shoulder", "elbow", "wrist", "hip"}
+# Head ellipsoid relative to the head joint (units of height): center offset and radii.
+HEAD_CENTER = (0.0, 0.055, 0.008)
+HEAD_RADII = (0.062, 0.075, 0.068)
+PELVIS_HEIGHT = 0.53
+
+
+def _signs(name: str):
+    side = name[:2] if name[:2] in ("l_", "r_") else ""
+    part = name[2:] if side else name
+    sx = -1.0 if part in _DOWN else 1.0
+    if side == "r_":
+        return sx, -1.0, -1.0
+    if side == "l_":
+        return sx, 1.0, 1.0
+    return sx, 1.0, -1.0
+
+
+# Small 3x3 matrix helpers (row-major lists) so this module needs no numpy.
+def _mul(a, b):
+    return [[sum(a[i][k] * b[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
+
+
+def _apply(m, v):
+    return [m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
+            m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
+            m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2]]
+
+
+def rot_x(d):
+    c, s = math.cos(math.radians(d)), math.sin(math.radians(d))
+    return [[1, 0, 0], [0, c, -s], [0, s, c]]
+
+
+def rot_y(d):
+    c, s = math.cos(math.radians(d)), math.sin(math.radians(d))
+    return [[c, 0, s], [0, 1, 0], [-s, 0, c]]
+
+
+def rot_z(d):
+    c, s = math.cos(math.radians(d)), math.sin(math.radians(d))
+    return [[c, -s, 0], [s, c, 0], [0, 0, 1]]
+
+
+IDENTITY = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+
+
+def local_rotation(name: str, xyz) -> list:
+    sx, sy, sz = _signs(name)
+    x, y, z = (xyz or [0, 0, 0])[:3]
+    return _mul(_mul(rot_y(sy * y), rot_x(sx * x)), rot_z(sz * z))
+
+
+def solve(pose: dict, body: dict | None = None) -> dict:
+    """Forward kinematics. Returns {joint: {"pos": [x,y,z], "rot": 3x3}} in world space."""
+    body = body or {}
+    h = float(body.get("height_m", 1.7))
+    build = float(body.get("build", 1.0))
+    root = pose.get("root") or {}
+    rpos = root.get("pos") or [0, 0, 0]
+    joints = pose.get("joints") or {}
+    out = {}
+    for name, parent, off, _r in JOINTS:
+        local = local_rotation(name, joints.get(name)) if name in POSABLE else IDENTITY
+        offset = [off[0] * h * build, off[1] * h, off[2] * h]
+        if parent is None:
+            base = rot_y(root.get("yaw", 0))
+            pos = [rpos[0], rpos[1] + PELVIS_HEIGHT * h, rpos[2]]
+            out[name] = {"pos": pos, "rot": _mul(base, local)}
+            continue
+        p = out[parent]
+        delta = _apply(p["rot"], offset)
+        out[name] = {"pos": [p["pos"][i] + delta[i] for i in range(3)], "rot": _mul(p["rot"], local)}
+    return out
+
+
+def side_of(name: str) -> str:
+    return "left" if name.startswith("l_") else "right" if name.startswith("r_") else "center"
+
+
+def bones(world: dict, body: dict | None = None) -> list:
+    """Drawable capsules: {joint, a, b, radius, side}. Plus the head ellipsoid as kind 'head'."""
+    body = body or {}
+    h = float(body.get("height_m", 1.7))
+    build = float(body.get("build", 1.0))
+    hs = float(body.get("head_scale", 1.0))
+    out = []
+    for name, parent, _off, r in JOINTS:
+        if parent is None or r <= 0:
+            continue
+        out.append({"kind": "bone", "joint": name, "a": world[parent]["pos"], "b": world[name]["pos"],
+                    "radius": r * h * build, "side": side_of(name)})
+    head = world["head"]
+    lift = (hs - 1.0) * HEAD_RADII[1] * h
+    center_local = [HEAD_CENTER[0] * h, HEAD_CENTER[1] * h + lift, HEAD_CENTER[2] * h]
+    c = _apply(head["rot"], center_local)
+    center = [head["pos"][i] + c[i] for i in range(3)]
+    out.append({"kind": "head", "joint": "head", "center": center, "rot": head["rot"],
+                "radii": [r * h * hs for r in HEAD_RADII], "side": "center",
+                "facing": _apply(head["rot"], [0, 0, 1]), "up": _apply(head["rot"], [0, 1, 0])})
+    return out
+
+
+# Poses ---------------------------------------------------------------------------
+def _mirror(joints: dict) -> dict:
+    out = {}
+    for name, v in joints.items():
+        if name.startswith("l_"):
+            out["r_" + name[2:]] = list(v)
+        elif name.startswith("r_"):
+            out["l_" + name[2:]] = list(v)
+        else:  # center joints: lean and twist flip direction
+            out[name] = [v[0], -v[1], -v[2]]
+    return out
+
+
+def _arms(sx=0, sz=6, ex=8):
+    return {"l_shoulder": [sx, 0, sz], "r_shoulder": [sx, 0, sz], "l_elbow": [ex, 0, 0], "r_elbow": [ex, 0, 0]}
+
+
+# Each preset: joints (degrees, body-relative), optional root_dy (units of height) and note.
+PRESETS = {
+    "stand": {"joints": _arms(), "note": "relaxed standing"},
+    "t_pose": {"joints": {"l_shoulder": [0, 0, 90], "r_shoulder": [0, 0, 90]}, "note": "arms straight out"},
+    "a_pose": {"joints": {"l_shoulder": [0, 0, 45], "r_shoulder": [0, 0, 45]}, "note": "arms 45 degrees down"},
+    "contrapposto": {"joints": {**_arms(), "pelvis": [0, 0, -4], "chest": [0, 0, 5], "l_hip": [0, 0, 3],
+                                "r_knee": [10, 0, 0], "r_hip": [4, 0, -2], "head": [0, 0, -4]},
+                     "note": "weight on left leg, relaxed"},
+    "walk_contact": {"joints": {"l_hip": [28, 0, 0], "l_knee": [4, 0, 0], "l_ankle": [-12, 0, 0],
+                                "r_hip": [-16, 0, 0], "r_knee": [12, 0, 0], "r_ankle": [14, 0, 0],
+                                "l_shoulder": [-20, 0, 6], "r_shoulder": [22, 0, 6],
+                                "l_elbow": [10, 0, 0], "r_elbow": [22, 0, 0], "chest": [2, -6, 0], "pelvis": [0, 5, 0]},
+                     "root_dy": -0.012, "note": "left heel strikes; mirror for right"},
+    "walk_passing": {"joints": {"l_hip": [-2, 0, 0], "l_knee": [6, 0, 0], "r_hip": [22, 0, 0],
+                                "r_knee": [48, 0, 0], "r_ankle": [12, 0, 0],
+                                "l_shoulder": [2, 0, 6], "r_shoulder": [-2, 0, 6],
+                                "l_elbow": [14, 0, 0], "r_elbow": [14, 0, 0], "chest": [2, 0, 0]},
+                     "root_dy": 0.012, "note": "left leg supports, right leg swings through"},
+    "run_stride": {"joints": {"spine": [8, 0, 0], "chest": [6, -10, 0], "l_hip": [45, 0, 0], "l_knee": [35, 0, 0],
+                              "r_hip": [-30, 0, 0], "r_knee": [85, 0, 0], "r_ankle": [20, 0, 0],
+                              "l_shoulder": [-40, 0, 10], "r_shoulder": [50, 0, 10],
+                              "l_elbow": [85, 0, 0], "r_elbow": [85, 0, 0]},
+                   "root_dy": 0.02, "note": "airborne run stride, left leg leading"},
+    "sit_chair": {"joints": {**_arms(sx=20, sz=8, ex=45), "l_hip": [90, 0, 5], "r_hip": [90, 0, 5],
+                             "l_knee": [90, 0, 0], "r_knee": [90, 0, 0], "spine": [-4, 0, 0]},
+                  "root_dy": -0.255, "note": "seated on a chair-height seat; arms on thighs"},
+    "crouch": {"joints": {"spine": [25, 0, 0], "chest": [10, 0, 0], "l_hip": [105, 0, 12], "r_hip": [105, 0, 12],
+                          "l_knee": [125, 0, 0], "r_knee": [125, 0, 0], "l_ankle": [-25, 0, 0], "r_ankle": [-25, 0, 0],
+                          "l_shoulder": [35, 0, 10], "r_shoulder": [35, 0, 10], "l_elbow": [30, 0, 0], "r_elbow": [30, 0, 0],
+                          "neck": [-15, 0, 0]},
+               "root_dy": -0.26, "note": "low crouch"},
+    "kneel": {"joints": {"l_hip": [90, 0, 0], "l_knee": [90, 0, 0], "r_hip": [0, 0, 0], "r_knee": [90, 0, 0],
+                         "r_ankle": [40, 0, 0], **_arms(ex=15)},
+              "root_dy": -0.22, "note": "right knee on the ground, left foot planted"},
+    "wave_right": {"joints": {**_arms(), "r_shoulder": [10, 0, 140], "r_elbow": [45, 0, 0], "r_wrist": [0, 0, 10],
+                              "head": [0, -8, -5]},
+                   "note": "right hand raised waving; mirror for left"},
+    "point_right": {"joints": {**_arms(), "r_shoulder": [80, 0, 18], "r_elbow": [6, 0, 0], "chest": [0, -12, 0],
+                               "head": [0, -15, 0]},
+                    "note": "right arm points forward toward screen left"},
+    "hands_on_hips": {"joints": {"l_shoulder": [-10, -25, 40], "r_shoulder": [-10, -25, 40],
+                                 "l_elbow": [100, 0, 0], "r_elbow": [100, 0, 0]},
+                      "note": "fists on hips, elbows out"},
+    "arms_crossed": {"joints": {"l_shoulder": [35, 0, 12], "r_shoulder": [35, 0, 12], "l_elbow": [115, -55, 0],
+                                "r_elbow": [115, -55, 0], "chest": [-3, 0, 0]},
+                     "note": "arms folded across the chest"},
+    "think": {"joints": {**_arms(), "r_shoulder": [45, 0, 10], "r_elbow": [140, 0, 0], "l_shoulder": [30, 0, 8],
+                         "l_elbow": [95, -40, 0], "head": [8, 0, -8]},
+              "note": "hand to chin, thinking"},
+    "surprised": {"joints": {"l_shoulder": [20, 0, 40], "r_shoulder": [20, 0, 40], "l_elbow": [70, 0, 0],
+                             "r_elbow": [70, 0, 0], "spine": [-6, 0, 0], "head": [-6, 0, 0]},
+                  "note": "startled, hands up"},
+    "dejected": {"joints": {**_arms(sx=10, sz=4, ex=5), "spine": [14, 0, 0], "chest": [10, 0, 0], "neck": [15, 0, 0],
+                            "head": [20, 0, 0]},
+                 "note": "slumped, head down"},
+    "jump_up": {"joints": {"l_shoulder": [10, 0, 160], "r_shoulder": [10, 0, 160], "l_hip": [-8, 0, 4],
+                           "r_hip": [-8, 0, 4], "l_ankle": [35, 0, 0], "r_ankle": [35, 0, 0], "head": [-10, 0, 0]},
+                "root_dy": 0.2, "note": "airborne, arms thrown up"},
+    "bow": {"joints": {**_arms(sx=5, sz=2, ex=5), "spine": [25, 0, 0], "chest": [25, 0, 0], "neck": [10, 0, 0]},
+            "note": "formal bow"},
+    "look_left": {"joints": {**_arms(), "neck": [0, 20, 0], "head": [0, 25, 0]}, "note": "head turned to own left"},
+    "look_right": {"joints": {**_arms(), "neck": [0, -20, 0], "head": [0, -25, 0]}, "note": "head turned to own right"},
+}
+
+
+def preset(name: str, mirror: bool = False) -> dict:
+    if name not in PRESETS:
+        raise ValueError(f"unknown preset {name!r}; presets: {', '.join(PRESETS)}")
+    p = PRESETS[name]
+    joints = {k: list(v) for k, v in p["joints"].items()}
+    return {"joints": _mirror(joints) if mirror else joints, "root_dy": p.get("root_dy", 0.0)}
+
+
+def blank_pose() -> dict:
+    return {"root": {"pos": [0, 0, 0], "yaw": 0}, "joints": {}, "expression": ""}
+
+
+def evaluate(keys: list, f: float) -> dict:
+    """Pose of a cast member at frame f from its pose keys."""
+    if not keys:
+        return blank_pose()
+    k0, k1, t = timing.segment(keys, f)
+    if k1 is None:
+        return {"root": k0.get("root") or blank_pose()["root"], "joints": k0.get("joints") or {},
+                "expression": k0.get("expression", "")}
+    r0, r1 = k0.get("root") or blank_pose()["root"], k1.get("root") or blank_pose()["root"]
+    j0, j1 = k0.get("joints") or {}, k1.get("joints") or {}
+    joints = {}
+    for name in set(j0) | set(j1):
+        joints[name] = timing.lerp(list(j0.get(name, [0, 0, 0])), list(j1.get(name, [0, 0, 0])), t)
+    root = {"pos": timing.lerp(list(r0.get("pos", [0, 0, 0])), list(r1.get("pos", [0, 0, 0])), t),
+            "yaw": timing.lerp(r0.get("yaw", 0), r1.get("yaw", 0), t)}
+    expression = k0.get("expression", "") if t < 0.5 else k1.get("expression", "")
+    return {"root": root, "joints": joints, "expression": expression}
+
+
+def walk_keys(start: int, end: int, a, b, height_m: float = 1.7, stride: float | None = None,
+              run: bool = False) -> list:
+    """Pose keys for walking (or running) along the floor from a=[x,z] to b=[x,z]."""
+    stride = stride or (0.42 if not run else 0.7) * height_m
+    dx, dz = b[0] - a[0], b[1] - a[1]
+    dist = math.hypot(dx, dz)
+    yaw = math.degrees(math.atan2(dx, dz)) if dist > 1e-6 else 0.0
+    steps = max(1, round(dist / stride))
+    span = (end - start) / steps
+    keys = []
+    contact = "run_stride" if run else "walk_contact"
+    for i in range(steps + 1):
+        for half in (0.0, 0.5):
+            if i == steps and half:
+                break
+            f = round(start + (i + half) * span)
+            u = (f - start) / max(1, end - start)
+            mirror = i % 2 == 1
+            name = contact if half == 0 or run else "walk_passing"
+            p = preset(name, mirror=mirror)
+            pos = [a[0] + dx * u, p["root_dy"] * height_m, a[1] + dz * u]
+            keys = timing.upsert_key(keys, {"f": f, "root": {"pos": pos, "yaw": yaw}, "joints": p["joints"],
+                                            "expression": "", "ease": "linear"})
+    return keys
+
+
+# Staging camera ----------------------------------------------------------------------
+CAMERA_DEFAULT = {"pos": [0, 1.4, 6.0], "target": [0, 1.0, 0], "fov": 35}
+
+
+def camera_at(shot: dict, f: float) -> dict:
+    keys = (shot.get("camera3d") or {}).get("keys") or []
+    return timing.keyed(keys, f, ["pos", "target", "fov"], CAMERA_DEFAULT)
+
+
+def camera_basis(cam: dict):
+    pos, target = cam["pos"], cam["target"]
+    fwd = [target[i] - pos[i] for i in range(3)]
+    n = math.sqrt(sum(c * c for c in fwd)) or 1.0
+    fwd = [c / n for c in fwd]
+    up0 = [0, 1, 0] if abs(fwd[1]) < 0.999 else [0, 0, -1]
+    right = [fwd[1] * up0[2] - fwd[2] * up0[1], fwd[2] * up0[0] - fwd[0] * up0[2], fwd[0] * up0[1] - fwd[1] * up0[0]]
+    n = math.sqrt(sum(c * c for c in right)) or 1.0
+    right = [c / n for c in right]
+    up = [right[1] * fwd[2] - right[2] * fwd[1], right[2] * fwd[0] - right[0] * fwd[2], right[0] * fwd[1] - right[1] * fwd[0]]
+    return right, up, fwd
+
+
+def project(cam: dict, p, width: int, height: int):
+    """World point -> (screen x px, screen y px, depth m). Depth <= 0 means behind the camera."""
+    right, up, fwd = camera_basis(cam)
+    d = [p[i] - cam["pos"][i] for i in range(3)]
+    x = sum(d[i] * right[i] for i in range(3))
+    y = sum(d[i] * up[i] for i in range(3))
+    z = sum(d[i] * fwd[i] for i in range(3))
+    if z <= 1e-4:
+        return None, None, z
+    focal = (height / 2) / math.tan(math.radians(cam.get("fov", 35)) / 2)
+    return width / 2 + x / z * focal, height / 2 - y / z * focal, z
+
+
+def pixels_per_meter(cam: dict, depth: float, height: int) -> float:
+    return (height / 2) / math.tan(math.radians(cam.get("fov", 35)) / 2) / max(depth, 1e-4)

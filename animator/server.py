@@ -1,0 +1,633 @@
+"""HTTP API, live event stream (SSE) and static web interface.
+
+Every request may name its caller with the header `X-Animator-Agent` (default "user").
+Agents connect through the MCP server, which sets it to e.g. "claude" or "codex".
+The server binds to localhost only.
+"""
+
+import io
+import json
+import mimetypes
+import re
+import threading
+import traceback
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+from . import config, rig
+from .events import EventBus
+from .jobs import JobEngine
+from .store import Store, new_id
+from .studio import Studio, StudioError
+
+ROUTES = []
+
+
+def route(method: str, pattern: str):
+    regex = re.compile("^" + re.sub(r"\{(\w+)\}", r"(?P<\1>[^/]+)", pattern) + "$")
+
+    def deco(fn):
+        ROUTES.append((method, regex, fn))
+        return fn
+    return deco
+
+
+def _int(q, name, default=None):
+    v = q.get(name)
+    return int(float(v)) if v not in (None, "") else default
+
+
+# State and library --------------------------------------------------------------------------
+@route("GET", "/api/state")
+def _state(s, a, q, b, by):
+    return s.overview()
+
+
+@route("GET", "/api/settings")
+def _settings(s, a, q, b, by):
+    return s.settings()
+
+
+@route("PATCH", "/api/settings")
+def _settings_patch(s, a, q, b, by):
+    return s.update_settings(b, by)
+
+
+@route("POST", "/api/queue/{action}")
+def _queue(s, a, q, b, by):
+    if a["action"] not in ("pause", "resume"):
+        raise StudioError("use pause or resume")
+    s.update_settings({"queue_paused": a["action"] == "pause"}, "user" if by == "user" else by)
+    return s.settings()
+
+
+@route("GET", "/api/codex")
+def _codex(s, a, q, b, by):
+    return s.engine.codex_status()
+
+
+@route("GET", "/api/rig")
+def _rig(s, a, q, b, by):
+    return {"joints": [{"name": n, "parent": p, "offset": o, "radius": r} for n, p, o, r in rig.JOINTS],
+            "posable": rig.POSABLE, "presets": {k: v.get("note", "") for k, v in rig.PRESETS.items()},
+            "head": {"center": rig.HEAD_CENTER, "radii": rig.HEAD_RADII}, "pelvis_height": rig.PELVIS_HEIGHT,
+            "conventions": rig.__doc__}
+
+
+@route("GET", "/api/assets")
+def _assets(s, a, q, b, by):
+    return s.list_assets(q.get("kind"), q.get("q"))
+
+
+@route("POST", "/api/assets")
+def _asset_new(s, a, q, b, by):
+    return s.create_asset(b.pop("kind", ""), b.pop("name", ""), b.pop("description", ""), by=by,
+                          request_sheet=b.pop("request_sheet", False), **b)
+
+
+@route("GET", "/api/assets/{id}")
+def _asset(s, a, q, b, by):
+    return s.asset(a["id"])
+
+
+@route("PATCH", "/api/assets/{id}")
+def _asset_patch(s, a, q, b, by):
+    return s.update_asset(a["id"], b, by)
+
+
+@route("DELETE", "/api/assets/{id}")
+def _asset_del(s, a, q, b, by):
+    return s.delete_asset(a["id"], by)
+
+
+@route("POST", "/api/assets/{id}/sheet")
+def _sheet(s, a, q, b, by):
+    return s.request_sheet(a["id"], b.get("views"), b.get("direction", ""), by)
+
+
+@route("POST", "/api/assets/{id}/variant")
+def _variant(s, a, q, b, by):
+    return s.create_variant(a["id"], b.get("name", ""), b.get("description", ""), by, b.get("request_sheet", True))
+
+
+@route("POST", "/api/composites")
+def _composite(s, a, q, b, by):
+    return s.create_composite(b.get("name", ""), b.get("character_id", ""), b.get("wear_ids", []),
+                              b.get("description", ""), by, b.get("request_sheet", True))
+
+
+# Projects and shots -----------------------------------------------------------------------------
+@route("GET", "/api/projects")
+def _projects(s, a, q, b, by):
+    return s.list_projects()
+
+
+@route("POST", "/api/projects")
+def _project_new(s, a, q, b, by):
+    return s.create_project(b.pop("name", ""), b.pop("description", ""), by, **b)
+
+
+@route("GET", "/api/projects/{id}")
+def _project(s, a, q, b, by):
+    p = s.project(a["id"])
+    p["shot_docs"] = [s.store.get("shots", i) for i in p["shots"]]
+    return p
+
+
+@route("PATCH", "/api/projects/{id}")
+def _project_patch(s, a, q, b, by):
+    return s.update_project(a["id"], b, by)
+
+
+@route("POST", "/api/projects/{id}/shots")
+def _shot_new(s, a, q, b, by):
+    return s.create_shot(a["id"], b.get("name", ""), b.get("action", ""), int(b.get("duration", 72)), by,
+                         b.get("environment_id"), b.get("seconds"))
+
+
+@route("GET", "/api/shots/{id}")
+def _shot(s, a, q, b, by):
+    return s.shot(a["id"])
+
+
+@route("GET", "/api/shots/{id}/summary")
+def _shot_summary(s, a, q, b, by):
+    return s.shot_summary(a["id"])
+
+
+@route("PATCH", "/api/shots/{id}")
+def _shot_patch(s, a, q, b, by):
+    return s.update_shot(a["id"], b, by)
+
+
+@route("DELETE", "/api/shots/{id}")
+def _shot_del(s, a, q, b, by):
+    return s.delete_shot(a["id"], by)
+
+
+@route("POST", "/api/shots/{id}/cast")
+def _cast_new(s, a, q, b, by):
+    return s.add_cast(a["id"], b.get("asset_id", ""), b.get("name"), by, b.get("pos"), b.get("yaw", 0),
+                      b.get("preset", "stand"))
+
+
+@route("DELETE", "/api/shots/{id}/cast/{cid}")
+def _cast_del(s, a, q, b, by):
+    return s.remove_cast(a["id"], a["cid"], by)
+
+
+@route("PUT", "/api/shots/{id}/cast/{cid}/keys")
+def _pose_key(s, a, q, b, by):
+    return s.set_pose_key(a["id"], a["cid"], int(b.get("f", 0)), b.get("joints"), b.get("root"), b.get("expression"),
+                          b.get("ease"), bool(b.get("replace", False)), by)
+
+
+@route("DELETE", "/api/shots/{id}/cast/{cid}/keys/{f}")
+def _pose_key_del(s, a, q, b, by):
+    return s.delete_pose_key(a["id"], a["cid"], int(a["f"]), by)
+
+
+@route("POST", "/api/shots/{id}/cast/{cid}/preset")
+def _preset(s, a, q, b, by):
+    return s.apply_preset(a["id"], a["cid"], int(b.get("f", 0)), b.get("preset", ""), bool(b.get("mirror")),
+                          b.get("expression"), by)
+
+
+@route("POST", "/api/shots/{id}/cast/{cid}/walk")
+def _walk(s, a, q, b, by):
+    return s.walk(a["id"], a["cid"], int(b["start"]), int(b["end"]), b["to"], b.get("from"), bool(b.get("run")),
+                  b.get("stride"), by)
+
+
+@route("GET", "/api/shots/{id}/cast/{cid}/pose")
+def _pose(s, a, q, b, by):
+    return s.pose_at(a["id"], a["cid"], _int(q, "f", 0))
+
+
+@route("PUT", "/api/shots/{id}/camera3d/keys")
+def _cam3d(s, a, q, b, by):
+    return s.set_camera3d_key(a["id"], int(b.get("f", 0)), b.get("pos"), b.get("target"), b.get("fov"),
+                              b.get("ease"), by)
+
+
+@route("PUT", "/api/shots/{id}/camera/keys")
+def _cam2d(s, a, q, b, by):
+    f = int(b.pop("f", 0))
+    ease = b.pop("ease", None)
+    return s.set_camera_key(a["id"], f, b, ease, by)
+
+
+@route("DELETE", "/api/shots/{id}/{which}/keys/{f}")
+def _cam_key_del(s, a, q, b, by):
+    if a["which"] not in ("camera", "camera3d"):
+        raise StudioError("unknown camera")
+    return s.delete_camera_key(a["id"], "3d" if a["which"] == "camera3d" else "2d", int(a["f"]), by)
+
+
+@route("POST", "/api/shots/{id}/objects")
+def _obj_new(s, a, q, b, by):
+    return s.add_object(a["id"], b.get("name", "Block"), b.get("shape", "box"), b.get("pos"), b.get("size"),
+                        b.get("rot_y", 0), b.get("color", "#9aa0a6"), b.get("asset_id"), by)
+
+
+@route("PATCH", "/api/shots/{id}/objects/{oid}")
+def _obj_patch(s, a, q, b, by):
+    return s.update_object(a["id"], a["oid"], b, by)
+
+
+@route("DELETE", "/api/shots/{id}/objects/{oid}")
+def _obj_del(s, a, q, b, by):
+    return s.delete_object(a["id"], a["oid"], by)
+
+
+@route("POST", "/api/shots/{id}/layers")
+def _layer_new(s, a, q, b, by):
+    return s.add_layer(a["id"], b.pop("kind", ""), b.pop("name", ""), b.pop("index", None), by, **b)
+
+
+@route("PATCH", "/api/shots/{id}/layers/{lid}")
+def _layer_patch(s, a, q, b, by):
+    return s.update_layer(a["id"], a["lid"], b, by)
+
+
+@route("DELETE", "/api/shots/{id}/layers/{lid}")
+def _layer_del(s, a, q, b, by):
+    return s.delete_layer(a["id"], a["lid"], by)
+
+
+@route("PUT", "/api/shots/{id}/layers/{lid}/keys")
+def _layer_key(s, a, q, b, by):
+    return s.set_layer_key(a["id"], a["lid"], b.get("prop", ""), int(b.get("f", 0)), float(b.get("v", 0)),
+                           b.get("ease", "ease_in_out"), by)
+
+
+@route("DELETE", "/api/shots/{id}/layers/{lid}/keys/{prop}/{f}")
+def _layer_key_del(s, a, q, b, by):
+    return s.delete_layer_key(a["id"], a["lid"], a["prop"], int(a["f"]), by)
+
+
+# Generation -------------------------------------------------------------------------------------
+@route("GET", "/api/shots/{id}/drawings")
+def _drawings(s, a, q, b, by):
+    return s.drawings(a["id"], q.get("layer"))
+
+
+@route("POST", "/api/shots/{id}/layers/{lid}/key-drawing")
+def _key_drawing(s, a, q, b, by):
+    return s.request_key(a["id"], a["lid"], int(b.get("f", 0)), b.get("direction", ""), by)
+
+
+@route("POST", "/api/shots/{id}/layers/{lid}/inbetweens")
+def _inbetweens(s, a, q, b, by):
+    return s.plan_inbetweens(a["id"], a["lid"], int(b["start"]), int(b["end"]), b.get("step"),
+                             b.get("direction", ""), by)
+
+
+@route("POST", "/api/shots/{id}/background")
+def _background(s, a, q, b, by):
+    return s.request_background(a["id"], b.get("layer_id"), b.get("environment_id"), b.get("direction", ""), by)
+
+
+@route("GET", "/api/jobs")
+def _jobs(s, a, q, b, by):
+    return s.list_jobs(q.get("status"), q.get("shot"), _int(q, "limit", 300))
+
+
+@route("GET", "/api/jobs/{id}")
+def _job(s, a, q, b, by):
+    return s._get("jobs", a["id"])
+
+
+@route("POST", "/api/jobs/{id}/{action}")
+def _job_action(s, a, q, b, by):
+    act, jid = a["action"], a["id"]
+    if act == "approve":
+        return s.approve(jid, by, b.get("note", ""))
+    if act == "reject":
+        return s.reject(jid, b.get("note", ""), by, bool(b.get("regenerate")))
+    if act == "redraw":
+        return s.redraw(jid, b.get("note", ""), by)
+    if act == "cancel":
+        return s.cancel(jid, by)
+    if act == "retry":
+        return s.retry(jid, by)
+    raise StudioError("actions: approve, reject, redraw, cancel, retry")
+
+
+@route("GET", "/api/review")
+def _review(s, a, q, b, by):
+    return s.list_jobs("review", q.get("shot"))
+
+
+# Notes and agents -------------------------------------------------------------------------------
+@route("GET", "/api/notes")
+def _notes(s, a, q, b, by):
+    return s.list_notes(q.get("shot"), q.get("status"))
+
+
+@route("POST", "/api/notes")
+def _note_new(s, a, q, b, by):
+    return s.add_note(b.pop("shot_id", ""), b.pop("text", ""), by, **b)
+
+
+@route("PATCH", "/api/notes/{id}")
+def _note_patch(s, a, q, b, by):
+    return s.update_note(a["id"], b, by)
+
+
+@route("POST", "/api/notes/{id}/replies")
+def _note_reply(s, a, q, b, by):
+    return s.reply_note(a["id"], b.get("text", ""), by, bool(b.get("resolve")))
+
+
+@route("GET", "/api/agents")
+def _agents(s, a, q, b, by):
+    return s.list_agents()
+
+
+@route("POST", "/api/agents/status")
+def _agent_status(s, a, q, b, by):
+    """Agents announce what they are doing; the interface shows it live."""
+    return s.agent_status(by if by != "user" else b.get("agent", "agent"), b.get("state", "working"),
+                          b.get("task", ""), kind=b.get("kind"))
+
+
+@route("POST", "/api/agents/say")
+def _agent_say(s, a, q, b, by):
+    """A short narration line from an agent ('Posing Bob's reach at frame 12')."""
+    return s.bus.publish("agent.said", b.get("message", ""), by, shot_id=b.get("shot_id"), frame=b.get("frame"))
+
+
+@route("GET", "/api/events/recent")
+def _events(s, a, q, b, by):
+    return s.bus.since(_int(q, "since", 0), _int(q, "limit", 300))
+
+
+# Directors (conversation with agents) ------------------------------------------------------------
+@route("GET", "/api/directors")
+def _directors(s, a, q, b, by):
+    return s.directors.list() if s.directors else []
+
+
+@route("POST", "/api/directors")
+def _director_new(s, a, q, b, by):
+    return s.directors.create(b.get("backend"), b.get("title", ""), b.get("project_id"), b.get("shot_id"))
+
+
+@route("GET", "/api/directors/{id}")
+def _director(s, a, q, b, by):
+    return s.directors.get(a["id"])
+
+
+@route("POST", "/api/directors/{id}/message")
+def _director_msg(s, a, q, b, by):
+    return s.directors.send(a["id"], b.get("text", ""), b.get("context"))
+
+
+@route("POST", "/api/directors/{id}/stop")
+def _director_stop(s, a, q, b, by):
+    return s.directors.stop(a["id"])
+
+
+# Rendering --------------------------------------------------------------------------------------
+@route("GET", "/api/shots/{id}/guide.png")
+def _guide_png(s, a, q, b, by):
+    from . import guide
+
+    shot = s.shot(a["id"])
+    size = tuple(int(x) for x in q.get("size", "x".join(map(str, s.settings()["gen_size"]))).split("x"))
+    cast = q.get("cast")
+    onion = [int(x) for x in q.get("onion", "").split(",") if x != ""]
+    img = guide.render_pose_guide(shot, _int(q, "f", 0), size=size, cast_ids=[cast] if cast else None, onion=onion)
+    return _png(img)
+
+
+@route("GET", "/api/shots/{id}/layout.png")
+def _layout_png(s, a, q, b, by):
+    from . import guide
+
+    shot = s.shot(a["id"])
+    size = tuple(int(x) for x in q.get("size", "x".join(map(str, s.settings()["gen_size"]))).split("x"))
+    return _png(guide.render_layout(shot, _int(q, "f", 0), size=size))
+
+
+@route("GET", "/api/shots/{id}/frame.png")
+def _frame_png(s, a, q, b, by):
+    from . import compose
+
+    shot = s.shot(a["id"])
+    w = _int(q, "w")
+    img = compose.render_frame(s.store, shot, _int(q, "f", 0), mode=q.get("mode", "animatic"),
+                               size=(w, round(w * shot["height"] / shot["width"])) if w else None)
+    return _png(img)
+
+
+@route("POST", "/api/shots/{id}/export")
+def _export(s, a, q, b, by):
+    from . import compose
+
+    shot = s.shot(a["id"])
+    task = new_id("exp")
+    fmt = b.get("format", "mp4")
+    mode = b.get("mode", "final")
+    name = f"{re.sub(r'[^A-Za-z0-9_-]+', '_', shot['name'])}_{task}.{'mp4' if fmt == 'mp4' else 'zip'}"
+    out = s.store.root / "exports" / name
+    s.exports[task] = {"id": task, "shot_id": shot["id"], "status": "running", "progress": 0, "file": name}
+
+    def run():
+        try:
+            def progress(done, total):
+                s.exports[task]["progress"] = round(done / max(1, total), 3)
+                if done % 12 == 0 or done == total:
+                    s.bus.publish("export.progress", f"Exporting “{shot['name']}”: {done}/{total} frames", by,
+                                  export_id=task, done=done, total=total)
+            compose.export(s.store, shot, out, fmt=fmt, mode=mode, progress=progress)
+            s.exports[task].update(status="done", progress=1.0, url=f"/exports/{name}")
+            s.bus.publish("export.done", f"Exported “{shot['name']}” → {name}", by, export_id=task, url=f"/exports/{name}")
+        except Exception as e:  # noqa: BLE001
+            s.exports[task].update(status="failed", error=str(e))
+            s.bus.publish("export.failed", f"Export failed: {e}", by, export_id=task)
+
+    threading.Thread(target=run, daemon=True).start()
+    return s.exports[task]
+
+
+@route("GET", "/api/exports/{id}")
+def _export_status(s, a, q, b, by):
+    if a["id"] not in s.exports:
+        raise StudioError("unknown export")
+    return s.exports[a["id"]]
+
+
+@route("POST", "/api/blobs")
+def _blob_upload(s, a, q, b, by):
+    raise StudioError("send raw PNG bytes with Content-Type: image/png")
+
+
+class _Png:
+    def __init__(self, data: bytes):
+        self.data = data
+
+
+def _png(img) -> _Png:
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    return _Png(buf.getvalue())
+
+
+class Handler(BaseHTTPRequestHandler):
+    studio: Studio = None
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):  # quiet
+        pass
+
+    def _send(self, code: int, body: bytes, ctype: str, extra: dict | None = None):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store" if ctype.startswith("application/json") else "max-age=60")
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _json(self, code: int, obj):
+        self._send(code, json.dumps(obj).encode(), "application/json; charset=utf-8")
+
+    def _dispatch(self, method: str):
+        url = urlparse(self.path)
+        path = url.path
+        q = {k: v[-1] for k, v in parse_qs(url.query).items()}
+        by = (self.headers.get("X-Animator-Agent") or "user").strip()[:40] or "user"
+        try:
+            if method == "GET" and path == "/api/events":
+                return self._sse(int(q.get("since", self.studio.bus.seq)))
+            if method == "GET" and path.startswith("/blobs/"):
+                return self._file(self.studio.store.blob_path(path[7:].removesuffix(".png")), immutable=True)
+            if method == "GET" and path.startswith("/exports/"):
+                name = path[9:]
+                if "/" in name or name.startswith("."):
+                    raise StudioError("bad export name")
+                return self._file(self.studio.store.root / "exports" / name)
+            length = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(length) if length else b""
+            if method == "POST" and path == "/api/blobs":
+                return self._json(200, {"blob": self.studio.store.put_blob(raw)})
+            m = re.match(r"^/api/assets/([^/]+)/views/([^/]+)$", path)
+            if method == "PUT" and m:
+                return self._json(200, self.studio.import_view(m.group(1), m.group(2), raw, by))
+            body = json.loads(raw) if raw else {}
+            for meth, regex, fn in ROUTES:
+                if meth == method:
+                    match = regex.match(path)
+                    if match:
+                        result = fn(self.studio, match.groupdict(), q, body, by)
+                        if isinstance(result, _Png):
+                            return self._send(200, result.data, "image/png", {"Cache-Control": "no-store"})
+                        return self._json(200, result)
+            if method == "GET" and not path.startswith("/api/"):
+                return self._static(path)
+            self._json(404, {"error": f"no route {method} {path}"})
+        except StudioError as e:
+            self._json(e.status, {"error": str(e)})
+        except (ValueError, KeyError, TypeError) as e:
+            self._json(400, {"error": f"bad request: {e}"})
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            self._json(500, {"error": str(e)})
+
+    def _file(self, path: Path, immutable: bool = False):
+        if not path.exists():
+            return self._json(404, {"error": "not found"})
+        ctype = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
+        extra = {"Cache-Control": "public, max-age=31536000, immutable"} if immutable else {}
+        self._send(200, path.read_bytes(), ctype, extra)
+
+    def _static(self, path: str):
+        rel = path.lstrip("/") or "index.html"
+        target = (config.WEB_DIR / rel).resolve()
+        if config.WEB_DIR.resolve() not in target.parents and target != config.WEB_DIR.resolve():
+            return self._json(404, {"error": "not found"})
+        if target.is_dir():
+            target = target / "index.html"
+        if not target.exists():
+            return self._json(404, {"error": "not found"})
+        ctype = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
+        if target.suffix == ".js":
+            ctype = "text/javascript"
+        self._send(200, target.read_bytes(), ctype, {"Cache-Control": "no-cache"})
+
+    def _sse(self, since: int):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "keep-alive")
+        self.end_headers()
+        seq = since
+        try:
+            while True:
+                events = self.studio.bus.wait(seq, timeout=15)
+                if not events:
+                    self.wfile.write(b": ping\n\n")
+                for ev in events:
+                    self.wfile.write(f"id: {ev['seq']}\ndata: {json.dumps(ev)}\n\n".encode())
+                    seq = ev["seq"]
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return
+
+    def do_GET(self):
+        self._dispatch("GET")
+
+    def do_HEAD(self):
+        self._dispatch("GET")
+
+    def do_POST(self):
+        self._dispatch("POST")
+
+    def do_PUT(self):
+        self._dispatch("PUT")
+
+    def do_PATCH(self):
+        self._dispatch("PATCH")
+
+    def do_DELETE(self):
+        self._dispatch("DELETE")
+
+
+def build(data_dir: Path | None = None, worker_factory=None, start_engine: bool = True) -> Studio:
+    root = Path(data_dir or config.data_dir())
+    store = Store(root)
+    bus = EventBus(root / "events.jsonl")
+    studio = Studio(store, bus)
+    engine = JobEngine(studio, worker_factory)
+    try:
+        from .director import DirectorManager
+        DirectorManager(studio)
+    except ImportError:
+        pass
+    if start_engine:
+        engine.start()
+    return studio
+
+
+def serve(host: str = config.HOST, port: int = config.PORT, data_dir=None):
+    studio = build(data_dir)
+    Handler.studio = studio
+    httpd = ThreadingHTTPServer((host, port), Handler)
+    httpd.daemon_threads = True
+    studio.bus.publish("studio.started", f"Studio open at http://{host}:{port}", "studio")
+    print(f"Animator studio: http://{host}:{port}  (data: {studio.store.root})", flush=True)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        studio.engine.stop()
+        if studio.directors:
+            studio.directors.shutdown()

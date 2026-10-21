@@ -1,0 +1,136 @@
+"""Generation queue: promotes jobs whose dependencies are approved, freezes their inputs,
+and runs them on a small pool of Codex image workers."""
+
+import threading
+import time
+import traceback
+
+from . import imaging
+from .codex_worker import CodexError, CodexImageWorker
+
+
+class JobEngine:
+    def __init__(self, studio, worker_factory=None):
+        self.studio = studio
+        self.store = studio.store
+        self.bus = studio.bus
+        self.worker_factory = worker_factory or self._codex_worker
+        self.workers = {}      # slot name -> CodexImageWorker
+        self.running = {}      # job id -> (slot, cancel event)
+        self._wake = threading.Event()
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        studio.engine = self
+
+    def _codex_worker(self, slot: str):
+        s = self.studio.settings()
+        return CodexImageWorker(s["codex_command"], s["codex_model"], s["codex_effort"], name=slot)
+
+    def start(self):
+        # Jobs interrupted by a restart go back to the queue.
+        for job in self.store.list("jobs", status="running"):
+            self.studio.set_job(job, "waiting", "studio", "Requeued after a restart")
+        threading.Thread(target=self._loop, name="job-engine", daemon=True).start()
+
+    def stop(self):
+        self._stop.set()
+        self._wake.set()
+        for w in self.workers.values():
+            w.close()
+
+    def wake(self):
+        self._wake.set()
+
+    def cancel(self, job_id: str):
+        entry = self.running.get(job_id)
+        if entry:
+            entry[1].set()
+
+    def codex_status(self) -> dict:
+        slot = "codex-1"
+        with self._lock:
+            w = self.workers.get(slot) or self.worker_factory(slot)
+            self.workers[slot] = w
+        try:
+            return w.connect()
+        except Exception as e:  # noqa: BLE001 - report any startup failure to the person
+            return {"connected": False, "error": str(e)}
+
+    def _loop(self):
+        while not self._stop.is_set():
+            try:
+                self._tick()
+            except Exception:  # keep the queue alive; surface the problem
+                self.bus.publish("engine.error", traceback.format_exc(limit=3), "studio")
+            self._wake.wait(2.0)
+            self._wake.clear()
+
+    def _tick(self):
+        st = self.studio
+        for job in self.store.list("jobs", status="waiting"):
+            state = st.deps_state(job)
+            if state == "ready":
+                try:
+                    job["frozen"] = st.freeze(job)
+                except Exception as e:  # noqa: BLE001
+                    st.set_job(job, "failed", "studio", f"Could not prepare {job['title']}: {e}", error=str(e))
+                    continue
+                st.set_job(job, "queued", "studio", f"Ready to draw: {job['title']}")
+            elif state == "blocked" and not job.get("blocked"):
+                job["blocked"] = True
+                st.set_job(job, "waiting", "studio", f"Blocked: {job['title']} needs a dependency redrawn")
+        s = st.settings()
+        if s["queue_paused"]:
+            return
+        limit = max(0, int(s["image_workers"]))
+        queued = sorted(self.store.list("jobs", status="queued"), key=lambda j: (j.get("priority", 0), j["created"]))
+        for job in queued:
+            if len(self.running) >= limit:
+                break
+            slot = next(f"codex-{i}" for i in range(1, limit + 2) if f"codex-{i}" not in
+                        {v[0] for v in self.running.values()})
+            cancel = threading.Event()
+            self.running[job["id"]] = (slot, cancel)
+            st.set_job(job, "running", slot, f"Drawing: {job['title']}", worker=slot)
+            threading.Thread(target=self._run, args=(job["id"], slot, cancel), daemon=True).start()
+
+    def _run(self, job_id: str, slot: str, cancel: threading.Event):
+        st = self.studio
+        job = self.store.get("jobs", job_id)
+        try:
+            with self._lock:
+                worker = self.workers.get(slot) or self.worker_factory(slot)
+                self.workers[slot] = worker
+            st.agent_status(slot, "working", f"Drawing {job['title']}", kind="codex", job_id=job_id)
+            frozen = job["frozen"]
+            paths = [str(self.store.blob_path(img["blob"])) for img in frozen["images"]]
+            out_dir = self.store.work_dir(job_id)
+
+            def progress(kind, detail):
+                if kind == "started" and detail == "imageGeneration":
+                    self.bus.publish("job.progress", f"{slot} is generating {job['title']}", slot, job_id=job_id)
+
+            result = worker.generate(frozen["prompt"], paths, out_dir, on_event=progress, cancel=cancel)
+            img = imaging.prepare(result["path"], cutout=frozen["cutout"], key_color=frozen["key_color"],
+                                  size=frozen.get("size"), fit=frozen.get("fit", "contain"))
+            blob = self.store.put_blob_image(img)
+            job = self.store.get("jobs", job_id)
+            if job["status"] == "cancelled":
+                return
+            job["result"] = {"blob": blob, "revised_prompt": result.get("revised_prompt", ""),
+                             "text": result.get("text", "")[-600:]}
+            st.set_job(job, "review", slot, f"Ready for review: {job['title']}")
+            policy = st.settings()["review_policy"].get(job.get("review_class") or "key", "human")
+            if policy == "auto":
+                st.approve(job_id, by="auto", note="auto-approved by policy")
+        except CodexError as e:
+            job = self.store.get("jobs", job_id)
+            if job["status"] != "cancelled":
+                st.set_job(job, "failed", slot, f"Failed: {job['title']} — {e}", error=str(e))
+        except Exception as e:  # noqa: BLE001
+            job = self.store.get("jobs", job_id)
+            st.set_job(job, "failed", slot, f"Failed: {job['title']} — {e}", error=str(e))
+        finally:
+            self.running.pop(job_id, None)
+            st.agent_status(slot, "idle", "Waiting for the next drawing", kind="codex")
+            self.wake()

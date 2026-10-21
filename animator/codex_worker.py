@@ -1,0 +1,223 @@
+"""Codex image worker: one `codex app-server` process over stdio, one image turn at a time.
+
+Uses the user's own ChatGPT sign-in. API-key variables are removed from the child
+environment so no API billing can occur, credentials are never read, and the child
+gets no shell, no sub-agents and no approvals: it may only call image generation.
+"""
+
+import base64
+import json
+import os
+import queue
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+INSTRUCTIONS = (
+    "You are the image generator for an animation studio. Create only the single requested image with the image "
+    "generation tool, using the attached images exactly as the prompt describes. Never spawn agents, run shell "
+    "commands, read credentials, edit files or start other work. If the image tool is unavailable, say so."
+)
+
+
+class CodexError(RuntimeError):
+    pass
+
+
+class CodexImageWorker:
+    def __init__(self, command: str = "codex", model: str = "", effort: str = "", name: str = "codex-1",
+                 extra_args: list | None = None):
+        self.command = command
+        self.model = model
+        self.effort = effort
+        self.name = name
+        self.extra_args = extra_args or []
+        self.proc = None
+        self.lines: queue.Queue = queue.Queue()
+        self.next_id = 100
+        self.account_type = None
+        self.image_available = None
+        self.models = []
+        self._lock = threading.Lock()
+        self.current = None  # (thread_id, turn_id) while generating
+
+    # Process -----------------------------------------------------------------------
+    def _spawn(self):
+        env = {k: v for k, v in os.environ.items() if k not in ("OPENAI_API_KEY", "CODEX_API_KEY")}
+        args = [self.command, "app-server", "--listen", "stdio://",
+                "-c", "features.multi_agent=false", "-c", "features.shell_tool=false",
+                "-c", "features.unified_exec=false", *self.extra_args]
+        self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.DEVNULL, env=env, text=True, bufsize=1)
+        self.lines = queue.Queue()
+        threading.Thread(target=self._read, args=(self.proc, self.lines), daemon=True).start()
+
+    @staticmethod
+    def _read(proc, lines):
+        for line in proc.stdout:
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(msg, dict):
+                lines.put(msg)
+        lines.put(None)
+
+    def alive(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
+
+    def close(self):
+        if self.proc:
+            try:
+                self.proc.terminate()
+                self.proc.wait(2)
+            except Exception:
+                self.proc.kill()
+        self.proc = None
+
+    def _send(self, method: str, params: dict | None = None, id: int | None = None):
+        msg = {"method": method}
+        if id is not None:
+            msg["id"] = id
+        if params is not None:
+            msg["params"] = params
+        self.proc.stdin.write(json.dumps(msg) + "\n")
+        self.proc.stdin.flush()
+
+    def _request(self, method: str, params: dict, timeout: float = 60, on_note=None):
+        self.next_id += 1
+        rid = self.next_id
+        self._send(method, params, rid)
+        deadline = time.time() + timeout
+        while True:
+            msg = self._get(deadline)
+            if msg.get("id") == rid and ("result" in msg or "error" in msg):
+                if "error" in msg:
+                    raise CodexError(msg["error"].get("message", f"{method} failed"))
+                return msg["result"]
+            self._answer_server_request(msg)
+            if on_note:
+                on_note(msg)
+
+    def _get(self, deadline: float):
+        remaining = deadline - time.time()
+        if remaining <= 0:
+            raise CodexError("Codex stopped responding")
+        try:
+            msg = self.lines.get(timeout=remaining)
+        except queue.Empty:
+            raise CodexError("Codex stopped responding") from None
+        if msg is None:
+            raise CodexError("The Codex connection closed")
+        return msg
+
+    def _answer_server_request(self, msg):
+        # Refuse every approval or tool callback: the worker only generates images.
+        if "id" in msg and "method" in msg:
+            self.proc.stdin.write(json.dumps({"id": msg["id"], "error": {
+                "code": -32601, "message": "This studio worker only generates images."}}) + "\n")
+            self.proc.stdin.flush()
+
+    def connect(self) -> dict:
+        with self._lock:
+            if self.alive() and self.account_type is not None:
+                return self.status()
+            self.close()
+            self._spawn()
+            self._request("initialize", {"clientInfo": {"name": "animator", "title": "Animator", "version": "0.1.0"},
+                                         "capabilities": {"experimentalApi": True}}, timeout=30)
+            self._send("initialized")
+            account = self._request("account/read", {"refreshToken": False}, timeout=30).get("account") or {}
+            self.account_type = account.get("type")
+            try:
+                caps = self._request("modelProvider/capabilities/read", {}, timeout=30)
+                self.image_available = bool(caps.get("imageGeneration"))
+            except CodexError:
+                self.image_available = False
+            try:
+                self.models = [m.get("id") for m in self._request("model/list", {}, timeout=30).get("data", [])]
+            except CodexError:
+                self.models = []
+            return self.status()
+
+    def status(self) -> dict:
+        return {"connected": self.alive(), "account": self.account_type, "image_generation": self.image_available,
+                "subscription": self.account_type == "chatgpt", "models": self.models, "model": self.model,
+                "effort": self.effort}
+
+    # Generation ----------------------------------------------------------------------
+    def generate(self, prompt: str, images: list, out_dir: Path, on_event=None, cancel: threading.Event | None = None,
+                 timeout: float = 15 * 60) -> dict:
+        """Run one image turn. Returns {"path", "revised_prompt", "text"}. Raises CodexError."""
+        st = self.connect()
+        if not st["subscription"]:
+            raise CodexError("Codex is not signed in with a ChatGPT account. Sign in with `codex login`; "
+                             "API billing is never used.")
+        if not st["image_generation"]:
+            raise CodexError("This Codex provider does not offer image generation.")
+        out_dir = Path(out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        with self._lock:
+            params = {"cwd": str(out_dir), "ephemeral": True, "approvalPolicy": "never",
+                      "sandbox": "workspace-write", "developerInstructions": INSTRUCTIONS}
+            if self.model:
+                params["model"] = self.model
+            thread = self._request("thread/start", params, timeout=60)["thread"]["id"]
+            inputs = [{"type": "text", "text": prompt}]
+            inputs += [{"type": "localImage", "path": str(p)} for p in images]
+            turn_params = {"threadId": thread, "input": inputs}
+            if self.effort:
+                turn_params["effort"] = self.effort
+            turn = self._request("turn/start", turn_params, timeout=60)["turn"]["id"]
+            self.current = (thread, turn)
+            image, revised, text = None, "", ""
+            deadline = time.time() + timeout
+            try:
+                while True:
+                    if cancel is not None and cancel.is_set():
+                        self._send("turn/interrupt", {"threadId": thread, "turnId": turn}, 9)
+                        raise CodexError("Cancelled")
+                    try:
+                        msg = self._get(min(deadline, time.time() + 1.0))
+                    except CodexError:
+                        if time.time() < deadline and self.alive():
+                            continue
+                        raise
+                    self._answer_server_request(msg)
+                    method, p = msg.get("method"), msg.get("params") or {}
+                    if method == "item/agentMessage/delta":
+                        text = (text + p.get("delta", ""))[-8000:]
+                    elif method == "item/started" and on_event:
+                        on_event("started", (p.get("item") or {}).get("type", ""))
+                    elif method == "item/completed":
+                        item = p.get("item") or {}
+                        if item.get("type") == "imageGeneration":
+                            if item.get("failure"):
+                                raise CodexError("Image generation failed or reached the plan's usage limit.")
+                            revised = item.get("revisedPrompt") or ""
+                            image = self._save(item, out_dir)
+                            if on_event:
+                                on_event("image", str(image))
+                    elif method == "turn/completed":
+                        t = p.get("turn") or {}
+                        if t.get("status") != "completed" or not image:
+                            err = (t.get("error") or {}).get("message")
+                            raise CodexError(err or "Codex finished without an image. " + text[-300:])
+                        return {"path": str(image), "revised_prompt": revised, "text": text}
+            finally:
+                self.current = None
+
+    @staticmethod
+    def _save(item: dict, out_dir: Path):
+        saved = item.get("savedPath")
+        if saved and Path(saved).exists():
+            return Path(saved)
+        result = item.get("result") or ""
+        if result.startswith("data:"):
+            result = result.split(",", 1)[1]
+        if not result:
+            return None
+        path = out_dir / "generated.png"
+        path.write_bytes(base64.b64decode(result))
+        return path

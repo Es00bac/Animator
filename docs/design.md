@@ -1,0 +1,124 @@
+# Animator design
+
+Animator is an agent-operated animation studio. One person directs by conversation.
+Claude (a *director* agent) builds the library, stages shots, rigs and animates a 3D
+mannequin, plans drawings and reviews results. Codex, through the Codex `app-server`
+and the person's ChatGPT plan, is the *image worker* that draws every picture. The
+studio keeps approved images as immutable sources of truth and reuses them as
+references, so characters, clothes, props and places stay consistent across frames.
+
+```
+ person ──chat──► director (Claude Code / Codex, via MCP tools) ──┐
+   │                                                              ▼
+   └──browser UI◄──SSE events──  studio server (Python, localhost) ──► job engine ──► Codex image workers
+                                   │ SQLite docs + content-addressed PNG blobs
+                                   └ guide renderer · compositor · ffmpeg export
+```
+
+## Production model
+
+| Thing | What it is |
+|---|---|
+| **Asset** | Library item: `character` (base body in neutral underwear), `outfit`, `accessory`, `prop`, `furniture`, `architecture`, `environment`, `style`, and `composite` (a character wearing outfits/accessories, e.g. *Bob in uniform A*). Each kind has a fixed set of reference-sheet views. A composite or variant lists its `parents`. |
+| **View** | One approved image per view key (front, side, back, three_quarter_bust, …). Approving a new image keeps the old one in history and bumps the version. |
+| **Project** | A film or episode: ordered shots, fps, output size, global look. |
+| **Shot** | One continuous setup: action text, duration (frames), environment, *staging camera* (3D, used for pose guides), *camera move* (2D pans/zooms/roll over the layers), layout blocks, cast and layers. |
+| **Cast member** | An asset placed in a shot, with mannequin pose keys and its own cel layer. |
+| **Layer** | `background`, `cel` (generated drawings of one cast member), `vector` (shapes and effects), `image` (a still), `guide`. Each has opacity, blend, parallax, cadence (`step`: ones/twos/threes), keyframed transform, effects and optional cycle. |
+| **Drawing** | A generated image at one frame of one cel layer. `origin` is `key` or `inbetween`. |
+| **Job** | A frozen generation request: prompt + numbered images (references, pose guide, endpoints). Status: waiting → queued → running → review → approved / rejected / failed / cancelled. |
+| **Note** | A review annotation pinned to a shot, frame (or range), layer and optional point; verdict good / fix / idea / question; replies; open/resolved. |
+
+## Animation method
+
+1. **Library first.** Describe a character → generate the hero view → approve → the other
+   views are generated *from* the approved hero. Outfits and accessories have their own sheets.
+   A composite (*Bob in uniform A*) is generated from the parents' approved views and then is
+   itself a reference.
+2. **Stage.** Place layout blocks, the staging camera and cast. The director poses the
+   mannequin at key frames (presets, walk/run generator, per-joint rotations) and renders
+   the guide to check it from the camera.
+3. **Keys.** For each cel layer, draw key drawings at the extremes. Inputs: model sheet,
+   previous drawing, pose guide, background plate.
+4. **Midpoint-first in-betweens.** Between two drawings the breakdown (middle slot on the
+   layer's cadence) is drawn from both ends plus the onion-skinned pose guide; then each half
+   is split again until every slot is filled. A drawing runs only when both of its endpoint
+   drawings have approved pixels.
+5. **Cheap motion before drawn motion.** Prefer layer transforms (slide, pan, zoom, skew,
+   squash), camera moves with parallax, holds, cycles (blinks, walk loops), vector effects
+   (speed lines, flashes, shakes) and limited animation on twos/threes. Generate drawings only
+   for motion that needs them.
+6. **Review.** The review policy decides who approves each class (`reference`, `key`,
+   `inbetween`, `background`): `human`, `agent` or `auto`. Rejected images never become references
+   or endpoints. Notes drive redraws.
+
+## Coordinates and math (Python `compose.py` and the browser compositor must match)
+
+### World and rig
+See `animator/rig.py` docstring: meters, +Y up, camera default at +Z looking −Z, screen right
+is +X. `rig.solve(pose, body)` is forward kinematics: for each joint in `JOINTS` order,
+`R_world = R_parent · R_local`, `P = P_parent + R_parent · (offset · scale)` where
+offset scale is `(height·build, height, height)`. The pelvis world rotation is
+`Ry(yaw) · R_local(pelvis)` and its position is `root.pos + (0, 0.53·height, 0)`.
+`R_local = Ry(sy·y) · Rx(sx·x) · Rz(sz·z)` with sign table `_signs(name)`:
+center joints `(+1, +1, −1)`; left joints `(sx, +1, +1)`; right joints `(sx, −1, −1)`;
+`sx = −1` for shoulder, elbow, wrist, hip, otherwise `+1`.
+Pose interpolation: per-component linear interpolation of joint Euler angles, root position and
+yaw, shaped by the ease of the earlier key (`timing.ease`). Expression switches at t = 0.5.
+
+### Staging camera projection
+`rig.project(cam, p, W, H)`: basis `fwd = normalize(target − pos)`, `right = normalize(fwd × up0)`
+with `up0 = (0,1,0)`, `up = right × fwd`; `focal = (H/2)/tan(fov/2)` (vertical fov);
+`sx = W/2 + x/z·focal`, `sy = H/2 − y/z·focal`.
+
+### Layer placement (composition W×H, image w×h)
+```
+fit  = cover: max(W/w, H/h) | contain: min(W/w, H/h) | none: 1
+M_layer = T(W/2 + x, H/2 + y) · R(rotation) · K(skew_x, skew_y) · S(scale_x·fit, scale_y·fit) · T(−ax·w, −ay·h)
+R(a) = [[cos a, −sin a], [sin a, cos a]]  (degrees; positive = clockwise on screen, y down)
+K(kx, ky) = [[1, tan kx], [tan ky, 1]]
+```
+`x, y` are pixel offsets from the frame center. `anchor = [ax, ay]` in 0..1 of the image.
+Vector layers have an implicit image the size of the frame with fit `none`.
+
+### Camera move (2D, multiplane)
+For a layer with parallax `p`:
+```
+zoom_p = 1 + (zoom − 1)·p ;  pan_p = (pan_x·p, pan_y·p) ;  roll_p = rotation if p > 0 else 0
+M_cam = T(W/2, H/2) · R(−roll_p) · S(zoom_p) · T(−W/2 − pan_p.x, −H/2 − pan_p.y)
+final = T(shake) · M_cam · M_layer
+```
+Positive `pan_x` moves the view right (content slides left).
+
+### Effects
+- `shake {amplitude, frequency, start, end}` active for start ≤ f < end, with `t = f/fps`:
+  `dx = A·sin(2π·freq·t)`, `dy = A·sin(2π·freq·1.37·t + 1.7)`.
+- `flash {f, frames, color}`: overlays `color` over the layer's pixels with opacity
+  `1 − (f − f0)/frames` for f0 ≤ f < f0+frames.
+
+### Exposure
+A cel layer shows the latest drawing with approved pixels at or before frame f (an x-sheet hold).
+`cycle {start, end, until}` re-exposes frames `[start, end)` repeatedly from `end` until `until`.
+Opacity = `layer.opacity × keyed opacity`. Blend modes: normal, multiply, screen, add.
+
+### Vector shapes (layer.shapes)
+Each shape: `{type, …geometry, fill, stroke, stroke_width, opacity, from, to, keys}` in frame
+pixel coordinates. Types: `rect {x,y,w,h,radius}`, `ellipse {cx,cy,rx,ry}`, `line {points}`,
+`polyline {points}`, `polygon {points}`, `path {commands: [["M",x,y],["L",x,y],["Q",x1,y1,x,y],
+["C",x1,y1,x2,y2,x,y],["Z"]]}`, `text {x,y,text,font_size,align}`, and
+`speedlines {cx,cy,count,inner,outer,width,color,seed}` (radial focus lines re-randomized on each
+cadence step of the layer). `keys` animates numeric fields: `{field: [{f, v, ease}]}`. `from`/`to`
+limit the frames where the shape is visible. Colors are `#rrggbb`; `fill`/`stroke` may be null.
+
+## Pose guide image (`guide.py`)
+Light neutral background (#f2f1ee); floor grid every 0.5 m (thin, light gray) to ±12 m with a
+slightly darker horizon-facing fade; layout blocks as flat-shaded light-gray solids with darker
+edges. Mannequin: capsules per bone, sorted far-to-near, flat shaded by depth; torso/center
+gray `#8a8f98`, character-left limbs blue `#3b7bd9`, character-right limbs red `#d9483b`; head an
+ellipsoid in gray with a lighter face disc and a small nose cone toward `facing`. Onion ghosts
+(other frames) are drawn first at ~30 % opacity in desaturated tones. No text in images sent
+to the model.
+
+## API
+`animator/server.py` lists every route; the MCP server wraps the same routes as tools. Mutations
+publish events (`type`, `agent`, `message`, `data`) on `/api/events` (SSE) for the interface.

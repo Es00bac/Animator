@@ -1,0 +1,977 @@
+"""Studio service layer: every operation a person or agent can perform.
+
+The HTTP API is a thin wrapper over these methods. Each mutation publishes an event
+naming who did it, so the interface can show agents at work in real time.
+"""
+
+import math
+import threading
+
+from . import model, prompts, rig, timing
+from .config import DEFAULT_SETTINGS
+from .events import EventBus
+from .store import Store, new_id, now
+
+
+class StudioError(Exception):
+    status = 400
+
+
+class NotFound(StudioError):
+    status = 404
+
+
+class Forbidden(StudioError):
+    status = 403
+
+
+class Studio:
+    def __init__(self, store: Store, bus: EventBus):
+        self.store = store
+        self.bus = bus
+        self.lock = store.transaction()
+        self.agents = {}   # live registry: id -> {id, kind, name, state, task, since, last}
+        self.engine = None  # set by jobs.JobEngine
+        self.directors = None  # set by director.DirectorManager
+        self.exports = {}  # export task id -> status
+
+    # Settings ---------------------------------------------------------------------------
+    def settings(self) -> dict:
+        doc = self.store.get("settings", "studio") or {"id": "studio"}
+        merged = dict(DEFAULT_SETTINGS)
+        merged.update({k: v for k, v in doc.items() if k not in ("id", "created", "updated")})
+        return merged
+
+    def update_settings(self, changes: dict, by: str = "user") -> dict:
+        allowed = set(DEFAULT_SETTINGS)
+        bad = set(changes) - allowed
+        if bad:
+            raise StudioError(f"unknown settings: {', '.join(sorted(bad))}")
+        if by != "user" and set(changes) & {"review_policy", "image_workers", "codex_model", "codex_effort",
+                                           "max_directors", "claude_command", "codex_command"}:
+            raise Forbidden("Only the person running the studio can change limits, models and review policy.")
+        with self.lock:
+            doc = self.store.get("settings", "studio") or {"id": "studio"}
+            doc.update(changes)
+            self.store.put("settings", doc)
+        self.bus.publish("settings.updated", f"Settings changed: {', '.join(changes)}", by, changes=changes)
+        if self.engine:
+            self.engine.wake()
+        return self.settings()
+
+    # Generic helpers ---------------------------------------------------------------------
+    def _get(self, coll: str, id: str) -> dict:
+        doc = self.store.get(coll, id)
+        if not doc:
+            raise NotFound(f"no {coll[:-1]} with id {id}")
+        return doc
+
+    def asset(self, id: str) -> dict:
+        return self._get("assets", id)
+
+    def shot(self, id: str) -> dict:
+        return self._get("shots", id)
+
+    def project(self, id: str) -> dict:
+        return self._get("projects", id)
+
+    def _save_shot(self, shot: dict, by: str, message: str, **data) -> dict:
+        self.store.put("shots", shot)
+        self.bus.publish("shot.updated", message, by, shot_id=shot["id"], **data)
+        return shot
+
+    @staticmethod
+    def _find(items: list, id: str, what: str) -> dict:
+        for it in items:
+            if it["id"] == id:
+                return it
+        raise NotFound(f"no {what} with id {id}")
+
+    def _layer(self, shot: dict, layer_id: str) -> dict:
+        return self._find(shot["layers"], layer_id, "layer")
+
+    def _cast(self, shot: dict, cast_id: str) -> dict:
+        return self._find(shot["cast"], cast_id, "cast member")
+
+    # Agents ------------------------------------------------------------------------------
+    def agent_status(self, agent: str, state: str, task: str = "", kind: str | None = None, **extra) -> dict:
+        a = self.agents.get(agent) or {"id": agent, "kind": kind or agent.split("-")[0], "name": agent, "since": now()}
+        if kind:
+            a["kind"] = kind
+        if a.get("state") != state:
+            a["since"] = now()
+        a.update({"state": state, "task": task, "last": now(), **extra})
+        self.agents[agent] = a
+        self.bus.publish("agent.updated", task or state, agent, state=state, kind=a["kind"])
+        return a
+
+    def list_agents(self) -> list:
+        return sorted(self.agents.values(), key=lambda a: a["id"])
+
+    # Library -----------------------------------------------------------------------------
+    def list_assets(self, kind: str | None = None, q: str | None = None) -> list:
+        items = self.store.list("assets", kind=kind)
+        if q:
+            ql = q.lower()
+            items = [a for a in items if ql in (a["name"] + " " + a.get("description", "") + " " +
+                                                " ".join(a.get("tags", []))).lower()]
+        return items
+
+    def create_asset(self, kind: str, name: str, description: str = "", by: str = "user", request_sheet=False,
+                     **extra) -> dict:
+        extra = {k: v for k, v in extra.items() if k in ("tags", "parents", "style_id", "key_color", "body")}
+        asset = model.new_asset(kind, name, description, created_by=by, **extra)
+        self.store.put("assets", asset)
+        self.bus.publish("asset.created", f"Added {kind} “{asset['name']}” to the library", by, asset_id=asset["id"])
+        if request_sheet:
+            self.request_sheet(asset["id"], by=by)
+        return self.asset(asset["id"])
+
+    def update_asset(self, id: str, changes: dict, by: str = "user") -> dict:
+        allowed = {"name", "description", "tags", "style_id", "key_color", "body"}
+        with self.lock:
+            asset = self.asset(id)
+            for k, v in changes.items():
+                if k not in allowed:
+                    raise StudioError(f"cannot change {k}")
+                asset[k] = v
+            self.store.put("assets", asset)
+        self.bus.publish("asset.updated", f"Updated “{asset['name']}”", by, asset_id=id)
+        return asset
+
+    def delete_asset(self, id: str, by: str = "user") -> dict:
+        if by != "user":
+            raise Forbidden("Only the person can delete library items.")
+        asset = self.asset(id)
+        users = [a["name"] for a in self.store.list("assets") if id in a.get("parents", [])]
+        users += [s["name"] for s in self.store.list("shots") if any(c["asset_id"] == id for c in s["cast"])]
+        if users:
+            raise StudioError(f"“{asset['name']}” is still used by: {', '.join(users)}")
+        self.store.delete("assets", id)
+        self.bus.publish("asset.deleted", f"Deleted “{asset['name']}”", by, asset_id=id)
+        return {"deleted": id}
+
+    def create_composite(self, name: str, character_id: str, wear_ids: list, description: str = "",
+                         by: str = "user", request_sheet: bool = True) -> dict:
+        """A character wearing outfits/accessories. Its sheet is generated from the parts' approved references."""
+        char = self.asset(character_id)
+        if char["kind"] not in ("character", "composite"):
+            raise StudioError("the base must be a character (or another composite)")
+        parts = [self.asset(i) for i in wear_ids]
+        for p in parts:
+            if p["kind"] not in ("outfit", "accessory"):
+                raise StudioError(f"“{p['name']}” is a {p['kind']}; only outfits and accessories can be worn")
+        desc = description or f"{char['name']} wearing " + ", ".join(p["name"] for p in parts)
+        return self.create_asset("composite", name, desc, by=by, parents=[char["id"]] + list(wear_ids),
+                                 style_id=char.get("style_id"), key_color=char.get("key_color"),
+                                 body=dict(char.get("body") or {}), request_sheet=request_sheet)
+
+    def create_variant(self, source_id: str, name: str, description: str, by: str = "user",
+                       request_sheet: bool = True) -> dict:
+        src = self.asset(source_id)
+        return self.create_asset(src["kind"], name, description, by=by, parents=[src["id"]],
+                                 style_id=src.get("style_id"), key_color=src.get("key_color"),
+                                 body=src.get("body"), request_sheet=request_sheet)
+
+    def import_view(self, asset_id: str, view: str, png: bytes, by: str = "user") -> dict:
+        """Use an existing picture as an approved reference view."""
+        with self.lock:
+            asset = self.asset(asset_id)
+            if view not in asset["views"]:
+                raise StudioError(f"{asset['kind']} sheets have views: {', '.join(asset['views'])}")
+            blob = self.store.put_blob(png)
+            self._approve_view(asset, view, blob, None, by)
+        return self.asset(asset_id)
+
+    def _approve_view(self, asset: dict, view: str, blob: str, job_id, by: str):
+        v = asset["views"][view]
+        if v.get("approved"):
+            v["history"].append(v["approved"])
+        version = len(v["history"]) + 1
+        v["approved"] = {"blob": blob, "job": job_id, "version": version, "by": by, "ts": now()}
+        self.store.put("assets", asset)
+        self.bus.publish("asset.view_approved", f"Approved {view} view of “{asset['name']}” (v{version})", by,
+                         asset_id=asset["id"], view=view, blob=blob)
+
+    def request_sheet(self, asset_id: str, views: list | None = None, direction: str = "", by: str = "user") -> list:
+        """Queue reference-sheet views. The hero view goes first; other views wait for it to be approved."""
+        asset = self.asset(asset_id)
+        keys = model.view_keys(asset["kind"])
+        views = views or keys
+        for v in views:
+            if v not in keys:
+                raise StudioError(f"{asset['kind']} sheets have views: {', '.join(keys)}")
+        hero = keys[0]
+        deps_parts = []
+        for pid in asset.get("parents", []):
+            parent = self.asset(pid)
+            for pv in model.view_keys(parent["kind"]):
+                if not parent["views"][pv].get("approved"):
+                    deps_parts.append({"view": [pid, pv]})
+        jobs = []
+        for v in views:
+            deps = list(deps_parts)
+            if v != hero:
+                deps.append({"view": [asset_id, hero]})
+            jobs.append(self._new_job("reference_view", by, asset_id=asset_id, view=v, deps=deps,
+                                      request={"direction": direction}, review_class="reference",
+                                      title=f"{asset['name']} · {v.replace('_', ' ')}"))
+        return jobs
+
+    # Projects and shots ----------------------------------------------------------------------
+    def list_projects(self) -> list:
+        return self.store.list("projects")
+
+    def create_project(self, name: str, description: str = "", by: str = "user", **extra) -> dict:
+        extra = {k: v for k, v in extra.items() if k in ("fps", "width", "height", "style_id")}
+        p = model.new_project(name, description, **extra)
+        self.store.put("projects", p)
+        self.bus.publish("project.created", f"Created project “{p['name']}”", by, project_id=p["id"])
+        return p
+
+    def update_project(self, id: str, changes: dict, by: str = "user") -> dict:
+        allowed = {"name", "description", "fps", "width", "height", "style_id", "shots"}
+        with self.lock:
+            p = self.project(id)
+            for k, v in changes.items():
+                if k not in allowed:
+                    raise StudioError(f"cannot change {k}")
+                if k == "shots" and sorted(v) != sorted(p["shots"]):
+                    raise StudioError("shots may only be reordered here")
+                p[k] = v
+            self.store.put("projects", p)
+        self.bus.publish("project.updated", f"Updated project “{p['name']}”", by, project_id=id)
+        return p
+
+    def create_shot(self, project_id: str, name: str, action: str = "", duration: int = 72, by: str = "user",
+                    environment_id: str | None = None, seconds: float | None = None) -> dict:
+        with self.lock:
+            p = self.project(project_id)
+            if seconds:
+                duration = max(1, round(seconds * p.get("fps", 24)))
+            shot = model.new_shot(p, name, action, duration, environment_id=environment_id)
+            bg = model.new_layer("background", "Background", step=0)
+            shot["layers"].append(bg)
+            self.store.put("shots", shot)
+            p["shots"].append(shot["id"])
+            self.store.put("projects", p)
+        self.bus.publish("shot.created", f"Created shot “{shot['name']}” ({duration} frames)", by,
+                         shot_id=shot["id"], project_id=project_id)
+        return shot
+
+    def update_shot(self, id: str, changes: dict, by: str = "user") -> dict:
+        allowed = {"name", "action", "duration", "fps", "environment_id", "transition_in", "transition_out"}
+        with self.lock:
+            shot = self.shot(id)
+            for k, v in changes.items():
+                if k not in allowed:
+                    raise StudioError(f"cannot change {k} here")
+                shot[k] = v
+            return self._save_shot(shot, by, f"Updated shot “{shot['name']}”: {', '.join(changes)}")
+
+    def delete_shot(self, id: str, by: str = "user") -> dict:
+        if by != "user":
+            raise Forbidden("Only the person can delete shots.")
+        with self.lock:
+            shot = self.shot(id)
+            p = self.store.get("projects", shot["project_id"])
+            if p:
+                p["shots"] = [s for s in p["shots"] if s != id]
+                self.store.put("projects", p)
+            self.store.delete("shots", id)
+        self.bus.publish("shot.deleted", f"Deleted shot “{shot['name']}”", by, shot_id=id)
+        return {"deleted": id}
+
+    # Cast and rig ----------------------------------------------------------------------------
+    def add_cast(self, shot_id: str, asset_id: str, name: str | None = None, by: str = "user",
+                 pos=None, yaw: float = 0, preset: str = "stand") -> dict:
+        asset = self.asset(asset_id)
+        if asset["kind"] not in ("character", "composite"):
+            raise StudioError("only characters and composites can be cast")
+        with self.lock:
+            shot = self.shot(shot_id)
+            member = model.new_cast(asset, name)
+            layer = model.new_layer("cel", member["name"], cast_id=member["id"], fit="cover")
+            member["layer_id"] = layer["id"]
+            p = rig.preset(preset)
+            h = member["body"].get("height_m", 1.7)
+            pos = list(pos or [0, 0, 0])
+            pos[1] = pos[1] + p["root_dy"] * h
+            member["keys"] = [{"f": 0, "root": {"pos": pos, "yaw": yaw}, "joints": p["joints"], "expression": "",
+                               "ease": "ease_in_out"}]
+            shot["cast"].append(member)
+            shot["layers"].append(layer)
+            self._save_shot(shot, by, f"Cast “{member['name']}” in “{shot['name']}”", cast_id=member["id"])
+        return member
+
+    def remove_cast(self, shot_id: str, cast_id: str, by: str = "user") -> dict:
+        with self.lock:
+            shot = self.shot(shot_id)
+            member = self._cast(shot, cast_id)
+            shot["cast"] = [c for c in shot["cast"] if c["id"] != cast_id]
+            shot["layers"] = [l for l in shot["layers"] if l.get("cast_id") != cast_id]
+            self._save_shot(shot, by, f"Removed “{member['name']}” from the shot")
+        return {"removed": cast_id}
+
+    def set_pose_key(self, shot_id: str, cast_id: str, f: int, joints: dict | None = None, root: dict | None = None,
+                     expression: str | None = None, ease: str | None = None, replace: bool = False,
+                     by: str = "user") -> dict:
+        """Create or edit the pose key at frame f. Unless replace, unspecified joints keep the evaluated pose."""
+        for name in joints or {}:
+            if name not in rig.POSABLE:
+                raise StudioError(f"unknown joint {name!r}; posable joints: {', '.join(rig.POSABLE)}")
+        if ease and ease not in model.EASES:
+            raise StudioError(f"ease must be one of {', '.join(model.EASES)}")
+        with self.lock:
+            shot = self.shot(shot_id)
+            member = self._cast(shot, cast_id)
+            f = int(f)
+            existing = next((k for k in member["keys"] if k["f"] == f), None)
+            base = existing or rig.evaluate(member["keys"], f)
+            key = {"f": f,
+                   "root": dict(base.get("root") or {"pos": [0, 0, 0], "yaw": 0}),
+                   "joints": {} if replace else {k: list(v) for k, v in (base.get("joints") or {}).items()},
+                   "expression": base.get("expression", ""),
+                   "ease": (existing or {}).get("ease", "ease_in_out")}
+            if root:
+                if "pos" in root:
+                    key["root"]["pos"] = [float(c) for c in root["pos"]][:3]
+                if "yaw" in root:
+                    key["root"]["yaw"] = float(root["yaw"])
+            for name, v in (joints or {}).items():
+                key["joints"][name] = [float(c) for c in (list(v) + [0, 0, 0])[:3]]
+            if expression is not None:
+                key["expression"] = expression
+            if ease:
+                key["ease"] = ease
+            member["keys"] = timing.upsert_key(member["keys"], key)
+            self._save_shot(shot, by, f"Posed “{member['name']}” at frame {f}", cast_id=cast_id, frame=f)
+        return key
+
+    def apply_preset(self, shot_id: str, cast_id: str, f: int, preset: str, mirror: bool = False,
+                     expression: str | None = None, by: str = "user") -> dict:
+        p = rig.preset(preset, mirror)
+        shot = self.shot(shot_id)
+        member = self._cast(shot, cast_id)
+        current = rig.evaluate(member["keys"], f)
+        h = member["body"].get("height_m", 1.7)
+        root = dict(current["root"])
+        root["pos"] = [root["pos"][0], p["root_dy"] * h, root["pos"][2]]
+        return self.set_pose_key(shot_id, cast_id, f, joints=p["joints"], root=root, expression=expression,
+                                 replace=True, by=by)
+
+    def delete_pose_key(self, shot_id: str, cast_id: str, f: int, by: str = "user") -> dict:
+        with self.lock:
+            shot = self.shot(shot_id)
+            member = self._cast(shot, cast_id)
+            member["keys"] = [k for k in member["keys"] if k["f"] != int(f)]
+            self._save_shot(shot, by, f"Removed pose key at frame {f} for “{member['name']}”", cast_id=cast_id)
+        return {"removed": f}
+
+    def walk(self, shot_id: str, cast_id: str, start: int, end: int, to, frm=None, run: bool = False,
+             stride: float | None = None, by: str = "user") -> dict:
+        with self.lock:
+            shot = self.shot(shot_id)
+            member = self._cast(shot, cast_id)
+            if frm is None:
+                p = rig.evaluate(member["keys"], start)["root"]["pos"]
+                frm = [p[0], p[2]]
+            new = rig.walk_keys(int(start), int(end), frm, to, member["body"].get("height_m", 1.7), stride, run)
+            keys = [k for k in member["keys"] if not (start <= k["f"] <= end)]
+            for k in new:
+                keys = timing.upsert_key(keys, k)
+            member["keys"] = keys
+            self._save_shot(shot, by, f"“{member['name']}” {'runs' if run else 'walks'} from frame {start} to {end}",
+                            cast_id=cast_id)
+        return {"keys": len(new)}
+
+    def pose_at(self, shot_id: str, cast_id: str, f: int) -> dict:
+        shot = self.shot(shot_id)
+        member = self._cast(shot, cast_id)
+        pose = rig.evaluate(member["keys"], f)
+        world = rig.solve(pose, member["body"])
+        cam = rig.camera_at(shot, f)
+        w, h = self.settings()["gen_size"]
+        screen = {}
+        for name, j in world.items():
+            x, y, d = rig.project(cam, j["pos"], w, h)
+            screen[name] = None if x is None else [round(x / w, 4), round(y / h, 4)]
+        return {"pose": pose, "world": {k: [round(c, 4) for c in v["pos"]] for k, v in world.items()},
+                "screen": screen, "camera": cam}
+
+    # Cameras, layout objects -------------------------------------------------------------------
+    def set_camera3d_key(self, shot_id: str, f: int, pos=None, target=None, fov=None, ease=None, by="user") -> dict:
+        with self.lock:
+            shot = self.shot(shot_id)
+            cur = rig.camera_at(shot, f)
+            key = {"f": int(f), "pos": [float(c) for c in (pos or cur["pos"])],
+                   "target": [float(c) for c in (target or cur["target"])],
+                   "fov": float(fov if fov is not None else cur["fov"]), "ease": ease or "ease_in_out"}
+            shot["camera3d"]["keys"] = timing.upsert_key(shot["camera3d"]["keys"], key)
+            self._save_shot(shot, by, f"Set staging camera at frame {f}", frame=f)
+        return key
+
+    def set_camera_key(self, shot_id: str, f: int, values: dict, ease=None, by="user") -> dict:
+        bad = set(values) - set(model.CAMERA2D_PROPS)
+        if bad:
+            raise StudioError(f"camera properties are {', '.join(model.CAMERA2D_PROPS)}")
+        with self.lock:
+            shot = self.shot(shot_id)
+            keys = shot["camera"]["keys"]
+            cur = timing.keyed(keys, f, model.CAMERA2D_PROPS, {"pan_x": 0, "pan_y": 0, "zoom": 1.0, "rotation": 0})
+            key = {"f": int(f), **{k: float(values.get(k, cur[k])) for k in model.CAMERA2D_PROPS},
+                   "ease": ease or "ease_in_out"}
+            shot["camera"]["keys"] = timing.upsert_key(keys, key)
+            self._save_shot(shot, by, f"Set camera move key at frame {f}", frame=f)
+        return key
+
+    def delete_camera_key(self, shot_id: str, which: str, f: int, by="user") -> dict:
+        with self.lock:
+            shot = self.shot(shot_id)
+            cam = shot["camera3d" if which == "3d" else "camera"]
+            if len(cam["keys"]) <= 1:
+                raise StudioError("a camera keeps at least one key")
+            cam["keys"] = [k for k in cam["keys"] if k["f"] != int(f)]
+            self._save_shot(shot, by, f"Removed {which} camera key at frame {f}")
+        return {"removed": f}
+
+    def add_object(self, shot_id: str, name: str, shape: str = "box", pos=None, size=None, rot_y: float = 0,
+                   color: str = "#9aa0a6", asset_id: str | None = None, by="user") -> dict:
+        if shape not in ("box", "cylinder", "sphere"):
+            raise StudioError("shape must be box, cylinder or sphere")
+        obj = {"id": new_id("obj"), "name": name, "shape": shape, "pos": list(pos or [0, 0, 0]),
+               "size": list(size or [1, 1, 1]), "rot_y": rot_y, "color": color, "asset_id": asset_id}
+        with self.lock:
+            shot = self.shot(shot_id)
+            shot["objects"].append(obj)
+            self._save_shot(shot, by, f"Placed layout block “{name}”")
+        return obj
+
+    def update_object(self, shot_id: str, obj_id: str, changes: dict, by="user") -> dict:
+        with self.lock:
+            shot = self.shot(shot_id)
+            obj = self._find(shot["objects"], obj_id, "object")
+            for k, v in changes.items():
+                if k not in ("name", "shape", "pos", "size", "rot_y", "color", "asset_id"):
+                    raise StudioError(f"cannot change {k}")
+                obj[k] = v
+            self._save_shot(shot, by, f"Moved layout block “{obj['name']}”")
+        return obj
+
+    def delete_object(self, shot_id: str, obj_id: str, by="user") -> dict:
+        with self.lock:
+            shot = self.shot(shot_id)
+            obj = self._find(shot["objects"], obj_id, "object")
+            shot["objects"].remove(obj)
+            self._save_shot(shot, by, f"Removed layout block “{obj['name']}”")
+        return {"removed": obj_id}
+
+    # Layers ----------------------------------------------------------------------------------
+    def add_layer(self, shot_id: str, kind: str, name: str = "", index: int | None = None, by="user",
+                  **props) -> dict:
+        layer = model.new_layer(kind, name)
+        self._apply_layer_props(layer, props)
+        with self.lock:
+            shot = self.shot(shot_id)
+            if index is None:
+                shot["layers"].append(layer)
+            else:
+                shot["layers"].insert(max(0, min(index, len(shot["layers"]))), layer)
+            self._save_shot(shot, by, f"Added {kind} layer “{layer['name']}”", layer_id=layer["id"])
+        return layer
+
+    LAYER_FIELDS = {"name", "visible", "opacity", "blend", "parallax", "step", "fit", "anchor", "effects",
+                    "cycle", "blob", "shapes", "transform"}
+
+    def _apply_layer_props(self, layer: dict, props: dict):
+        for k, v in props.items():
+            if k not in self.LAYER_FIELDS:
+                raise StudioError(f"cannot set layer field {k}")
+            if k == "blend" and v not in model.BLENDS:
+                raise StudioError(f"blend must be one of {', '.join(model.BLENDS)}")
+            if k == "blob" and v and not self.store.has_blob(v):
+                raise StudioError("unknown image blob")
+            if k == "transform":
+                base = layer["transform"]["base"]
+                base.update({p: float(x) for p, x in (v.get("base") or {}).items() if p in model.LAYER_PROPS})
+                continue
+            layer[k] = v
+
+    def update_layer(self, shot_id: str, layer_id: str, changes: dict, by="user") -> dict:
+        with self.lock:
+            shot = self.shot(shot_id)
+            layer = self._layer(shot, layer_id)
+            index = changes.pop("index", None)
+            self._apply_layer_props(layer, changes)
+            if index is not None:
+                shot["layers"].remove(layer)
+                shot["layers"].insert(max(0, min(int(index), len(shot["layers"]))), layer)
+            self._save_shot(shot, by, f"Changed layer “{layer['name']}”: {', '.join(changes) or 'order'}",
+                            layer_id=layer_id)
+        return layer
+
+    def delete_layer(self, shot_id: str, layer_id: str, by="user") -> dict:
+        with self.lock:
+            shot = self.shot(shot_id)
+            layer = self._layer(shot, layer_id)
+            if layer.get("cast_id"):
+                raise StudioError("remove the cast member instead; its cel layer goes with it")
+            shot["layers"].remove(layer)
+            self._save_shot(shot, by, f"Deleted layer “{layer['name']}”")
+        return {"removed": layer_id}
+
+    def set_layer_key(self, shot_id: str, layer_id: str, prop: str, f: int, v: float, ease: str = "ease_in_out",
+                      by="user") -> dict:
+        if prop not in model.LAYER_PROPS:
+            raise StudioError(f"animatable layer properties: {', '.join(model.LAYER_PROPS)}")
+        if ease not in model.EASES:
+            raise StudioError(f"ease must be one of {', '.join(model.EASES)}")
+        with self.lock:
+            shot = self.shot(shot_id)
+            layer = self._layer(shot, layer_id)
+            keys = layer["transform"]["keys"].setdefault(prop, [])
+            layer["transform"]["keys"][prop] = timing.upsert_key(keys, {"f": int(f), "v": float(v), "ease": ease})
+            self._save_shot(shot, by, f"Keyed {prop} = {v:g} on “{layer['name']}” at frame {f}", layer_id=layer_id)
+        return layer
+
+    def delete_layer_key(self, shot_id: str, layer_id: str, prop: str, f: int, by="user") -> dict:
+        with self.lock:
+            shot = self.shot(shot_id)
+            layer = self._layer(shot, layer_id)
+            keys = [k for k in layer["transform"]["keys"].get(prop, []) if k["f"] != int(f)]
+            layer["transform"]["keys"][prop] = keys
+            self._save_shot(shot, by, f"Removed {prop} key at frame {f} on “{layer['name']}”", layer_id=layer_id)
+        return layer
+
+    # Drawings and generation ---------------------------------------------------------------------
+    def drawings(self, shot_id: str, layer_id: str | None = None) -> list:
+        items = self.store.list("drawings", shot_id=shot_id, layer_id=layer_id)
+        return sorted(items, key=lambda d: (d["layer_id"], d["frame"]))
+
+    def _drawing_at(self, shot_id: str, layer_id: str, f: int):
+        for d in self.store.list("drawings", shot_id=shot_id, layer_id=layer_id):
+            if d["frame"] == f:
+                return d
+        return None
+
+    def _new_drawing(self, shot: dict, layer: dict, f: int, origin: str, level: int = 0) -> dict:
+        d = {"id": new_id("drw"), "shot_id": shot["id"], "layer_id": layer["id"], "frame": int(f),
+             "status": "planned", "origin": origin, "level": level, "blob": None, "job_id": None, "history": []}
+        self.store.put("drawings", d)
+        return d
+
+    def request_key(self, shot_id: str, layer_id: str, f: int, direction: str = "", by: str = "user") -> dict:
+        """Queue a key drawing for a cel layer at frame f (replaces any earlier drawing at f on approval)."""
+        shot = self.shot(shot_id)
+        layer = self._layer(shot, layer_id)
+        if layer["kind"] != "cel" or not layer.get("cast_id"):
+            raise StudioError("key drawings go on a cast member's cel layer")
+        if not 0 <= int(f) < shot["duration"] + 1:
+            raise StudioError(f"frame must be within 0..{shot['duration']}")
+        member = self._cast(shot, layer["cast_id"])
+        subject = self.asset(member["asset_id"])
+        deps = [{"view": [subject["id"], v]} for v in model.view_keys(subject["kind"])
+                if not subject["views"][v].get("approved")]
+        with self.lock:
+            d = self._drawing_at(shot_id, layer_id, int(f)) or self._new_drawing(shot, layer, f, "key")
+        job = self._new_job("key", by, shot_id=shot_id, layer_id=layer_id, drawing_id=d["id"], frame=int(f),
+                            deps=deps, request={"direction": direction}, review_class="key",
+                            title=f"{member['name']} · key f{f}")
+        return job
+
+    def plan_inbetweens(self, shot_id: str, layer_id: str, start: int, end: int, step: int | None = None,
+                        direction: str = "", by: str = "user") -> dict:
+        """Midpoint-first in-betweening between two drawings on a cel layer.
+
+        The breakdown (middle) is drawn first from both ends; each half is then split again,
+        until every slot on the layer's cadence (ones/twos/threes) has a drawing. A drawing
+        only runs after both of its endpoint drawings are approved.
+        """
+        shot = self.shot(shot_id)
+        layer = self._layer(shot, layer_id)
+        member = self._cast(shot, layer["cast_id"]) if layer.get("cast_id") else None
+        if not member:
+            raise StudioError("in-betweens go on a cast member's cel layer")
+        step = int(step or layer.get("step") or 2)
+        start, end = int(start), int(end)
+        ends = {f: self._drawing_at(shot_id, layer_id, f) for f in (start, end)}
+        missing = [f for f, d in ends.items() if not d]
+        if missing:
+            raise StudioError(f"request key drawings at frame(s) {missing} first")
+        slots = timing.slots(start, end, step)
+        planned = []
+
+        def split(lo: int, hi: int, level: int):
+            inner = [s for s in slots if lo < s < hi]
+            if not inner:
+                return
+            mid = min(inner, key=lambda s: (abs(s - (lo + hi) / 2), s))
+            planned.append((mid, lo, hi, level))
+            split(lo, mid, level + 1)
+            split(mid, hi, level + 1)
+
+        split(start, end, 0)
+        jobs = []
+        with self.lock:
+            frames = {}
+            for f in (start, end):
+                frames[f] = ends[f]
+            for mid, lo, hi, level in sorted(planned, key=lambda p: (p[3], p[0])):
+                existing = self._drawing_at(shot_id, layer_id, mid)
+                frames[mid] = existing or self._new_drawing(shot, layer, mid, "inbetween", level)
+            for mid, lo, hi, level in sorted(planned, key=lambda p: (p[3], p[0])):
+                d = frames[mid]
+                if d.get("status") in ("approved", "queued", "waiting", "running", "review"):
+                    continue
+                deps = [{"drawing": frames[lo]["id"]}, {"drawing": frames[hi]["id"]}]
+                jobs.append(self._new_job(
+                    "inbetween", by, shot_id=shot_id, layer_id=layer_id, drawing_id=d["id"], frame=mid, deps=deps,
+                    request={"start": lo, "end": hi, "direction": direction, "level": level},
+                    review_class="inbetween", priority=10 + level,
+                    title=f"{member['name']} · in-between f{mid} ({lo}→{hi})"))
+        self.bus.publish("plan.inbetweens", f"Planned {len(jobs)} in-betweens on “{layer['name']}” from frame "
+                         f"{start} to {end}, on {['ones', 'twos', 'threes'][min(step, 3) - 1] if step <= 3 else f'{step}s'}",
+                         by, shot_id=shot_id, layer_id=layer_id, frames=[p[0] for p in planned])
+        return {"step": step, "frames": sorted(p[0] for p in planned), "jobs": [j["id"] for j in jobs],
+                "order": [{"frame": p[0], "between": [p[1], p[2]], "level": p[3]} for p in planned]}
+
+    def request_background(self, shot_id: str, layer_id: str | None = None, environment_id: str | None = None,
+                           direction: str = "", by: str = "user") -> dict:
+        shot = self.shot(shot_id)
+        if layer_id:
+            layer = self._layer(shot, layer_id)
+        else:
+            layer = next((l for l in shot["layers"] if l["kind"] == "background"), None)
+            if not layer:
+                layer = self.add_layer(shot_id, "background", "Background", index=0, by=by)
+        env_id = environment_id or shot.get("environment_id")
+        deps = []
+        if env_id:
+            env = self.asset(env_id)
+            deps = [{"view": [env_id, v]} for v in model.view_keys(env["kind"]) if not env["views"][v].get("approved")]
+        return self._new_job("background", by, shot_id=shot_id, layer_id=layer["id"], frame=0, deps=deps,
+                             request={"direction": direction, "environment_id": env_id}, review_class="background",
+                             title=f"{shot['name']} · background")
+
+    def redraw(self, job_id: str, note: str, by: str = "user") -> dict:
+        """Queue a new attempt of a job with correction notes."""
+        old = self._get("jobs", job_id)
+        request = dict(old.get("request") or {})
+        request["note"] = note
+        fields = {k: old.get(k) for k in ("shot_id", "layer_id", "drawing_id", "asset_id", "view", "frame")}
+        job = self._new_job(old["type"], by, deps=old.get("deps") or [], request=request,
+                            review_class=old.get("review_class"), title=old.get("title"), priority=old.get("priority", 0),
+                            attempt=old.get("attempt", 1) + 1, previous=job_id, **fields)
+        return job
+
+    # Jobs -----------------------------------------------------------------------------------------
+    def _new_job(self, type: str, by: str, deps=None, request=None, review_class="key", title="", priority=0,
+                 **fields) -> dict:
+        job = {"id": new_id("job"), "type": type, "status": "waiting", "priority": priority, "deps": deps or [],
+               "request": request or {}, "frozen": None, "result": None, "error": None, "attempt": 1,
+               "requested_by": by, "review_class": review_class, "title": title, "worker": None,
+               "review": None, "events": []}
+        job.update(fields)
+        self.store.put("jobs", job)
+        if job.get("drawing_id"):
+            d = self.store.get("drawings", job["drawing_id"])
+            if d:
+                d["job_id"] = job["id"]
+                if d["status"] != "approved":
+                    d["status"] = "waiting"
+                self.store.put("drawings", d)
+        self.bus.publish("job.created", f"Queued: {title}", by, job_id=job["id"], shot_id=job.get("shot_id"))
+        if self.engine:
+            self.engine.wake()
+        return job
+
+    def list_jobs(self, status: str | None = None, shot_id: str | None = None, limit: int = 300) -> list:
+        jobs = self.store.list("jobs", shot_id=shot_id)
+        if status:
+            wanted = set(status.split(","))
+            jobs = [j for j in jobs if j["status"] in wanted]
+        return jobs[-limit:]
+
+    def deps_state(self, job: dict) -> str:
+        """'ready', 'waiting' or 'blocked' (a dependency was rejected or failed)."""
+        state = "ready"
+        for dep in job.get("deps") or []:
+            if "drawing" in dep:
+                d = self.store.get("drawings", dep["drawing"])
+                if not d:
+                    return "blocked"
+                if not d.get("blob"):  # approved pixels exist (a pending redraw does not block)
+                    state = "blocked" if d["status"] in ("rejected", "failed", "cancelled") else "waiting"
+            elif "view" in dep:
+                aid, view = dep["view"]
+                a = self.store.get("assets", aid)
+                if not a or view not in a["views"]:
+                    return "blocked"
+                if not a["views"][view].get("approved"):
+                    state = "waiting"
+        return state
+
+    def set_job(self, job: dict, status: str, by: str = "studio", message: str = "", **fields) -> dict:
+        job["status"] = status
+        job.update(fields)
+        if message:
+            job.setdefault("events", []).append({"ts": now(), "status": status, "message": message, "by": by})
+        self.store.put("jobs", job)
+        if job.get("drawing_id"):
+            d = self.store.get("drawings", job["drawing_id"])
+            # A drawing that already has approved pixels keeps them while a redraw is pending or fails.
+            keep = d and d.get("blob") and status not in ("approved", "review", "running")
+            if d and d.get("job_id") == job["id"] and not keep:
+                d["status"] = status
+                self.store.put("drawings", d)
+        self.bus.publish(f"job.{status}", message or f"{job.get('title')}: {status}", by, job_id=job["id"],
+                         shot_id=job.get("shot_id"), blob=(job.get("result") or {}).get("blob"))
+        return job
+
+    def can_review(self, job: dict, by: str) -> bool:
+        if by == "user":
+            return True
+        policy = self.settings()["review_policy"].get(job.get("review_class") or "key", "human")
+        return policy in ("agent", "auto") or (by == "auto" and policy == "auto")
+
+    def approve(self, job_id: str, by: str = "user", note: str = "") -> dict:
+        with self.lock:
+            job = self._get("jobs", job_id)
+            if job["status"] != "review":
+                raise StudioError(f"only images awaiting review can be approved (this one is {job['status']})")
+            if not self.can_review(job, by):
+                raise Forbidden("The studio's review policy reserves this approval for the person. Leave a note "
+                                "with your assessment instead.")
+            blob = job["result"]["blob"]
+            job["review"] = {"by": by, "verdict": "approved", "note": note, "ts": now()}
+            if job["type"] == "reference_view":
+                self._approve_view(self.asset(job["asset_id"]), job["view"], blob, job_id, by)
+            elif job["type"] in ("key", "inbetween"):
+                d = self._get("drawings", job["drawing_id"])
+                if d.get("blob"):
+                    d["history"].append({"blob": d["blob"], "job": d.get("approved_job")})
+                d.update({"blob": blob, "approved_job": job_id, "status": "approved", "job_id": job_id})
+                self.store.put("drawings", d)
+            elif job["type"] == "background":
+                shot = self.shot(job["shot_id"])
+                layer = self._layer(shot, job["layer_id"])
+                if layer.get("blob"):
+                    layer.setdefault("history", []).append(layer["blob"])
+                layer["blob"] = blob
+                self._save_shot(shot, by, f"New background on “{layer['name']}”", layer_id=layer["id"])
+            self.set_job(job, "approved", by, f"Approved: {job['title']}" + (f" — {note}" if note else ""))
+        if self.engine:
+            self.engine.wake()
+        return job
+
+    def reject(self, job_id: str, note: str = "", by: str = "user", regenerate: bool = False) -> dict:
+        with self.lock:
+            job = self._get("jobs", job_id)
+            if job["status"] != "review":
+                raise StudioError(f"only images awaiting review can be rejected (this one is {job['status']})")
+            if not self.can_review(job, by):
+                raise Forbidden("The studio's review policy reserves this decision for the person. Leave a note "
+                                "with your assessment instead.")
+            job["review"] = {"by": by, "verdict": "rejected", "note": note, "ts": now()}
+            self.set_job(job, "rejected", by, f"Rejected: {job['title']}" + (f" — {note}" if note else ""))
+        result = {"rejected": job_id}
+        if regenerate:
+            result["retry"] = self.redraw(job_id, note or "The previous attempt was rejected.", by)["id"]
+        return result
+
+    def cancel(self, job_id: str, by: str = "user") -> dict:
+        job = self._get("jobs", job_id)
+        if job["status"] in ("approved", "rejected", "cancelled"):
+            return job
+        if job["status"] == "running" and self.engine:
+            self.engine.cancel(job_id)
+        return self.set_job(job, "cancelled", by, f"Cancelled: {job['title']}")
+
+    def retry(self, job_id: str, by: str = "user") -> dict:
+        job = self._get("jobs", job_id)
+        if job["status"] not in ("failed", "cancelled"):
+            raise StudioError("only failed or cancelled jobs can be retried")
+        job["frozen"] = None
+        job["error"] = None
+        job["attempt"] = job.get("attempt", 1) + 1
+        self.set_job(job, "waiting", by, f"Retrying: {job['title']}")
+        if self.engine:
+            self.engine.wake()
+        return job
+
+    # Freezing a job: decide exactly which images and words go to the model --------------------------
+    def freeze(self, job: dict) -> dict:
+        from . import guide  # imported lazily: rendering pulls in numpy and Pillow
+
+        s = self.settings()
+        size = tuple(s["gen_size"])
+        images = []
+
+        def add(blob, label):
+            if blob and self.store.has_blob(blob) and len(images) < 10:
+                images.append({"blob": blob, "label": label})
+
+        project = style = None
+        if job.get("shot_id"):
+            shot = self.shot(job["shot_id"])
+            project = self.store.get("projects", shot["project_id"])
+        if job["type"] == "reference_view":
+            asset = self.asset(job["asset_id"])
+            style = self.store.get("assets", asset.get("style_id")) if asset.get("style_id") else None
+            parents = [self.asset(p) for p in asset.get("parents", [])]
+            hero = model.view_keys(asset["kind"])[0]
+            if job["view"] != hero:
+                add((asset["views"][hero].get("approved") or {}).get("blob"),
+                    f"Approved {hero.replace('_', ' ')} view of {asset['name']} — the source of truth for this design")
+            for other, v in asset["views"].items():
+                if other not in (hero, job["view"]) and v.get("approved"):
+                    add(v["approved"]["blob"], f"Approved {other.replace('_', ' ')} view of {asset['name']}")
+            for p in parents:
+                for pv, v in p["views"].items():
+                    if v.get("approved") and (pv == job["view"] or pv == model.view_keys(p["kind"])[0]):
+                        add(v["approved"]["blob"], f"{p['kind'].title()} reference “{p['name']}”, "
+                                                   f"{pv.replace('_', ' ')} view")
+            if style:
+                add((style["views"]["sample"].get("approved") or {}).get("blob"), "Art style reference (style only)")
+            prompt = prompts.reference_view(asset, job["view"], images, parents, None, style,
+                                            job["request"].get("direction", ""), job["request"].get("note", ""))
+            cutout = asset["kind"] in model.CUTOUT_KINDS
+            frozen = {"prompt": prompt, "images": images, "size": None, "cutout": cutout,
+                      "key_color": asset.get("key_color", "#00ff00"), "fit": "contain"}
+        elif job["type"] in ("key", "inbetween"):
+            shot = self.shot(job["shot_id"])
+            layer = self._layer(shot, job["layer_id"])
+            member = self._cast(shot, layer["cast_id"])
+            subject = self.asset(member["asset_id"])
+            style = self.store.get("assets", project.get("style_id")) if project and project.get("style_id") else None
+            f = job["frame"]
+            t = None
+            if job["type"] == "inbetween":
+                lo, hi = job["request"]["start"], job["request"]["end"]
+                dlo = self._drawing_at(shot["id"], layer["id"], lo)
+                dhi = self._drawing_at(shot["id"], layer["id"], hi)
+                add(dlo and dlo.get("blob"), f"START drawing (frame {lo}) — same character, earlier in the motion")
+                add(dhi and dhi.get("blob"), f"END drawing (frame {hi}) — same character, later in the motion")
+                t = (f - lo) / max(1, hi - lo)
+                onion = [lo, hi]
+            else:
+                onion = []
+                prev = [d for d in self.drawings(shot["id"], layer["id"]) if d["frame"] < f and d.get("blob")]
+                if prev:
+                    add(prev[-1]["blob"], f"Previous approved drawing of this character (frame {prev[-1]['frame']}) "
+                                          "for continuity of design, size and lighting")
+            for v in model.view_keys(subject["kind"]):
+                add((subject["views"][v].get("approved") or {}).get("blob"),
+                    f"Model sheet of {subject['name']}, {v.replace('_', ' ')} view — exact design to follow")
+            guide_img = guide.render_pose_guide(shot, f, size=size, cast_ids=[member["id"]], onion=onion)
+            gblob = self.store.put_blob_image(guide_img)
+            add(gblob, "POSE GUIDE for this exact frame and camera" +
+                (" (faint ghosts show the start and end poses)" if onion else ""))
+            bg = next((l for l in shot["layers"] if l["kind"] == "background" and l.get("blob") and l.get("visible")), None)
+            if bg:
+                add(bg["blob"], "Background plate of the shot, for scale, perspective and lighting only — do not draw it")
+            pose = rig.evaluate(member["keys"], f)
+            if style:
+                add((style["views"]["sample"].get("approved") or {}).get("blob"), "Art style reference (style only)")
+            prompt = prompts.cel_drawing(subject, shot, f, images, mode=job["type"], expression=pose.get("expression", ""),
+                                         t=t, project=project, style=style, direction=job["request"].get("direction", ""),
+                                         note=job["request"].get("note", ""), size=size)
+            frozen = {"prompt": prompt, "images": images, "size": list(size), "cutout": True,
+                      "key_color": subject.get("key_color", "#00ff00"), "fit": "contain", "guide": gblob}
+        elif job["type"] == "background":
+            shot = self.shot(job["shot_id"])
+            env_id = job["request"].get("environment_id")
+            env = self.asset(env_id) if env_id else None
+            style = self.store.get("assets", project.get("style_id")) if project and project.get("style_id") else None
+            layout = guide.render_layout(shot, job.get("frame") or 0, size=size)
+            lblob = self.store.put_blob_image(layout)
+            add(lblob, "LAYOUT GUIDE: the exact camera, horizon and block placement")
+            if env:
+                for v, vv in env["views"].items():
+                    add((vv.get("approved") or {}).get("blob"), f"Location reference “{env['name']}”, {v} view")
+            if style:
+                add((style["views"]["sample"].get("approved") or {}).get("blob"), "Art style reference (style only)")
+            prompt = prompts.background(shot, images, env, project, style, job["request"].get("direction", ""),
+                                        job["request"].get("note", ""), size)
+            frozen = {"prompt": prompt, "images": images, "size": list(size), "cutout": False,
+                      "key_color": "#00ff00", "fit": "cover", "guide": lblob}
+        else:
+            raise StudioError(f"unknown job type {job['type']}")
+        return frozen
+
+    # Notes ----------------------------------------------------------------------------------------
+    def list_notes(self, shot_id: str | None = None, status: str | None = None) -> list:
+        return self.store.list("notes", shot_id=shot_id, status=status)
+
+    def add_note(self, shot_id: str, text: str, by: str = "user", **fields) -> dict:
+        self.shot(shot_id)
+        fields = {k: v for k, v in fields.items() if k in ("frame", "frame_end", "layer_id", "x", "y", "verdict",
+                                                             "job_id", "drawing_id")}
+        note = model.new_note(shot_id, text, author=by, **fields)
+        self.store.put("notes", note)
+        where = f" at frame {note['frame']}" if note.get("frame") is not None else ""
+        self.bus.publish("note.added", f"{note['verdict'].title()} note{where}: {text}", by, note_id=note["id"],
+                         shot_id=shot_id)
+        return note
+
+    def update_note(self, note_id: str, changes: dict, by: str = "user") -> dict:
+        with self.lock:
+            note = self._get("notes", note_id)
+            for k, v in changes.items():
+                if k not in ("text", "status", "verdict", "frame", "frame_end", "x", "y", "layer_id"):
+                    raise StudioError(f"cannot change {k}")
+                note[k] = v
+            self.store.put("notes", note)
+        self.bus.publish("note.updated", f"Note {'resolved' if note['status'] == 'resolved' else 'updated'}: "
+                         f"{note['text'][:80]}", by, note_id=note_id, shot_id=note["shot_id"])
+        return note
+
+    def reply_note(self, note_id: str, text: str, by: str = "user", resolve: bool = False) -> dict:
+        with self.lock:
+            note = self._get("notes", note_id)
+            note["replies"].append({"by": by, "text": text, "ts": now()})
+            if resolve:
+                note["status"] = "resolved"
+            self.store.put("notes", note)
+        self.bus.publish("note.replied", f"Reply: {text[:100]}", by, note_id=note_id, shot_id=note["shot_id"])
+        return note
+
+    # Overview ---------------------------------------------------------------------------------------
+    def overview(self) -> dict:
+        jobs = self.store.list("jobs")
+        counts = {}
+        for j in jobs:
+            counts[j["status"]] = counts.get(j["status"], 0) + 1
+        return {
+            "settings": self.settings(),
+            "projects": [{"id": p["id"], "name": p["name"], "shots": p["shots"]} for p in self.list_projects()],
+            "library": {k: len(self.store.list("assets", kind=k)) for k in model.KINDS},
+            "jobs": counts,
+            "open_notes": len(self.store.list("notes", status="open")),
+            "agents": self.list_agents(),
+            "event_seq": self.bus.seq,
+        }
+
+    def shot_summary(self, shot_id: str) -> dict:
+        """A compact description for agents: what exists, what is drawn, what is missing."""
+        shot = self.shot(shot_id)
+        drawings = self.drawings(shot_id)
+        layers = []
+        for l in shot["layers"]:
+            ds = [d for d in drawings if d["layer_id"] == l["id"]]
+            layers.append({"id": l["id"], "name": l["name"], "kind": l["kind"], "step": l.get("step"),
+                           "cast_id": l.get("cast_id"), "has_image": bool(l.get("blob")),
+                           "keyed_props": sorted(k for k, v in l["transform"]["keys"].items() if v),
+                           "drawings": {d["frame"]: d["status"] for d in ds}})
+        return {
+            "id": shot["id"], "name": shot["name"], "action": shot["action"], "fps": shot["fps"],
+            "duration": shot["duration"], "seconds": round(shot["duration"] / shot["fps"], 2),
+            "environment_id": shot.get("environment_id"),
+            "cast": [{"id": c["id"], "name": c["name"], "asset_id": c["asset_id"], "layer_id": c["layer_id"],
+                      "pose_keys": [k["f"] for k in c["keys"]]} for c in shot["cast"]],
+            "layers": layers,
+            "camera3d_keys": [k["f"] for k in shot["camera3d"]["keys"]],
+            "camera_keys": [k["f"] for k in shot["camera"]["keys"]],
+            "objects": [{"id": o["id"], "name": o["name"], "shape": o["shape"]} for o in shot["objects"]],
+            "open_notes": len([n for n in self.list_notes(shot_id) if n["status"] == "open"]),
+        }

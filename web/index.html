@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Animator Studio</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header id="topbar">
+  <div class="brand">Animator</div>
+  <select id="project-select" title="Project"></select>
+  <select id="shot-select" title="Shot"></select>
+  <button id="new-project" class="ghost" title="New project">+ Project</button>
+  <button id="new-shot" class="ghost" title="New shot">+ Shot</button>
+  <div id="agent-chips" class="chips"></div>
+  <div class="spacer"></div>
+  <div id="queue-status" class="queue"></div>
+  <button id="queue-toggle" class="ghost">Pause queue</button>
+  <button id="settings-open" class="ghost" title="Settings">Settings</button>
+</header>
+<main id="workspace">
+  <aside id="left" class="panel">
+    <nav class="tabs" data-tabs="left">
+      <button data-tab="library" class="active">Library</button>
+      <button data-tab="shot">Shot</button>
+    </nav>
+    <section data-pane="library" class="pane active" id="library-pane"></section>
+    <section data-pane="shot" class="pane" id="shot-pane"></section>
+  </aside>
+  <section id="center">
+    <nav class="tabs" data-tabs="center">
+      <button data-tab="stage" class="active">Composite</button>
+      <button data-tab="rig">Rig &amp; staging</button>
+      <button data-tab="sheet">Reference sheet</button>
+    </nav>
+    <div data-pane="stage" class="pane active" id="stage-pane"></div>
+    <div data-pane="rig" class="pane" id="rig-pane"></div>
+    <div data-pane="sheet" class="pane" id="sheet-pane"></div>
+  </section>
+  <aside id="right" class="panel">
+    <nav class="tabs" data-tabs="right">
+      <button data-tab="director" class="active">Director</button>
+      <button data-tab="activity">Activity</button>
+      <button data-tab="review">Review <span class="badge" id="review-count"></span></button>
+      <button data-tab="notes">Notes <span class="badge" id="notes-count"></span></button>
+      <button data-tab="agents">Agents</button>
+    </nav>
+    <section data-pane="director" class="pane active" id="director-pane"></section>
+    <section data-pane="activity" class="pane" id="activity-pane"></section>
+    <section data-pane="review" class="pane" id="review-pane"></section>
+    <section data-pane="notes" class="pane" id="notes-pane"></section>
+    <section data-pane="agents" class="pane" id="agents-pane"></section>
+  </aside>
+</main>
+<footer id="timeline"></footer>
+<div id="modal-root"></div>
+<div id="toasts"></div>
+<script type="module" src="/js/app.js"></script>
+</body>
+</html>
