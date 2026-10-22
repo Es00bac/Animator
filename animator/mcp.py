@@ -348,10 +348,13 @@ tool("library_create", "Add a library item. Conventions: character = the BASE bo
       "style_id": STR("Style asset whose sample is a style reference"), "request_sheet": BOOL(),
       "base": STR("Characters: 'skivvies' (default) or 'dressed'", enum=["skivvies", "dressed"])}, ["kind", "name"],
      http=("POST", "/api/assets"))
-tool("library_update", "Change name, description, tags, style_id, key_color (chroma key, default #00ff00) or body. Approved "
+tool("library_update", "Change name, description, tags, style_id, key_color (chroma key, default #00ff00), body or markers. Approved "
      "images do not change; request_sheet again if the design changed.",
      {"asset_id": ASSET, "name": STR(), "description": STR(), "tags": ARR(items=STR()), "style_id": STR(),
-      "key_color": STR(), "body": OBJ()}, http=("PATCH", "/api/assets/{asset_id}"))
+      "key_color": STR(), "body": OBJ(),
+      "markers": ARR("Markers drawn on the guide mannequin so implants, accessories and marks stay in place on every "
+                     "frame: {name, joint, at: [x, y, z] meters in the joint's frame for a 1.7 m body (x = own left, "
+                     "y = along the bone, z = front), size, color}", OBJ())}, http=("PATCH", "/api/assets/{asset_id}"))
 tool("request_sheet", "Queue reference-sheet views for an asset (all by default). The hero (first) view is drawn first; the "
      "others wait until it is approved and are drawn FROM it, so approve it first. Parents of composites/variants must be "
      "approved before. Approved references are the source of truth for every later drawing. One image per view.",
@@ -412,7 +415,9 @@ tool("pose_set", "Create or edit the pose key at `frame`. Keys persist; between 
       "joints": OBJ("{joint: [x, y, z]} degrees. Joints: " + ", ".join(rig.POSABLE)),
       "root": OBJ("{pos: [x, y, z], yaw, pitch, roll}"), "expression": STR("Face for the drawing prompt (the mannequin has none), e.g. "
                                                             "'smiling', 'shouting'"),
-      "ease": EASE, "replace": BOOL("Drop the evaluated pose; keep only the joints you give")},
+      "ease": EASE, "replace": BOOL("Drop the evaluated pose; keep only the joints you give"),
+      "hands": OBJ("Finger poses: {l|r: shape} with shape one of " + ", ".join(rig.HAND_SHAPES) +
+                   ", or {shape, curl: [thumb, index, middle, ring, pinky] 0..1, spread 0..1}")},
      ["frame"], http=("PUT", "/api/shots/{shot_id}/cast/{cast_id}/keys"), ren={"frame": "f"})
 tool("pose_preset", "Set the pose key at `frame` from a preset (replaces that key's joints, keeps root x/z, adjusts height). "
      "mirror swaps left/right (wave_right -> wave_left). Presets: " + PRESETS,

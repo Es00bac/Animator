@@ -134,16 +134,41 @@ class Studio:
         return self.asset(asset["id"])
 
     def update_asset(self, id: str, changes: dict, by: str = "user") -> dict:
-        allowed = {"name", "description", "tags", "style_id", "key_color", "body", "base"}
+        allowed = {"name", "description", "tags", "style_id", "key_color", "body", "base", "markers"}
         with self.lock:
             asset = self.asset(id)
             for k, v in changes.items():
                 if k not in allowed:
                     raise StudioError(f"cannot change {k}")
+                if k == "markers":
+                    v = self._check_markers(v)
                 asset[k] = v
             self.store.put("assets", asset)
+            if "markers" in changes:  # every cast member of this character carries the markers into its guides
+                for shot in self.store.list("shots"):
+                    hit = False
+                    for m in shot.get("cast") or []:
+                        if m.get("asset_id") == id:
+                            m["markers"] = list(asset["markers"])
+                            hit = True
+                    if hit:
+                        self.store.put("shots", shot)
         self.bus.publish("asset.updated", f"Updated “{asset['name']}”", by, asset_id=id)
         return asset
+
+    @staticmethod
+    def _check_markers(markers) -> list:
+        """Markers: [{name, joint, at: [x, y, z] meters in the joint's frame for a 1.7 m body (x = the character's
+        left, y = up the bone, z = front), size (m), color (#rrggbb), normal?}]."""
+        out = []
+        for m in markers or []:
+            if not m.get("name") or m.get("joint") not in rig.JOINT_INDEX:
+                raise StudioError(f"a marker needs a name and a joint ({', '.join(rig.JOINT_INDEX)})")
+            out.append({"name": str(m["name"])[:60], "joint": m["joint"],
+                        "at": [float(c) for c in (list(m.get("at") or [0, 0, 0]) + [0, 0, 0])[:3]],
+                        "size": float(m.get("size", 0.02)), "color": str(m.get("color") or "#ff00ff"),
+                        **({"normal": [float(c) for c in m["normal"][:3]]} if m.get("normal") else {})})
+        return out
 
     def delete_asset(self, id: str, by: str = "user") -> dict:
         if by != "user":
@@ -347,8 +372,9 @@ class Studio:
 
     def set_pose_key(self, shot_id: str, cast_id: str, f: int, joints: dict | None = None, root: dict | None = None,
                      expression: str | None = None, ease: str | None = None, replace: bool = False,
-                     by: str = "user") -> dict:
-        """Create or edit the pose key at frame f. Unless replace, unspecified joints keep the evaluated pose."""
+                     by: str = "user", hands: dict | None = None) -> dict:
+        """Create or edit the pose key at frame f. Unless replace, unspecified joints keep the evaluated pose. hands:
+        {"l"|"r": shape name (rig.HAND_SHAPES) or {shape, curl: [thumb, index, middle, ring, pinky], spread}}."""
         for name in joints or {}:
             if name not in rig.POSABLE:
                 raise StudioError(f"unknown joint {name!r}; posable joints: {', '.join(rig.POSABLE)}")
@@ -377,6 +403,14 @@ class Studio:
                 key["expression"] = expression
             if ease:
                 key["ease"] = ease
+            if base.get("hands"):
+                key["hands"] = dict(base["hands"])
+            for side, spec in (hands or {}).items():
+                if side not in ("l", "r"):
+                    raise StudioError("hands are 'l' and 'r'")
+                if isinstance(spec, str) and spec not in rig.HAND_SHAPES:
+                    raise StudioError(f"unknown hand shape {spec!r}; shapes: {', '.join(rig.HAND_SHAPES)}")
+                key.setdefault("hands", {})[side] = rig.hand_shape(spec)
             member["keys"] = timing.upsert_key(member["keys"], key)
             self._save_shot(shot, by, f"Posed “{member['name']}” at frame {f}", cast_id=cast_id, frame=f)
         return key

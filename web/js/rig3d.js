@@ -120,6 +120,11 @@ export function evaluatePose(keys, f) {
     },
     joints,
     expression: t < 0.5 ? (k0.expression || '') : (k1.expression || ''),
+    // Finger curls interpolate like joints (animator/rig.py evaluate); the guide draws them, the viewport keeps them.
+    ...((k0.hands || k1.hands) ? { hands: Object.fromEntries(['l', 'r'].filter((sd) => (k0.hands || {})[sd] || (k1.hands || {})[sd]).map((sd) => {
+      const a = (k0.hands || {})[sd] || (k1.hands || {})[sd], b = (k1.hands || {})[sd] || a;
+      return [sd, { curl: (a.curl || []).map((c, i) => c + ((b.curl || [])[i] - c) * t), spread: (a.spread ?? 0) + ((b.spread ?? 0) - (a.spread ?? 0)) * t }];
+    })) } : {}),
   };
 }
 

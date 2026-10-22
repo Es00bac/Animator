@@ -191,12 +191,15 @@ class Figure:
     def __init__(self, member, f, cam, ghost=None, style="body", part=None):
         body = member.get("body") or {}
         self.style = style
+        self.markers = member.get("markers") or []
         self.ghost = ghost  # None | "onion" | "gray"
         self.height = float(body.get("height_m", 1.7))
         self.head = self.base = None
         self.nose_color = np.array(NOSE, np.float32)
         self.face = np.array(FACE, np.float32) * (0.8 if ghost == "gray" else 1.0)
-        world = rig.solve(rig.evaluate(member.get("keys") or [], f), body)
+        pose = rig.evaluate(member.get("keys") or [], f)
+        self.hands = pose.get("hands")
+        world = rig.solve(pose, body)
         light = light_dir(cam)
         verts, tri_face, face_col, nrms, nose = [], [], [], [], None
         nface = 0
@@ -206,6 +209,12 @@ class Figure:
             if item["kind"] != "bone":
                 self.head, nose = _Head(item, cam), self._nose(item)
                 self.base = self._tone("center")
+                if style == "body":
+                    for tris, normals, facet, colors in self._ears(item):
+                        verts.append(tris); nrms.append(normals)
+                        first = np.unique(facet, return_index=True)[1]
+                        face_col.append(colors * _lit(normals[first], light)[:, None])
+                        tri_face.append(nface + facet); nface += len(first)
                 continue
             prot = world[rig.JOINT_INDEX[item["joint"]][1]]["rot"]
             if style != "body":
@@ -225,6 +234,12 @@ class Figure:
                 face_col.append(colors * _lit(normals[first], light)[:, None])
                 tri_face.append(nface + facet)
                 nface += len(first)
+        if style == "body" and self.markers and (part in (None, "head", "body")):
+            for tris, normals, facet, colors in self._markers(world, body):
+                verts.append(tris); nrms.append(normals)
+                first = np.unique(facet, return_index=True)[1]
+                face_col.append(colors * _lit(normals[first], light)[:, None])
+                tri_face.append(nface + facet); nface += len(first)
         self.nose_face, self.head_face = nface, nface + 1  # faces after the bones' faces
         self.nfaces = self.head_face + 1
         if nose:  # the nose is a single flat face: no edges inside it
@@ -280,16 +295,103 @@ class Figure:
                 cols[int(np.argmin(down[:, 1]))] = np.array(SOLE, np.float32)          # the sole underneath
                 cols[SIDES + 1] = base * 1.15                                          # the toe cap
         out = [(tris, normals, facet, cols)]
-        if part == "hand":  # a thumb on the front edge of the paddle, angled out: hand orientation reads at a glance
-            a, b = np.asarray(item["a"], float), np.asarray(item["b"], float)
-            wrot = np.asarray(world[joint.replace("hand", "wrist")]["rot"], float)
-            front, along = wrot[:, 2], (b - a) / max(1e-9, float(np.linalg.norm(b - a)))
-            base = a + 0.25 * (b - a) + front * 0.012 * h
-            tip = base + (0.6 * along + 0.8 * front) / np.linalg.norm(0.6 * along + 0.8 * front) * 0.045 * h
-            t = segment_mesh(base, tip, wrot, (0.010 * h, 0.010 * h), (0.008 * h, 0.008 * h), sides=6)
-            if t is not None:
-                ttris, tn, tf, _d = t
-                out.append((ttris, tn, tf, np.repeat((base_col := self._tone(item["side"]) * 1.12)[None], 8, axis=0)))
+        if part == "hand" and self.style == "body":
+            out = self._hand(item, world, body, base)
+        return out
+
+    def _hand(self, item, world, body, col):
+        """Palm and five fingers (three segments each, the thumb on the front edge) shaped by the pose's hand curl and
+        spread. Fingers run down the hand; the knuckle line runs front to back; the palm faces the body's midline."""
+        h = float(body.get("height_m", 1.7))
+        side = item["joint"][0]
+        shape = rig.hand_shape((self.hands or {}).get(side))
+        R = np.asarray(world[f"{side}_wrist"]["rot"], float)
+        wrist = np.asarray(world[f"{side}_wrist"]["pos"], float)
+        down, front = -R[:, 1], R[:, 2]
+        medial = R[:, 0] * (-1.0 if side == "l" else 1.0)          # toward the body's midline: the palm side
+        parts = []
+
+        def puck(a, b, frame, r0, r1, c):
+            m = segment_mesh(a, b, frame, (r0, r0 * 0.85), (r1, r1 * 0.85), sides=6)
+            if m is not None:
+                t, n, fc, _d = m
+                parts.append((t, n, fc, np.repeat(np.asarray(c, np.float32)[None], 8, axis=0)))
+
+        # Palm: a flat block from the wrist to the knuckles, wide front to back, thin palm-to-back.
+        knuck = wrist + down * 0.068 * h
+        pal = np.stack([front, medial, down], axis=1)
+        m = segment_mesh(wrist + down * 0.005 * h, knuck, np.stack([front, medial, -down], axis=1),
+                         (0.026 * h, 0.010 * h), (0.030 * h, 0.009 * h))
+        if m is not None:
+            t, n, fc, _d = m
+            parts.append((t, n, fc, np.repeat(np.asarray(col, np.float32)[None], SIDES + 2, axis=0)))
+        fingers = [(0.019, 0.050, 9), (0.0065, 0.056, 0), (-0.0065, 0.052, -7), (-0.018, 0.042, -14)]
+        segs = (0.45, 0.30, 0.25)
+        bends = (80, 100, 70)
+        for i, (z, length, spread) in enumerate(fingers):
+            c = np.minimum(255, np.asarray(col, np.float32) * (1.0 + 0.04 * i))
+            p0 = knuck + front * z * h
+            ang = math.radians(spread * shape["spread"])
+            d = down * math.cos(ang) + front * math.sin(ang)
+            n = medial
+            curl = shape["curl"][i + 1]
+            for k, frac in enumerate(segs):
+                th = math.radians(bends[k] * curl)
+                d, n = d * math.cos(th) + n * math.sin(th), n * math.cos(th) - d * math.sin(th)
+                p1 = p0 + d * length * frac * h
+                puck(p0, p1, np.stack([np.cross(d, n), n, d], axis=1), 0.0060 * h, 0.0050 * h, c)
+                p0 = p1
+        # Thumb: from the base of the palm's front edge, pointing down and forward, curling across the palm.
+        p0 = wrist + down * 0.022 * h + front * 0.024 * h + medial * 0.006 * h
+        d = (down * 0.55 + front * 0.75 + medial * 0.35)
+        d /= np.linalg.norm(d)
+        n = medial - d * (medial @ d)
+        n /= np.linalg.norm(n)
+        tc = np.minimum(255, np.asarray(col, np.float32) * 1.12)
+        for k, length in enumerate((0.022, 0.019, 0.016)):
+            th = math.radians((35, 45, 50)[k] * shape["curl"][0])
+            d, n = d * math.cos(th) + n * math.sin(th), n * math.cos(th) - d * math.sin(th)
+            p1 = p0 + d * length * h
+            puck(p0, p1, np.stack([np.cross(d, n), n, d], axis=1), 0.0068 * h, 0.0058 * h, tc)
+            p0 = p1
+        return parts
+
+    def _markers(self, world, body):
+        """Character markers (implants, accessories, identifying marks): small colored pucks fixed to a joint, facing
+        out along the joint's front. marker: {name, joint, at: [x, y, z] meters in the joint's frame for a 1.7 m body,
+        size (m), color}."""
+        h = float(body.get("height_m", 1.7))
+        k = h / 1.7
+        out = []
+        for mk in self.markers or []:
+            j = world.get(mk.get("joint"))
+            if not j:
+                continue
+            R = np.asarray(j["rot"], float)
+            c = np.asarray(j["pos"], float) + R @ (np.asarray(mk.get("at") or [0, 0, 0], float) * k)
+            nrm = R @ np.asarray(mk.get("normal") or [0, 0, 1], float)
+            r = float(mk.get("size", 0.02)) * k
+            m = segment_mesh(c - nrm * r * 0.3, c + nrm * r * 0.5, R, (r, r), (r * 0.8, r * 0.8), sides=8)
+            if m is None:
+                continue
+            col = mk.get("color") or "#ff00ff"
+            rgb = tuple(int(col.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4))
+            t, n, fc, _d = m
+            out.append((t, n, fc, np.repeat(np.asarray(rgb, np.float32)[None], SIDES + 2, axis=0)))
+        return out
+
+    def _ears(self, item):
+        """Two ear pucks on the sides of the head ellipsoid."""
+        r, rot, c = np.array(item["radii"], float), np.array(item["rot"], float), np.array(item["center"], float)
+        out = []
+        for sgn in (1, -1):
+            base = c + rot @ np.array([sgn * 0.9 * r[0], -0.05 * r[1], -0.05 * r[2]])
+            tip = c + rot @ np.array([sgn * 1.12 * r[0], -0.05 * r[1], -0.08 * r[2]])
+            m = segment_mesh(base, tip, rot, (0.22 * r[1], 0.12 * r[2]), (0.24 * r[1], 0.13 * r[2]), sides=8)
+            if m is not None:
+                t, n, fc, _d = m
+                out.append((t, n, fc, np.repeat(np.asarray(self._tone("center"), np.float32)[None] * 1.05, SIDES + 2,
+                                                  axis=0)))
         return out
 
     def _tone(self, side):
@@ -518,6 +620,9 @@ def _shade_head(fg, h, cam, light, ss, cols, rows, z, edge):
     disc = np.flatnonzero(s[2] >= DISC)  # the face stays light even when turned from the light, so it reads from any side
     col[disc] = fg.face * np.minimum(f(1), (f(0.8) + f(0.2) * lit[disc]) * depth[disc])[:, None]
     d = [x[disc] for x in s]
+    if fg.style == "body":  # the mouth: a short dark line below the nose
+        mouth = disc[(np.abs(d[0]) < 0.24) & (np.abs(d[1] + 0.47) < 0.045)]
+        col[mouth] = fg.nose_color * np.minimum(f(1), lit[mouth] * depth[mouth])[:, None]
     for e in EYES:
         dark = disc[(d[0] - e[0]) ** 2 + (d[1] - e[1]) ** 2 + (d[2] - e[2]) ** 2 < EYE_R2]
         col[dark] = fg.nose_color * np.minimum(f(1), lit[dark] * depth[dark])[:, None]

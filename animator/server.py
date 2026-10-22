@@ -186,7 +186,7 @@ def _cast_del(s, a, q, b, by):
 @route("PUT", "/api/shots/{id}/cast/{cid}/keys")
 def _pose_key(s, a, q, b, by):
     return s.set_pose_key(a["id"], a["cid"], int(b.get("f", 0)), b.get("joints"), b.get("root"), b.get("expression"),
-                          b.get("ease"), bool(b.get("replace", False)), by)
+                          b.get("ease"), bool(b.get("replace", False)), by, b.get("hands"))
 
 
 @route("DELETE", "/api/shots/{id}/cast/{cid}/keys/{f}")

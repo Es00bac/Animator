@@ -198,6 +198,7 @@ def new_cast(asset: dict, name: str | None = None) -> dict:
         "asset_id": asset["id"],
         "name": name or asset["name"],
         "body": body,
+        "markers": list(asset.get("markers") or []),
         "keys": [],   # [{f, root:{pos:[x,y,z], yaw}, joints:{name:[x,y,z]}, expression, ease}]
         "layer_id": None,
     }

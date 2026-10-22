@@ -334,14 +334,42 @@ def blank_pose() -> dict:
     return {"root": {"pos": [0, 0, 0], "yaw": 0}, "joints": {}, "expression": ""}
 
 
+# Hand shapes: curl of thumb, index, middle, ring and pinky (0 straight .. 1 fully bent) and spread (0..1).
+HAND_SHAPES = {
+    "relaxed": {"curl": [0.25, 0.25, 0.3, 0.35, 0.4], "spread": 0.2},
+    "open": {"curl": [0.0, 0.0, 0.0, 0.0, 0.0], "spread": 1.0},
+    "flat": {"curl": [0.0, 0.0, 0.0, 0.0, 0.0], "spread": 0.0},
+    "fist": {"curl": [0.75, 1.0, 1.0, 1.0, 1.0], "spread": 0.0},
+    "point": {"curl": [0.7, 0.0, 1.0, 1.0, 1.0], "spread": 0.0},
+    "grip": {"curl": [0.55, 0.7, 0.72, 0.75, 0.78], "spread": 0.1},
+    "pinch": {"curl": [0.45, 0.5, 0.75, 0.85, 0.9], "spread": 0.0},
+    "claw": {"curl": [0.4, 0.55, 0.55, 0.55, 0.55], "spread": 0.9},
+    "peace": {"curl": [0.7, 0.0, 0.0, 1.0, 1.0], "spread": 0.6},
+}
+
+
+def hand_shape(spec) -> dict:
+    """{curl: [5], spread} from a shape name or a {shape, curl, spread} dict (curl and spread override the shape)."""
+    if isinstance(spec, str):
+        spec = {"shape": spec}
+    spec = spec or {}
+    base = HAND_SHAPES.get(spec.get("shape") or "relaxed", HAND_SHAPES["relaxed"])
+    curl = list(spec.get("curl") or base["curl"])[:5]
+    curl += base["curl"][len(curl):]
+    return {"curl": [max(0.0, min(1.0, float(c))) for c in curl], "spread": float(spec.get("spread", base["spread"]))}
+
+
 def evaluate(keys: list, f: float) -> dict:
     """Pose of a cast member at frame f from its pose keys."""
     if not keys:
         return blank_pose()
     k0, k1, t = timing.segment(keys, f)
     if k1 is None:
-        return {"root": k0.get("root") or blank_pose()["root"], "joints": k0.get("joints") or {},
-                "expression": k0.get("expression", "")}
+        out = {"root": k0.get("root") or blank_pose()["root"], "joints": k0.get("joints") or {},
+               "expression": k0.get("expression", "")}
+        if k0.get("hands"):
+            out["hands"] = {sd: hand_shape(v) for sd, v in k0["hands"].items()}
+        return out
     r0, r1 = k0.get("root") or blank_pose()["root"], k1.get("root") or blank_pose()["root"]
     j0, j1 = k0.get("joints") or {}, k1.get("joints") or {}
     joints = {}
@@ -352,7 +380,14 @@ def evaluate(keys: list, f: float) -> dict:
             "pitch": timing.lerp(r0.get("pitch", 0), r1.get("pitch", 0), t),
             "roll": timing.lerp(r0.get("roll", 0), r1.get("roll", 0), t)}
     expression = k0.get("expression", "") if t < 0.5 else k1.get("expression", "")
-    return {"root": root, "joints": joints, "expression": expression}
+    hands = {}
+    h0, h1 = k0.get("hands") or {}, k1.get("hands") or {}
+    for side in ("l", "r"):
+        if side in h0 or side in h1:
+            a, b = hand_shape(h0.get(side)), hand_shape(h1.get(side))
+            hands[side] = {"curl": [timing.lerp(x, y, t) for x, y in zip(a["curl"], b["curl"])],
+                           "spread": timing.lerp(a["spread"], b["spread"], t)}
+    return {"root": root, "joints": joints, "expression": expression, **({"hands": hands} if hands else {})}
 
 
 def reach(pose: dict, body: dict | None, side: str, target, joint: str = "wrist", iters: int = 6) -> dict:
@@ -418,6 +453,24 @@ def flat_feet(pose: dict, body: dict | None = None, sides=("l", "r")) -> dict:
     return out
 
 
+def describe_hands(pose: dict) -> str:
+    """Words for the hand shapes of a pose (nearest named shape), e.g. 'left hand a fist, right hand pointing'."""
+    names = {"relaxed": "relaxed, fingers loosely bent", "open": "open, fingers spread", "flat": "flat, fingers together",
+             "fist": "a fist", "point": "pointing with the index finger", "grip": "gripping (fingers wrapped)",
+             "pinch": "pinching between thumb and index", "claw": "clawed, fingers bent and spread",
+             "peace": "index and middle finger raised"}
+    out = []
+    for side, word in (("l", "left"), ("r", "right")):
+        h = (pose.get("hands") or {}).get(side)
+        if not h:
+            continue
+        h = hand_shape(h)
+        best = min(HAND_SHAPES, key=lambda n: sum((a - b) ** 2 for a, b in zip(HAND_SHAPES[n]["curl"], h["curl"]))
+                   + 0.3 * (HAND_SHAPES[n]["spread"] - h["spread"]) ** 2)
+        out.append(f"her {word.upper()} hand {names[best]}")
+    return "; ".join(out)
+
+
 def describe_limbs(pose: dict, body: dict | None, cam: dict) -> str:
     """Plain words for what one camera view of the mannequin leaves ambiguous: which foot and hand are forward (in the
     character's own facing), which are nearer the camera, which foot bears weight and which is lifted, and which way
@@ -454,6 +507,8 @@ def describe_limbs(pose: dict, body: dict | None, cam: dict) -> str:
     toward = -sum(face[i] * cf[i] for i in range(3))
     out.append("her face points " + ("toward the camera" if toward > 0.5 else "away from the camera (we see the back of her head)"
                                      if toward < -0.5 else "to the side (profile or three-quarter)"))
+    if describe_hands(pose):
+        out.append(describe_hands(pose))
     return "; ".join(out)
 
 

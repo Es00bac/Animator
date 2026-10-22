@@ -495,6 +495,25 @@ def render_pose_labeled(shot: dict, f: float, member: dict, size, window=None, m
         tw = d.textlength(name, font=font)
         d.rectangle([tx - 3, ty - 2, tx + tw + 3, ty + fs + 3], fill=(255, 255, 255), outline=col, width=2)
         d.text((tx, ty), name, fill=col, font=font)
+    k = float((body or {}).get("height_m", 1.7)) / 1.7
+    for mk in member.get("markers") or []:  # named markers: implants, accessories, marks
+        j = world.get(mk["joint"])
+        if not j:
+            continue
+        R = j["rot"]
+        pos = [j["pos"][i] + sum(R[i][c] * mk["at"][c] * k for c in range(3)) for i in range(3)]
+        q = at(pos)
+        if not q:
+            continue
+        col = tuple(int(mk["color"].lstrip("#")[i:i + 2], 16) for i in (0, 2, 4))
+        tx, ty = q[0] - fs * 7, q[1] - fs * 1.5
+        while any(abs(ty - u) < fs * 1.1 and abs(tx - v) < fs * 6 for v, u in used):
+            ty -= fs * 1.2
+        used.append((tx, ty))
+        d.line([q, (tx + fs * 3, ty + fs)], fill=(30, 30, 30), width=2)
+        tw = d.textlength(mk["name"], font=small)
+        d.rectangle([tx - 3, ty - 2, tx + tw + 3, ty + fs], fill=(255, 255, 255), outline=col, width=2)
+        d.text((tx, ty), mk["name"], fill=(20, 20, 20), font=small)
     face = at(rig.face_point(rig.evaluate(member.get("keys") or [], f), body, "nose", out=0.0))
     tip = at(rig.face_point(rig.evaluate(member.get("keys") or [], f), body, "nose", out=0.25))
     if face and tip:
