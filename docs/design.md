@@ -243,12 +243,32 @@ streak edges differs. Rain and glow are drawn on the output pixel grid, not on t
 
 ## Registration (drift correction)
 The image model drifts in size and placement between drawings even with a pose guide. When a cel
-drawing arrives, the studio measures its alpha silhouette (height, lowest point, horizontal center
-of the lowest 12 %, the feet) and the mannequin silhouette it was drawn from (frozen with the job),
-then scales and moves the drawing so its height equals `register_k ×` the rig's and its feet stand
-where the rig's feet are. Corrections over 35 % or silhouettes touching the frame edge are skipped
-and reported. The unregistered pixels are kept as `result.raw_blob`. Layers can turn this off with
-`register: false`.
+drawing arrives, the studio conforms it to the mannequin it was drawn from (frozen with the job as
+`register = {target, mask, visible}`; `imaging.register` / `register_best`). The unregistered pixels
+are kept as `result.raw_blob`; layers can turn this off with `register: false`.
+- **Silhouettes** are measured on the alpha mask after a morphological opening of width
+  `max(9, 1.5 % of the canvas)` px (`imaging.solid`), on both the drawing and the rig, so cables,
+  strands and streaks do not count as the figure.
+- **Scale** `s = register_k × rig height / drawing height`. Corrections over 35 % are trusted only when
+  the scaled drawing then overlaps the rig squarely (overlap ratio ≥ 0.6, 0.4 ≤ s ≤ 2.5).
+- **Position**: the shift that maximizes the overlap of the scaled drawing with the rig mask (FFT
+  cross-correlation at ¼ resolution, `_best_shift`); vertically, while the rig touches the floor
+  (`target.grounded`: its lowest point within 8 cm of y = 0) the lowest points are aligned instead, so
+  feet stay planted. Without a mask, the feet (center of the lowest 12 %) are aligned.
+- **Visible part**: when layout blocks hide part of the rig, a second candidate is the rig as the
+  pose guide shows it with blocks in front. The candidate with the best `IoU − 0.5·|ln s|` wins (a whole
+  drawn figure is not fitted to a smaller visible part, nor the reverse).
+- **Cut-off rigs** (the rig runs off the canvas top or bottom, so its height cannot be measured): if the
+  drawing is cut at the same edge, the scale about that edge (so the cut stays on it) and the sideways
+  shift with the best IoU are searched over `s ∈ [0.55, 1.8]` (`_edge_fit`, accepted at IoU ≥ 0.25);
+  otherwise (cut at both ends, or the drawing ends inside the canvas) scale and 2-D shift are searched
+  freely (`_free_fit`, IoU ≥ 0.3, not at the ends of the range). Failing both, the drawing is left as
+  drawn and the reason is reported.
+- **Canvas growth**: where the moved drawing would leave its canvas, the canvas grows (`info.pad`) and
+  the drawing's window (`placement`) grows with it, instead of clipping.
+- **Re-registration** (`reregister`): conforms every approved drawing of a layer again from its raw
+  image; `refit` first re-frames each one on a fresh window around where the rig is now (after
+  re-staging), and remembers that window (`drawing.fit`) for later passes.
 
 ## Mannequin look (shared by `guide.py` and `web/js/rig3d.js`)
 The mannequin is drawn with **octahedral ("diamond") bones** so the shape itself shows direction and depth, plus the head
