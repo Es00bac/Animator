@@ -1815,10 +1815,7 @@ class Studio:
 
     # Overview ---------------------------------------------------------------------------------------
     def overview(self) -> dict:
-        jobs = self.store.list("jobs")
-        counts = {}
-        for j in jobs:
-            counts[j["status"]] = counts.get(j["status"], 0) + 1
+        counts = self.store.count_by("jobs", "status")
         return {
             "settings": self.settings(),
             "projects": [{"id": p["id"], "name": p["name"], "shots": p["shots"]} for p in self.list_projects()],

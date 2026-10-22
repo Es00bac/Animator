@@ -57,12 +57,36 @@ class Store:
         return cur.rowcount > 0
 
     def list(self, coll: str, **match) -> list:
+        """Documents of a collection in update order; match filters on top-level fields (None matches anything),
+        evaluated by SQLite on the stored JSON so only matching documents are parsed."""
+        where, args = ["coll=?"], [coll]
+        for k, v in match.items():
+            if v is None:
+                continue
+            if not k.replace("_", "").isalnum():
+                raise ValueError("bad field name")
+            if isinstance(v, bool) or not isinstance(v, (str, int, float)):
+                where.append(f"json_extract(body, '$.{k}') IS ?")
+                args.append(json.dumps(v) if not isinstance(v, bool) else int(v))
+            else:
+                where.append(f"json_extract(body, '$.{k}') = ?")
+                args.append(v)
         with self._lock:
-            rows = self._db.execute("SELECT body FROM docs WHERE coll=? ORDER BY updated", (coll,)).fetchall()
+            rows = self._db.execute(f"SELECT body FROM docs WHERE {' AND '.join(where)} ORDER BY updated",
+                                    args).fetchall()
         docs = [json.loads(r[0]) for r in rows]
-        if match:
+        if match:  # exact semantics for anything SQLite compared loosely
             docs = [d for d in docs if all(v is None or d.get(k) == v for k, v in match.items())]
         return docs
+
+    def count_by(self, coll: str, field: str) -> dict:
+        """{value: count} of a top-level field over a collection, counted by SQLite."""
+        if not field.replace("_", "").isalnum():
+            raise ValueError("bad field name")
+        with self._lock:
+            rows = self._db.execute(f"SELECT json_extract(body, '$.{field}'), COUNT(*) FROM docs WHERE coll=? "
+                                    "GROUP BY 1", (coll,)).fetchall()
+        return {r[0]: r[1] for r in rows}
 
     def transaction(self):
         """Use as `with store.transaction():` to group read-modify-write sequences."""
