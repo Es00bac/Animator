@@ -505,6 +505,9 @@ def render_pose_labeled(shot: dict, f: float, member: dict, size, window=None, m
         q = at(pos)
         if not q:
             continue
+        nrm = [sum(R[i][c] * (mk.get("normal") or [0, 0, 1])[c] for c in range(3)) for i in range(3)]
+        if sum(nrm[i] * (cam.pos[i] - pos[i]) for i in range(3)) < 0:
+            continue  # facing away from the camera: not seen, not labeled
         col = tuple(int(mk["color"].lstrip("#")[i:i + 2], 16) for i in (0, 2, 4))
         tx, ty = q[0] - fs * 7, q[1] - fs * 1.5
         while any(abs(ty - u) < fs * 1.1 and abs(tx - v) < fs * 6 for v, u in used):
