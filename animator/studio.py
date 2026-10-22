@@ -837,7 +837,7 @@ class Studio:
         return new
 
     def walk(self, shot_id: str, cast_id: str, start: int, end: int, to, frm=None, run: bool = False,
-             stride: float | None = None, by: str = "user") -> dict:
+             stride: float | None = None, by: str = "user", via=()) -> dict:
         with self.lock:
             shot = self.shot(shot_id)
             member = self._cast(shot, cast_id)
@@ -846,7 +846,7 @@ class Studio:
                 frm = [p[0], p[2]]
             pitch0 = rig.evaluate(member["keys"], start)["root"].get("pitch", 0.0)
             new = rig.walk_keys(int(start), int(end), frm, to, member["body"].get("height_m", 1.7), stride, run, pitch0,
-                                body=member["body"], fps=shot.get("fps", 24))
+                                body=member["body"], fps=shot.get("fps", 24), via=[list(v)[:2] for v in via or ()])
             from . import gait
             note = getattr(gait.gait_keys, "note", "")
             new = self._continuous_yaw(rig.evaluate(member["keys"], start)["root"].get("yaw", 0.0), new)

@@ -55,6 +55,18 @@ class GaitTest(unittest.TestCase):
         rows = contacts(gait.gait_keys(0, 150, [1, 2], [-1.5, -1], body), body)
         self.assertGreater(min(min(r["l"][1], r["r"][1]) for r in rows), -0.005)
 
+    def test_paths_with_corners(self):
+        # Rounded corners, feet pivoting on the ball in a tight turn: still planted, within range, arriving facing on.
+        for via, end in (([[0, 0], [1.2, -1.2]], [2, 1.5]), ([[1, 0]], [1, 2])):
+            keys = gait.gait_keys(0, 120, [-2, 0], end, BODY, via=via)
+            self.check(keys, BODY, False, slide=0.035)        # a foot pivoting on its ball turns its toe corners
+            last = keys[-1]["root"]
+            self.assertAlmostEqual(last["pos"][0], end[0], delta=0.05)
+            self.assertAlmostEqual(last["pos"][2], end[1], delta=0.05)
+        route = gait.FloorPath([[0, 0], [1, 0], [1, 1]], radius=0.5)
+        self.assertAlmostEqual(route.yaw(route.length) - route.yaw(0), -90, delta=1)   # a right turn, no jump
+        self.assertGreater(route.length, 1.7)
+
     def test_steps_follow_speed(self):
         slow = gait.plan(0, 96, [0, 0], [3, 0], BODY)
         fast = gait.plan(0, 48, [0, 0], [3, 0], BODY)

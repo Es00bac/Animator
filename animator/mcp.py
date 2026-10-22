@@ -440,11 +440,12 @@ tool("pose_preset", "Set the pose key at `frame` from a preset (replaces that ke
      ["frame", "preset"], http=("POST", "/api/shots/{shot_id}/cast/{cast_id}/preset"), ren={"frame": "f"})
 tool("pose_delete", "Delete the pose key at a frame.", {"shot_id": SHOT, "cast_id": CAST, "frame": FRAME},
      http=("DELETE", "/api/shots/{shot_id}/cast/{cast_id}/keys/{frame}"))
-tool("pose_walk", "Generate walking (or running) keys from floor point `from` to `to` ([x, z] meters) over frames start..end: "
-     "alternating contact and passing poses, root travelling and turning toward the target. Replaces keys in that range; "
-     "`from` defaults to the current position.",
+tool("pose_walk", "Walk (or run) from `from` (default: where they stand) through `via` to `to` ([x, z] m) over frames "
+     "start..end, starting and stopping standing: planted footsteps, heel-toe roll, pelvis bob and sway, arm swing, "
+     "rounded corners. Step length follows speed; too fast to walk becomes a run (see `note`). Replaces keys there.",
      {"shot_id": SHOT, "cast_id": CAST, "start": FRAME, "end": FRAME, "to": VEC("[x, z]", 2), "from": VEC("[x, z]", 2),
-      "run": BOOL(), "stride": NUM("Meters per step; default 0.42 x height (0.7 run)")},
+      "via": ARR("Points to pass on the way, [x, z] m", VEC("[x, z]", 2)), "run": BOOL(),
+      "stride": NUM("Meters per step (default from speed and leg length)")},
      ["start", "end", "to"], http=("POST", "/api/shots/{shot_id}/cast/{cast_id}/walk"))
 tool("pose_jump", "Generate a jump from the current floor position (or `from`) to `to` ([x, z] meters) over frames "
      "start..end: anticipation crouch, explosive push-off, a ballistic arc `height` meters high, then the landing pose "

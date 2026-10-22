@@ -76,7 +76,10 @@ to its peak a third of the way through, 62° walking, 105° running; the thigh s
 push-off angles, then blends into an exact solve onto its footstep over the last 45 %, lifting and setting down
 vertically, the toes kept clear. Legs are solved analytically (`solve_leg`: two bones, the knee turning about the
 foot's left-right axis); angles take the branch with least twist. Keys come every frame and are thinned to twos where
-the in-between stays within 1.5° and 4 mm of the soles (`thin`). Feet much longer than the legs (penguin, duck) need a
+the in-between stays within 1.5° and 4 mm of the soles (`thin`). **Paths**: `via` points make a route
+(`FloorPath`) whose corners become arcs of 0.5 h (runs 0.75 h, scaled by leg length; tighter where segments are short);
+the body faces along it, feet land along it, the head looks 0.8 h ahead into turns, the body leans into curves (half
+what balance asks in a walk) and a standing foot pivots on its ball rather than twist the hip past 38°. Feet much longer than the legs (penguin, duck) need a
 flat-footed waddle (roadmap); until then they are only kept out of the floor.
 
 ## Scenes and cameras (`scenes.py`)

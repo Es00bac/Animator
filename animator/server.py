@@ -207,7 +207,7 @@ def _preset(s, a, q, b, by):
 @route("POST", "/api/shots/{id}/cast/{cid}/walk")
 def _walk(s, a, q, b, by):
     return s.walk(a["id"], a["cid"], int(b["start"]), int(b["end"]), b["to"], b.get("from"), bool(b.get("run")),
-                  b.get("stride"), by)
+                  b.get("stride"), by, via=b.get("via") or ())
 
 
 @route("POST", "/api/shots/{id}/cast/{cid}/jump")

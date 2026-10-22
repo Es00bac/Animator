@@ -88,6 +88,7 @@ def _pchip(knots, t):
 # Height of the swinging ankle above its straight path, over the swing (0..1): the heel kicks up early, behind the
 # body, and the foot comes through low (real gait: highest ankle early in the swing, least toe clearance mid-swing).
 SWING_LIFT = [(0.0, 0.0), (0.22, 1.0), (0.45, 0.55), (0.7, 0.28), (1.0, 0.0)]
+PIVOT = 38.0  # a standing foot turns on its ball rather than twist the hip further than this (degrees)
 
 
 def _sub(a, b):
@@ -203,7 +204,86 @@ def sole_point(sole, ankle, heading, toe_up, pivot):
     return [ankle[i] + off[i] for i in range(3)]
 
 
-def plan(start, end, a, b, body=None, run=False, stride=None, fps=24.0) -> dict:
+class FloorPath:
+    """A walk's route along the floor through [x, z] points: corners rounded (Chaikin), measured by distance, with the
+    heading (degrees, continuous: never jumping by 360) and its rate of turn at any distance."""
+
+    def __init__(self, points, radius=0.8):
+        pts = [[float(p[0]), float(p[1])] for p in points]
+        pts = [q for i, q in enumerate(pts) if i == 0 or math.dist(q, pts[i - 1]) > 1e-6] or [pts[0]]
+        out = [pts[0]]
+        for i in range(1, len(pts) - 1):  # each corner becomes an arc of `radius` (smaller only where segments are short)
+            a, b, c = pts[i - 1], pts[i], pts[i + 1]
+            u1 = [(b[0] - a[0]) / math.dist(a, b), (b[1] - a[1]) / math.dist(a, b)]
+            u2 = [(c[0] - b[0]) / math.dist(b, c), (c[1] - b[1]) / math.dist(b, c)]
+            th = math.acos(_clamp(u1[0] * u2[0] + u1[1] * u2[1], -1.0, 1.0))
+            if th < 1e-3:
+                out.append(b)
+                continue
+            t = min(radius * math.tan(th / 2), 0.5 * math.dist(a, b), 0.5 * math.dist(b, c))
+            p1, p2 = [b[0] - u1[0] * t, b[1] - u1[1] * t], [b[0] + u2[0] * t, b[1] + u2[1] * t]
+            k = max(4, math.ceil(math.degrees(th) / 4))
+            for j in range(k + 1):  # a quadratic Bezier through the corner: tangent to both sides, round enough
+                u = j / k
+                out.append([(1 - u) ** 2 * p1[0] + 2 * u * (1 - u) * b[0] + u * u * p2[0],
+                            (1 - u) ** 2 * p1[1] + 2 * u * (1 - u) * b[1] + u * u * p2[1]])
+        out.append(pts[-1])
+        self.pts = pts = [q for i, q in enumerate(out) if i == 0 or math.dist(q, out[i - 1]) > 1e-6]
+        self.s = [0.0]
+        for a, b in zip(pts, pts[1:]):
+            self.s.append(self.s[-1] + math.dist(a, b))
+        self.length = self.s[-1]
+        yaws, prev = [], None
+        for i in range(len(pts)):
+            a, b = pts[max(0, i - 1)], pts[min(len(pts) - 1, i + 1)]
+            y = math.degrees(math.atan2(b[0] - a[0], b[1] - a[1])) if math.dist(a, b) > 1e-9 else (prev or 0.0)
+            if prev is not None:
+                y = prev + (y - prev + 180.0) % 360.0 - 180.0
+            yaws.append(y)
+            prev = y
+        self.yaws = yaws
+
+    def _at(self, s):
+        s = _clamp(s, 0.0, self.length)
+        if len(self.pts) == 1 or self.length <= 0:
+            return 0, 0.0
+        lo, hi = 0, len(self.s) - 1
+        while hi - lo > 1:
+            m = (lo + hi) // 2
+            if self.s[m] <= s:
+                lo = m
+            else:
+                hi = m
+        return lo, (s - self.s[lo]) / max(1e-12, self.s[lo + 1] - self.s[lo])
+
+    def point(self, s):
+        i, u = self._at(s)
+        if len(self.pts) == 1:
+            return list(self.pts[0])
+        a, b = self.pts[i], self.pts[i + 1]
+        return [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u]
+
+    def yaw(self, s):
+        i, u = self._at(s)
+        if len(self.pts) == 1:
+            return self.yaws[0]
+        return self.yaws[i] + (self.yaws[i + 1] - self.yaws[i]) * u
+
+    def fwd(self, s):
+        y = math.radians(self.yaw(s))
+        return math.sin(y), math.cos(y)
+
+    def left(self, s):
+        ux, uz = self.fwd(s)
+        return uz, -ux
+
+    def turn(self, s, ds=0.25):
+        """Rate of turn (radians per meter; positive: turning to the walker's left)."""
+        a, b = max(0.0, s - ds), min(self.length, s + ds)
+        return math.radians(self.yaw(b) - self.yaw(a)) / max(1e-6, b - a)
+
+
+def plan(start, end, a, b, body=None, run=False, stride=None, fps=24.0, via=()) -> dict:
     """The footsteps and timing of a walk (or run) from floor point a=[x, z] at frame `start` to b at `end`."""
     body = body or {}
     g = GAITS["run" if run else "walk"]
@@ -214,9 +294,10 @@ def plan(start, end, a, b, body=None, run=False, stride=None, fps=24.0) -> dict:
     T = float(end - start)
     if T < 4:
         raise ValueError("a walk needs at least 4 frames")
-    dx, dz = b[0] - a[0], b[1] - a[1]
-    D = math.hypot(dx, dz)
-    yaw = math.degrees(math.atan2(dx, dz)) if D > 1e-6 else 0.0
+    shape = rig.body_shape(body)
+    route = FloorPath([a, *via, b], radius=(0.75 if run else 0.5) * shape["h"] * rig.leg_scale(body))
+    D = route.length
+    yaw = route.yaw(0.0) if D > 1e-6 else 0.0
     swing = 2.0 - g["stance"]
     extra = g["start"] + swing + 1.0 + g["stop"]   # steps beyond the regular ones: start, first swing, closing, settle
     l1, l2 = leg_lengths(body)
@@ -241,7 +322,7 @@ def plan(start, end, a, b, body=None, run=False, stride=None, fps=24.0) -> dict:
     over = max(math.sqrt(froude / 0.6), L / (1.1 * (l1 + l2)), fps / span / 3.6)
     if not run and over > 1.0 and D > 0.3 * h:
         # Too fast to walk on these legs (people change to a run near Froude 0.5): run instead, and say so.
-        p = plan(start, end, a, b, body, True, stride, fps)
+        p = plan(start, end, a, b, body, True, stride, fps, via)
         p["note"] = (f"{v:.1f} m/s is too fast to walk on these legs, so this is a run; about "
                      f"{max(1, math.ceil(T * (over - 1)))} more frames would keep it a walk.") + (
                          " " + p["note"] if p.get("note") else "")
@@ -268,7 +349,7 @@ def plan(start, end, a, b, body=None, run=False, stride=None, fps=24.0) -> dict:
     if run and n > 1:
         to[1] = max(to[1], td[0] + 0.05 * span)        # the first step from standing has no flight
     return {"gait": "run" if run else "walk", "g": g, "start": float(start), "end": float(end), "a": list(a),
-            "b": list(b), "D": D, "yaw": yaw, "steps": n, "span": span, "td": td, "to": to, "fps": fps,
+            "b": list(b), "via": [list(v) for v in via], "route": route, "D": D, "yaw": yaw, "steps": n, "span": span, "td": td, "to": to, "fps": fps,
             "stance": stance, "mid": mid, "note": note}
 
 
@@ -286,8 +367,7 @@ class _Walk:
         self._lifts = {}
         rest = rig.solve(rig.blank_pose(), self.body)
         self.stand_w = abs(rest["l_hip"]["pos"][0])
-        ux, uz = (math.sin(math.radians(p["yaw"])), math.cos(math.radians(p["yaw"])))
-        self.fwd, self.left = (ux, uz), (uz, -ux)
+        self.route = p["route"]
         self._speed()
         self._footsteps()
         self._heights()
@@ -332,8 +412,13 @@ class _Walk:
         return (self.along(t + e) - 2 * self.along(t) + self.along(t - e)) / (e * e)
 
     def floor(self, along, lateral, y=0.0):
-        a = self.p["a"]
-        return [a[0] + self.fwd[0] * along + self.left[0] * lateral, y, a[1] + self.fwd[1] * along + self.left[1] * lateral]
+        c, (lx, lz) = self.route.point(along), self.route.left(along)
+        return [c[0] + lx * lateral, y, c[1] + lz * lateral]
+
+    def ahead_of(self, t, p, hip):
+        """How far point p is in front of the hip along the way of travel at t (meters)."""
+        fx, fz = self.route.fwd(self.along(t))
+        return (p[0] - hip[0]) * fx + (p[2] - hip[2]) * fz
 
     # -- strength of the gait (0 standing .. 1 full stride) and the step phase ------------------------------------------
     def strength(self, t, fast=False):
@@ -363,7 +448,7 @@ class _Walk:
         n, span = p["steps"], p["span"]
         self.steps = {"l": [], "r": []}  # per leg: [(land frame, lift frame, along, lateral, heading)]
         for sd, sign in (("l", 1), ("r", -1)):
-            self.steps[sd].append([-1e9, None, 0.0, sign * self.stand_w, p["yaw"]])
+            self.steps[sd].append([-1e9, None, 0.0, sign * self.stand_w, self.route.yaw(0.0)])
         for k in range(n + 1):
             sd = "l" if k % 2 == 0 else "r"
             sign = 1 if sd == "l" else -1
@@ -373,7 +458,7 @@ class _Walk:
                 al = p["D"]
             st = self.strength(p["td"][k])
             lat = sign * (self.stand_w + (g["width"] * h - self.stand_w) * st) if k < n else sign * self.stand_w
-            head = p["yaw"] + sign * g["out_toe"] * st
+            head = self.route.yaw(al) + sign * g["out_toe"] * st
             self.steps[sd][-1][1] = p["to"][k]
             self.steps[sd].append([p["td"][k], None, al, lat, head])
         for sd in ("l", "r"):
@@ -452,12 +537,21 @@ class _Walk:
 
     def stance_target(self, sd, i, t, hip=None):
         """Ankle, heading, toes up and pivot of a standing foot at t. Behind the body (hip given), the heel rises over
-        the toes as far as the knee's bend late in the stance (knee_target) and the leg's reach require."""
+        the toes as far as the knee's bend late in the stance (knee_target) and the leg's reach require. In a tight
+        turn the foot pivots on its ball so the hip never twists past PIVOT degrees."""
         pivot, at, head, toe = self.stance_foot(sd, i, t)
         ank = at if pivot == "flat" else ankle_at(self.sole, at, pivot, head, toe)
+        body_yaw = self.route.yaw(self.along(t))
+        off = (head - body_yaw + 180.0) % 360.0 - 180.0
+        if abs(off) > PIVOT:
+            ball = sole_point(self.sole, ank, head, toe, "ball")
+            head = body_yaw + math.copysign(PIVOT, off)
+            ank = ankle_at(self.sole, ball, "ball", head, toe)
+            if pivot == "flat":
+                at = ank
         if hip is None or pivot != "flat":
             return ank, head, toe, pivot
-        ahead = (ank[0] - hip[0]) * self.fwd[0] + (ank[2] - hip[2]) * self.fwd[1]
+        ahead = self.ahead_of(t, ank, hip)
         L = reach_length(self.l1, self.l2, self.knee_target(sd, i, t))
         if ahead > 0 or _norm(_sub(ank, hip)) <= L:
             return ank, head, toe, pivot      # under or ahead of the body: flat (a leading foot keeps the body low, y)
@@ -587,7 +681,7 @@ class _Walk:
                 continue
             ank, _h, _toe, pivot = self.stance_target(sd, i, t)
             hip0 = w0[f"{sd}_hip"]["pos"]
-            ahead = (ank[0] - hip0[0]) * self.fwd[0] + (ank[2] - hip0[2]) * self.fwd[1]
+            ahead = self.ahead_of(t, ank, hip0)
             if ahead > -0.02 * self.h:
                 L = self.reach
                 dxz = (hip0[0] - ank[0]) ** 2 + (hip0[2] - ank[2]) ** 2
@@ -625,7 +719,11 @@ class _Walk:
         ph = self.phase(t)
         sway = g["sway"] * self.h * self.strength(t, fast=True) * math.sin(math.pi * ph)
         x = self.floor(self.along(t), sway)
-        return {"pos": [x[0], y, x[2]], "yaw": self.p["yaw"], "pitch": self.pitch0, "roll": 0.0}
+        al = self.along(t)
+        # Lean into a curve as speed and tightness ask (half of what balance needs in a walk: walkers also step wide).
+        v = (self.along(t + 0.5) - self.along(t - 0.5)) * self.p["fps"]
+        lean = math.degrees(math.atan(v * v * self.route.turn(al) / G)) * (1.0 if self.p["gait"] == "run" else 0.5)
+        return {"pos": [x[0], y, x[2]], "yaw": self.route.yaw(al), "pitch": self.pitch0, "roll": _clamp(lean, -20, 20)}
 
     def upper(self, t):
         g, p = self.g, self.p
@@ -641,13 +739,15 @@ class _Walk:
                                                                / max(1e-6, p["end"] - p["td"][-1] + 0.4 * span), 0, 1))
         lean = g["lean"] * st + start_lean + stop_lean
         tw, ch, ls = g["twist"] * c, g["chest"] * c, g["list"] * s
+        al = self.along(t)
+        look = _clamp(self.route.yaw(al + 0.8 * self.h) - self.route.yaw(al), -40.0, 40.0)  # eyes lead the turn
         e0, e1 = g["elbow"]
         return {
             "pelvis": [0.0, -tw, -ls],
             "spine": [lean * 0.6, tw * 0.5, ls * 0.6 + 1.5 * s],
             "chest": [lean * 0.4, tw * 0.5 + ch, ls * 0.4],
-            "neck": [-lean * 0.7, -ch * 0.8, -1.5 * s * 0.7],
-            "head": [-lean * 0.3, -ch * 0.2, -1.5 * s * 0.3],
+            "neck": [-lean * 0.7, -ch * 0.8 + 0.6 * look, -1.5 * s * 0.7],
+            "head": [-lean * 0.3, -ch * 0.2 + 0.4 * look, -1.5 * s * 0.3],
             "l_shoulder": [g["arm_bias"] - g["arm"] * ca, 0.0, g["arm_out"]],
             "r_shoulder": [g["arm_bias"] + g["arm"] * ca, 0.0, g["arm_out"]],
             "l_elbow": [e0 * (0.5 + 0.5 * st) + e1 * (1 - ca) / 2, 0.0, 0.0],
@@ -674,10 +774,10 @@ class _Walk:
         return root, joints
 
 
-def gait_keys(start, end, a, b, body=None, run=False, stride=None, pitch0=0.0, fps=24.0, every=2) -> list:
-    """Pose keys for walking (or running) from floor point a=[x, z] at frame `start` to b=[x, z] at `end`, standing at
-    both ends; a key every `every` frames."""
-    p = plan(start, end, a, b, body, run, stride, fps)
+def gait_keys(start, end, a, b, body=None, run=False, stride=None, pitch0=0.0, fps=24.0, every=2, via=()) -> list:
+    """Pose keys for walking (or running) from floor point a=[x, z] at frame `start` to b=[x, z] at `end` (through the
+    [x, z] points `via`, corners rounded), standing at both ends; keys on twos where contacts allow."""
+    p = plan(start, end, a, b, body, run, stride, fps, via)
     w = _Walk(p, body, pitch0)
     gait_keys.note = p.get("note", "")
     keys = []
