@@ -1,9 +1,9 @@
 // Scene drawing for the rig viewport: floor, layout blocks (and how they hide a figure), shadows, motion
-// paths, the staging-camera gizmo and the joint handles. Mannequins come from rig3d.drawMannequins.
+// paths and the joint handles (the shot camera is drawn by viewport-camera.js). Mannequins come from rig3d.drawMannequins.
 // Every function draws in "view space": a W x H pixel space shared with rig3d.project. Look and shading
 // follow animator/guide.py so the viewport and the pose guide agree.
-import { COLORS, apply, bones, cameraAt, cameraBasis, diamond, evaluatePose, focalPx, project, rotY, sideOf, solve } from './rig3d.js';
-import { clamp, depthOf, hull, projPoly, projSeg, rad, v3 } from './viewport-math.js';
+import { COLORS, apply, bones, diamond, evaluatePose, focalPx, project, rotY, sideOf, solve } from './rig3d.js';
+import { clamp, depthOf, hull, projPoly, projSeg, v3 } from './viewport-math.js';
 
 const LIGHT = v3.norm([-0.406, 0.767, 0.496]);   // same light as the pose guide: upper left, in front
 
@@ -44,11 +44,13 @@ export function drawFloorTone(g, V, o) {
   g.fillStyle = grad; g.fillRect(o.x0, top, o.x1 - o.x0, o.y1 - top);
 }
 
-// Grid lines every 0.5 m (a stronger line each meter), each fading with distance.
+// Grid lines every 0.5 m (a stronger line each meter), each fading with distance. `center` [x, z] (whole meters) moves the grid
+// under a view that has flown away from the origin; the colored axes through the origin reach `axisExtent`.
 export function drawFloor(g, V, o) {
   const n = Math.round(o.extent / 0.5);
   const fade = (z) => Math.min(1, Math.max(0.08, 1.25 - z / o.fade));
   const [r, gg, b] = o.rgb;
+  const [cx, cz] = o.center || [0, 0];
   const line = (a, c, alpha, width) => {
     const s = projSeg(V.cam, V.basis, a, c, V.W, V.H);
     if (!s) return;
@@ -62,12 +64,13 @@ export function drawFloor(g, V, o) {
   for (let i = -n; i <= n; i++) {
     const c = i * 0.5, major = i % 2 === 0;
     const alpha = major ? o.aMajor : o.aMinor;
-    line([c, 0, -o.extent], [c, 0, o.extent], alpha, o.px);
-    line([-o.extent, 0, c], [o.extent, 0, c], alpha, o.px);
+    line([cx + c, 0, cz - o.extent], [cx + c, 0, cz + o.extent], alpha, o.px);
+    line([cx - o.extent, 0, cz + c], [cx + o.extent, 0, cz + c], alpha, o.px);
   }
   if (o.axes) {
+    const A = o.axisExtent ?? o.extent;
     const axis = (a, c, col) => { const s = projSeg(V.cam, V.basis, a, c, V.W, V.H); if (s) { g.beginPath(); g.moveTo(s[0][0], s[0][1]); g.lineTo(s[1][0], s[1][1]); g.strokeStyle = col; g.lineWidth = 1.5 * o.px; g.stroke(); } };
-    axis([-o.extent, 0.001, 0], [o.extent, 0.001, 0], o.axisX); axis([0, 0.001, -o.extent], [0, 0.001, o.extent], o.axisZ);
+    axis([-A, 0.001, 0], [A, 0.001, 0], o.axisX); axis([0, 0.001, -A], [0, 0.001, A], o.axisZ);
   }
   g.restore();
 }
@@ -333,54 +336,7 @@ export function drawMotionPath(g, V, member, shot, o) {
   g.restore();
 }
 
-// Staging camera ---------------------------------------------------------------------------------------
-export function drawFrustum(g, V, stag, aspect, o) {
-  const sb = cameraBasis(stag);
-  const d = o.depth;
-  const hh = d * Math.tan(rad(stag.fov) / 2), hw = hh * aspect;
-  const c = v3.add(stag.pos, v3.mul(sb.fwd, d));
-  const at = (sx, sy) => v3.add(c, v3.add(v3.mul(sb.right, sx * hw), v3.mul(sb.up, sy * hh)));
-  const P = [at(-1, 1), at(1, 1), at(1, -1), at(-1, -1)];
-  const quadPts = projPoly(V.cam, V.basis, P, V.W, V.H);
-  g.save(); g.lineJoin = 'round'; g.lineCap = 'round';
-  if (quadPts) {
-    g.beginPath(); quadPts.forEach((p, i) => (i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1]))); g.closePath();
-    g.fillStyle = o.fill; g.fill();
-  }
-  g.strokeStyle = o.color; g.lineWidth = 1.5 * o.px; g.beginPath();
-  const line = (a, b) => { const s = projSeg(V.cam, V.basis, a, b, V.W, V.H); if (s) { g.moveTo(s[0][0], s[0][1]); g.lineTo(s[1][0], s[1][1]); } };
-  P.forEach((p, i) => { line(stag.pos, p); line(p, P[(i + 1) % 4]); });
-  line(at(-0.3, 1.02), at(0, 1.4)); line(at(0.3, 1.02), at(0, 1.4));
-  g.stroke();
-  g.setLineDash([3 * o.px, 4 * o.px]); g.globalAlpha = 0.6; g.beginPath(); line(stag.pos, stag.target); g.stroke();
-  g.restore();
-  const pp = project(V.cam, stag.pos, V.W, V.H, V.basis);
-  const pt = project(V.cam, stag.target, V.W, V.H, V.basis);
-  if (pt) { g.save(); g.strokeStyle = o.color; g.lineWidth = 1.4 * o.px; const r = 4 * o.px; g.beginPath(); g.moveTo(pt[0] - r, pt[1]); g.lineTo(pt[0] + r, pt[1]); g.moveTo(pt[0], pt[1] - r); g.lineTo(pt[0], pt[1] + r); g.stroke(); g.restore(); }
-  return pp;
-}
-
-export function drawCameraPath(g, V, shot, o) {
-  const keys = shot.camera3d?.keys || [];
-  if (keys.length < 2) return;
-  const last = shot.duration - 1;
-  g.save(); g.strokeStyle = o.color; g.lineWidth = 1.2 * o.px; g.setLineDash([2 * o.px, 4 * o.px]); g.beginPath();
-  let prev = cameraAt(shot, 0).pos, pen = false;
-  for (let f = 2; f <= last + 1; f += 2) {
-    const cur = cameraAt(shot, Math.min(f, last)).pos;
-    const s = projSeg(V.cam, V.basis, prev, cur, V.W, V.H);
-    if (s) { if (!pen) g.moveTo(s[0][0], s[0][1]); g.lineTo(s[1][0], s[1][1]); pen = true; } else pen = false;
-    prev = cur;
-  }
-  g.stroke(); g.setLineDash([]); g.fillStyle = o.color;
-  for (const k of keys) {
-    const p = project(V.cam, k.pos, V.W, V.H, V.basis);
-    if (p) g.fillRect(p[0] - 2.5 * o.px, p[1] - 2.5 * o.px, 5 * o.px, 5 * o.px);
-  }
-  g.restore();
-}
-
-// Orientation widget (orbit view): world axes as seen from the orbit camera.
+// Orientation widget (editor views): world axes as seen from the editor camera.
 export function drawAxes(g, x, y, basis, T) {
   const L = 26;
   g.save(); g.font = '600 10px system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineCap = 'round';

@@ -113,6 +113,14 @@ with `up0 = (0,1,0)`, `up = right × fwd`; `focal = (H/2)/tan(fov/2)` (vertical 
 `sx = W/2 + x/z·focal`, `sy = H/2 − y/z·focal`. The field of view describes the **shot frame**
 (`shot.width × shot.height`): project with the shot's W and H to get frame pixels.
 
+The Rig & staging tab draws the camera in its Orbit and Fly views as a cone through the frame's corners: the point `d` ahead
+of the lens at `(sx, sy)` in −1..1 across the frame is `pos + fwd·d + right·sx·d·tan(fov/2)·W/H + up·sy·d·tan(fov/2)`,
+which `project` puts exactly at the frame corner `(W/2·(1+sx), H/2·(1−sy))` (`tests/test_viewport.py` keeps the two in step).
+The cone ends at the frame `|target − pos|` ahead (3–24 m). Looking through the camera is the same projection, masked to
+the frame. *Set camera from view* keys `pos` and `target` from the editor view at the current frame and keeps the key's
+lens and roll; a key that tracked (`look_at`) or chased (`follow`) a character is freed, or the camera would still aim
+where that character is.
+
 ### Windows (`framing.py`)
 Every generated piece is drawn for a *window* `[x, y, w, h]` of the shot frame (frame pixels,
 may reach outside it) on a canvas of the same aspect. Rendering a window of size `w` onto a
