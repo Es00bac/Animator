@@ -348,6 +348,11 @@ tool("library_create", "Add a library item. Conventions: character = the BASE bo
       "style_id": STR("Style asset whose sample is a style reference"), "request_sheet": BOOL(),
       "base": STR("Characters: 'skivvies' (default) or 'dressed'", enum=["skivvies", "dressed"])}, ["kind", "name"],
      http=("POST", "/api/assets"))
+tool("library_model", "Build a 3D reference model of a library item (prop, furniture, creature) from its approved "
+     "views with Hi3D, in the background (cheapest settings; uses the person's Hi3D credits). Layout blocks linked to "
+     "the item then show the real shape at the block's size in every guide, so drawings match it. yaw turns the model "
+     "so its front faces the block's front.", {"asset_id": ASSET, "yaw": NUM("Degrees")}, ["asset_id"],
+     http=("POST", "/api/assets/{asset_id}/model"))
 tool("library_update", "Change name, description, tags, style_id, key_color (chroma key, default #00ff00), body or markers. Approved "
      "images do not change; request_sheet again if the design changed.",
      {"asset_id": ASSET, "name": STR(), "description": STR(), "tags": ARR(items=STR()), "style_id": STR(),

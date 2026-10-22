@@ -454,6 +454,36 @@ class Figure:
         return min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes)
 
 
+class ModelFigure(Figure):
+    """A set piece's 3D model in the guide's z-buffer: flat-shaded facets grouped by the direction they face (one tone
+    and one outline per group), so mannequins and models hide each other correctly."""
+
+    def __init__(self, tris, cam, color=(196, 190, 180)):
+        self.ghost, self.style, self.markers, self.hands = None, "model", [], None
+        self.height = float(np.ptp(tris[..., 1])) or 1.0
+        self.head = self.base = None
+        light = light_dir(cam)
+        tris = np.asarray(tris, float)
+        n = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+        n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
+        toward = np.array(cam.pos) - tris.mean(axis=1)  # winding is unknown: every face turned to the camera
+        n[(n * toward).sum(axis=1) < 0] *= -1
+        q = np.round(n * 2.0).astype(np.int64)  # 5 x 5 x 5 direction buckets: one facet group each
+        key = (q[:, 0] + 2) * 25 + (q[:, 1] + 2) * 5 + (q[:, 2] + 2)
+        uniq, inv = np.unique(key, return_inverse=True)
+        mean = np.zeros((len(uniq), 3))
+        np.add.at(mean, inv, n)
+        mean /= np.maximum(np.linalg.norm(mean, axis=1, keepdims=True), 1e-12)
+        self.verts, self.normals, self.tri_face = tris, n, inv
+        self.nfaces = len(uniq) + 2
+        self.nose_face, self.head_face = len(uniq), len(uniq) + 1
+        self.face_col = np.zeros((self.nfaces, 3), np.float32)
+        self.face_col[:len(uniq)] = np.asarray(color, np.float32) * _lit(mean, light)[:, None]
+        self.nose_color = np.zeros(3, np.float32)
+        self.face = np.zeros(3, np.float32)
+        self._camera_space(cam)
+
+
 # Rasterizer ----------------------------------------------------------------------------------------
 def _rows(u, v, ylo, yhi, w):
     """For every triangle, the covered pixel span [j0, j1) of each of its rows (centers at j + 0.5), as flat arrays."""

@@ -587,6 +587,11 @@ def _export_status(s, a, q, b, by):
     return s.exports[a["id"]]
 
 
+@route("POST", "/api/assets/{id}/model")
+def _asset_model(s, a, q, b, by):
+    return s.make_model(a["id"], float(b.get("yaw") or 0), by)
+
+
 @route("GET", "/api/watch")
 def _watch(s, a, q, b, by):
     return {"items": s.previews.feed()}

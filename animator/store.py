@@ -92,6 +92,24 @@ class Store:
             os.replace(tmp, path)
         return digest
 
+    def model_path(self, digest: str) -> Path:
+        if not digest or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+            raise ValueError("bad model id")
+        return self.root / "models" / f"{digest}.glb"
+
+    def put_model(self, data: bytes) -> str:
+        """Store a GLB 3D model (glTF binary) by content hash."""
+        if data[:4] != b"glTF":
+            raise ValueError("models must be GLB (binary glTF)")
+        digest = hashlib.sha256(data).hexdigest()
+        path = self.model_path(digest)
+        if not path.exists():
+            path.parent.mkdir(exist_ok=True)
+            tmp = path.with_suffix(f".{os.getpid()}.tmp")
+            tmp.write_bytes(data)
+            os.replace(tmp, path)
+        return digest
+
     def put_blob_image(self, image) -> str:
         """Store a Pillow image as PNG."""
         import io

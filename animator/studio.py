@@ -37,6 +37,8 @@ class Studio:
         self.engine = None  # set by jobs.JobEngine
         self.directors = None  # set by director.DirectorManager
         self.exports = {}  # export task id -> status
+        from . import meshes
+        meshes.ROOT = store.root  # 3D models of library items live in <data>/models
 
     # Settings ---------------------------------------------------------------------------
     def settings(self) -> dict:
@@ -134,7 +136,7 @@ class Studio:
         return self.asset(asset["id"])
 
     def update_asset(self, id: str, changes: dict, by: str = "user") -> dict:
-        allowed = {"name", "description", "tags", "style_id", "key_color", "body", "base", "markers"}
+        allowed = {"name", "description", "tags", "style_id", "key_color", "body", "base", "markers", "model"}
         with self.lock:
             asset = self.asset(id)
             for k, v in changes.items():
@@ -144,6 +146,18 @@ class Studio:
                     v = self._check_markers(v)
                 asset[k] = v
             self.store.put("assets", asset)
+            if "model" in changes:  # every layout block linked to this item shows the model
+                for shot in self.store.list("shots"):
+                    hit = False
+                    for o in shot.get("objects") or []:
+                        if o.get("asset_id") == id:
+                            if asset.get("model"):
+                                o["model"] = dict(asset["model"])
+                            else:
+                                o.pop("model", None)
+                            hit = True
+                    if hit:
+                        self.store.put("shots", shot)
             if "markers" in changes:  # every cast member of this character carries the markers into its guides
                 for shot in self.store.list("shots"):
                     hit = False
@@ -155,6 +169,36 @@ class Studio:
                         self.store.put("shots", shot)
         self.bus.publish("asset.updated", f"Updated “{asset['name']}”", by, asset_id=id)
         return asset
+
+    def make_model(self, asset_id: str, yaw: float = 0.0, by: str = "user") -> dict:
+        """Build a 3D reference model of a library item from its approved views with Hi3D (cheapest settings; costs
+        the person's Hi3D credits) in the background; when done, every layout block linked to the item shows the model
+        in the guides. yaw: degrees to turn the model so its front faces the block's front (+Z)."""
+        from . import hi3d
+
+        asset = self.asset(asset_id)
+        views = {}
+        for name, v in (("front", "front"), ("back", "back"), ("side", "left")):
+            blob = ((asset["views"].get(name) or {}).get("approved") or {}).get("blob")
+            if blob:
+                views[v] = self.store.blob_path(blob).read_bytes()
+        if "front" not in views:
+            raise StudioError("approve the item's front view first")
+
+        def run():
+            try:
+                glb = hi3d.image_to_model(views)
+                digest = self.store.put_model(glb)
+                self.update_asset(asset_id, {"model": {"id": digest, "yaw": float(yaw)}}, by)
+                self.bus.publish("asset.model", f"3D reference model of “{asset['name']}” is ready", by, asset_id=asset_id)
+            except Exception as e:  # noqa: BLE001 - reported to the person
+                self.bus.publish("asset.model_failed", f"Could not build a model of “{asset['name']}”: {e}", by,
+                                 asset_id=asset_id)
+
+        threading.Thread(target=run, daemon=True).start()
+        self.bus.publish("asset.model_started", f"Building a 3D reference model of “{asset['name']}” (Hi3D)", by,
+                         asset_id=asset_id)
+        return {"started": True}
 
     @staticmethod
     def _check_markers(markers) -> list:
@@ -572,6 +616,8 @@ class Studio:
             raise StudioError("shape must be box, cylinder or sphere")
         obj = {"id": new_id("obj"), "name": name, "shape": shape, "pos": list(pos or [0, 0, 0]),
                "size": list(size or [1, 1, 1]), "rot_y": rot_y, "color": color, "asset_id": asset_id}
+        if asset_id and self.store.get("assets", asset_id) and self.store.get("assets", asset_id).get("model"):
+            obj["model"] = dict(self.store.get("assets", asset_id)["model"])
         with self.lock:
             shot = self.shot(shot_id)
             shot["objects"].append(obj)
@@ -586,6 +632,12 @@ class Studio:
                 if k not in ("name", "shape", "pos", "size", "rot_y", "color", "asset_id"):
                     raise StudioError(f"cannot change {k}")
                 obj[k] = v
+                if k == "asset_id":  # a linked library item with a 3D model shows that model in the guides
+                    item = self.store.get("assets", v) if v else None
+                    if item and item.get("model"):
+                        obj["model"] = dict(item["model"])
+                    else:
+                        obj.pop("model", None)
             self._save_shot(shot, by, f"Moved layout block “{obj['name']}”")
         return obj
 

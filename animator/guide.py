@@ -401,7 +401,16 @@ def _render(shot, f, size, figures, floor, blocks, transparent=False, cam=None, 
         if drawn is not None:
             full.paste(drawn.reduce(ss), region[:2])
         return full
-    solids = _block_order([_Block(o) for o in (shot.get("objects") or [])], cam) if blocks else []
+    from . import meshes
+
+    objs = shot.get("objects") or []
+    models = {}
+    if blocks:
+        for o in objs:
+            tris = meshes.for_object(o)
+            if tris is not None:
+                models[o.get("id") or id(o)] = guide_mesh.ModelFigure(tris, cam)
+    solids = _block_order([_Block(o) for o in objs if (o.get("id") or id(o)) not in models], cam) if blocks else []
     for b in solids:
         b.prepare(cam)
     base = _floor_image(cam, w, h, ss) if floor else Image.new("RGB", (w, h), BG)
@@ -409,7 +418,7 @@ def _render(shot, f, size, figures, floor, blocks, transparent=False, cam=None, 
     pen = _Pen(canvas, ss)
     for b in solids:
         _draw_block(pen, cam, b, ew)
-    solid = [fg for fg in figures if not fg.ghost]
+    solid = [fg for fg in figures if not fg.ghost] + list(models.values())
     for group, opacity in [([fg], GHOST_ALPHA) for fg in figures if fg.ghost] + [(solid, 1.0)]:  # faint ghosts first
         region = _figure_box(group, cam, ew + 3, 0, 0, w, h)
         drawn = _render_figures(group, cam, ss, ew, region, solids if occlude else (), opacity)
