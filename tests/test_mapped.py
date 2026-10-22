@@ -389,5 +389,23 @@ class RegisterBestTest(unittest.TestCase):
         visible = Image.new("L", (400, 600), 0)
         ImageDraw.Draw(visible).rectangle((150, 80, 250, 300), fill=255)     # what a counter leaves visible
         out, info = imaging.register_best(drawn, [(imaging.silhouette(whole), whole), (imaging.silhouette(visible), visible)])
-        self.assertIn("skipped", info)
-        self.assertIs(out, drawn)
+        self.assertEqual(info["by"], "edge bottom")    # anchored on the cut edge, against the whole rig
+        self.assertAlmostEqual(info["scale"], 1.0, delta=0.08)
+
+    def test_cut_off_rig_scale_is_recovered_about_the_cut_edge(self):
+        from animator import imaging
+        from PIL import ImageDraw
+        W, H = 400, 600
+        rig = Image.new("L", (W, H), 0)
+        d = ImageDraw.Draw(rig)
+        d.ellipse((170, 120, 230, 180), fill=255)
+        d.rectangle((150, 180, 250, 599), fill=255)
+        d.rectangle((110, 200, 150, 380), fill=255)
+        big = rig.resize((int(W * 1.4), int(H * 1.4)))
+        drawn = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        drawn.paste(Image.new("RGBA", big.size, (200, 60, 40, 255)), (40 - int(0.4 * W / 2), H - big.height), big)
+        out, info = imaging.register(drawn, imaging.silhouette(rig), mask=rig)
+        self.assertAlmostEqual(info["scale"], 1 / 1.4, delta=0.04)
+        a, b = np.asarray(out.getchannel("A")) > 128, np.asarray(rig) > 128
+        self.assertGreater((a & b).sum() / (a | b).sum(), 0.85)
+        self.assertEqual(int(np.asarray(out.getchannel("A"))[-1].max()), 255)  # still cut at the bottom edge

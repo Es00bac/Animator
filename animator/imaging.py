@@ -131,6 +131,42 @@ def _best_shift(target_mask, drawn_mask, s: float, f: int = 4, reach: float = 0.
     return float(xs[ix] * f), float(ys[iy] * f), ratio, iou
 
 
+def _edge_fit(target_mask, drawn_mask, edge: str, f: int = 4, lo: float = 0.55, hi: float = 1.8, n: int = 31):
+    """For a rig cut off by the canvas's top or bottom edge, and a drawing cut at the same edge: the scale (about that
+    edge, so the cut stays on it) and horizontal shift that best overlap the two. Returns (scale, dx, dy, iou) in
+    full-resolution pixels, or None."""
+    t = np.asarray(target_mask.reduce(f), np.float32) / 255
+    Hc, Wc = t.shape
+    h_full = drawn_mask.height
+    best = None
+    for s in np.exp(np.linspace(np.log(lo), np.log(hi), n)):
+        d = drawn_mask.resize((max(1, round(drawn_mask.width * s / f)), max(1, round(drawn_mask.height * s / f))),
+                              Image.BILINEAR)
+        d = np.asarray(d, np.float32) / 255
+        dh, dw = d.shape
+        oy = Hc - dh if edge == "bottom" else 0
+        # Rows of the canvas the scaled drawing covers (clipped to the canvas).
+        y0, y1 = max(0, oy), min(Hc, oy + dh)
+        if y1 <= y0:
+            continue
+        tr, dr = t[y0:y1], d[y0 - oy:y1 - oy]
+        Wf = Wc + dw
+        corr = np.fft.irfft(np.fft.rfft(tr, Wf, axis=1) * np.conj(np.fft.rfft(dr, Wf, axis=1)), Wf, axis=1).sum(axis=0)
+        xs = np.where(np.arange(Wf) < Wc, np.arange(Wf), np.arange(Wf) - Wf)
+        ok = np.abs(xs) <= Wc
+        corr = np.where(ok, corr, -np.inf)
+        ix = int(np.argmax(corr))
+        inter = float(corr[ix])
+        # The drawing's area inside the canvas at that shift.
+        x0, x1 = max(0, xs[ix]), min(Wc, xs[ix] + dw)
+        inside = float(dr[:, x0 - xs[ix]:x1 - xs[ix]].sum()) if x1 > x0 else 0.0
+        iou = inter / max(1e-6, float(t.sum()) + inside - inter)
+        if best is None or iou > best[3]:
+            dy = h_full * (1 - s) if edge == "bottom" else 0.0
+            best = (float(s), float(xs[ix] * f), float(dy), iou)
+    return best
+
+
 def register(img: Image.Image, target: dict | None, k: float = 1.0, max_change: float = 0.35, mask=None):
     """Scale and move a drawing so its silhouette has the rig's height (times k) and sits on the rig.
 
@@ -143,8 +179,10 @@ def register(img: Image.Image, target: dict | None, k: float = 1.0, max_change: 
     how many pixels, so the caller can widen the drawing's window. Returns (image, info); info is None or says why it
     was skipped.
     """
-    if not target or target.get("edge"):
-        return img, {"skipped": "the rig is cut off by the frame edge"} if target else None
+    if not target:
+        return img, None
+    if target.get("edge"):
+        return _register_cut(img, target, mask)
     width = max(9, round(0.015 * min(img.size)))
     alpha = solid(img.getchannel("A"), width)  # cables and strands are not the figure
     if mask is not None:  # measure the rig the same way as the drawing
@@ -189,6 +227,46 @@ def register(img: Image.Image, target: dict | None, k: float = 1.0, max_change: 
     return out, info
 
 
+def _register_cut(img: Image.Image, target: dict, mask):
+    """Registration when the rig runs off the top or bottom of the canvas (a close shot): if the drawing is cut at the
+    same edge, scale it about that edge and shift it sideways to best overlap the rig (_edge_fit); otherwise leave it."""
+    skipped = {"skipped": "the rig is cut off by the frame edge"}
+    if mask is None:
+        return img, skipped
+    H = img.height
+    bottom, top = target["bottom"] >= H - 2, target["top"] <= 1
+    if bottom == top:  # cut at both ends (or neither measurable): nothing to anchor on
+        return img, skipped
+    edge = "bottom" if bottom else "top"
+    alpha = img.getchannel("A")
+    a = np.asarray(alpha)
+    rows = a[-2:] if edge == "bottom" else a[:2]
+    if (rows > 128).sum() < 3:
+        return img, skipped  # the drawing is not cut where the rig is
+    fit = _edge_fit(mask, alpha, edge)
+    if not fit or fit[3] < 0.3:
+        return img, skipped
+    s, dx, dy, iou = fit
+    w = img.width
+    own = silhouette(alpha)
+    pad = [0, 0, 0, 0]
+    if own:
+        x0, x1 = own["left"] * s + dx, (own["right"] + 1) * s + dx
+        pad = [max(0, math.ceil(-x0) + 2), 0, max(0, math.ceil(x1 - w) + 2), 0]
+        pad = [p if p > 2 else 0 for p in pad]
+    if edge == "top" and own:  # scaled about the top: grow downward when the figure gets taller than the canvas
+        y1 = (own["bottom"] + 1) * s + dy
+        pad[3] = max(0, math.ceil(y1 - H) + 2) if y1 > H + 2 else 0
+    size = (w + pad[0] + pad[2], H + pad[1] + pad[3])
+    ox, oy = dx + pad[0], dy + pad[1]
+    data = (1 / s, 0, -ox / s, 0, 1 / s, -oy / s)
+    out = img.convert("RGBa").transform(size, Image.AFFINE, data, resample=Image.BICUBIC).convert("RGBA")
+    info = {"scale": round(s, 4), "dx": round(dx, 1), "dy": round(dy, 1), "by": f"edge {edge}", "iou": round(iou, 3)}
+    if any(pad):
+        info["pad"] = pad
+    return out, info
+
+
 def register_best(img: Image.Image, candidates, k: float = 1.0):
     """Register against whichever target fits the drawing best: candidates are (target, mask) pairs, e.g. the whole rig
     and only its parts not hidden by set pieces (the model may draw either). Returns (image, info) of the best overlap."""
@@ -197,9 +275,9 @@ def register_best(img: Image.Image, candidates, k: float = 1.0):
         if not target:
             continue
         if i == 0 and target.get("edge"):
-            # The whole rig runs off the frame: its size cannot be measured, and matching the drawing to a smaller part
-            # of it (what set pieces leave visible) would shrink a whole drawn figure. Leave the drawing as drawn.
-            return img, {"skipped": "the rig is cut off by the frame edge"}
+            # The whole rig runs off the frame: register against it alone (anchored on the cut edge); matching the
+            # drawing to a smaller part of it (what set pieces leave visible) would shrink a whole drawn figure.
+            return register(img, target, k, mask=mask)
         out, info = register(img, target, k, mask=mask)
         # The overlap quality, penalized by how far the size correction is from 1:1 (the drawing is asked to match the
         # guide's size): a whole drawn figure is not matched to a much smaller visible part, nor the reverse.
