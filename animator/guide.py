@@ -601,7 +601,8 @@ def render_overlay(shot: dict, member: dict, frame: int, drawing_img, size, wind
     return base.convert("RGB")
 
 
-def render_pose_side(shot: dict, f: float, member: dict, size=(768, 768), turn: float = 90.0) -> Image.Image:
+def render_pose_side(shot: dict, f: float, member: dict, size=(768, 768), turn: float = 90.0,
+                     elevation: float = 0.0) -> Image.Image:
     """The same pose seen from the side: the camera swung `turn` degrees around the figure (positive: to the shot
     camera's right) at the figure's height, framing the whole body on a plain floor. Shows the image model which
     limbs are nearer and which farther, and how far forward each one reaches, which one view cannot."""
@@ -621,10 +622,35 @@ def render_pose_side(shot: dict, f: float, member: dict, size=(768, 768), turn: 
     span = max(max(ys) - min(ys) + 0.25 * h, max(abs(p[0] - cx) for p in pts) * 2 + 0.3 * h, 0.9 * h)
     fov = 28.0
     dist = (span * 0.62) / math.tan(math.radians(fov / 2))
-    pos = [cx - math.sin(yaw) * dist, cy + 0.08 * h, cz - math.cos(yaw) * dist]
+    el = math.radians(elevation)  # looking down on the figure from this many degrees above
+    pos = [cx - math.sin(yaw) * dist * math.cos(el), cy + 0.08 * h + dist * math.sin(el), cz - math.cos(yaw) * dist * math.cos(el)]
     cam = _Cam({"pos": pos, "target": [cx, cy, cz], "fov": fov, "roll": 0.0}, int(size[0]), int(size[1]))
     figures = [guide_mesh.Figure(member, f, cam)]
     return _render(shot, f, size, figures, floor=True, blocks=False, cam=cam, occlude=False)
+
+
+TURNAROUND = (("THREE-QUARTER (camera 45° to the right)", 45.0, 8.0), ("SIDE (camera 90° to the right)", 90.0, 0.0),
+              ("FROM ABOVE (camera high, in front)", 0.0, 62.0))
+
+
+def render_pose_turnaround(shot: dict, f: float, member: dict, panel=(480, 600)) -> Image.Image:
+    """The same pose from three more angles side by side (TURNAROUND: three-quarter, side, from above), each labeled:
+    which limbs are nearer and farther, how far each reaches and how the body twists, which the shot camera alone
+    cannot show. For reading only (never drawn)."""
+    from PIL import ImageDraw
+    from . import vector
+
+    pad, top = 10, 34
+    out = Image.new("RGB", (len(TURNAROUND) * (panel[0] + pad) + pad, panel[1] + top + pad), (246, 246, 243))
+    d = ImageDraw.Draw(out)
+    font = vector._font(max(13, min(20, panel[0] // 24)))
+    for i, (label, turn, elev) in enumerate(TURNAROUND):
+        ox = pad + i * (panel[0] + pad)
+        im = render_pose_side(shot, f, member, size=panel, turn=turn, elevation=elev).convert("RGB")
+        out.paste(im, (ox, top))
+        d.rectangle([ox - 1, top - 1, ox + panel[0], top + panel[1]], outline=(150, 150, 150), width=2)
+        d.text((ox + 2, 8), label, fill=(60, 60, 60), font=font)
+    return out
 
 
 def render_layout(shot: dict, f: float, size=(1536, 1024), window=None, camera=None, figures=()) -> Image.Image:

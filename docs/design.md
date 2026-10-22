@@ -446,8 +446,11 @@ In this order, most important first, each with a label that says what it is for:
 this canvas (an in-between's start and end; a key's nearest approved drawings before and after), the model sheet views,
 the **pose guide**, the **motion strip** (`guide.render_motion_strip`: the mannequin at f-3 ... f+3 inside the shot,
 one panel per frame on one shared window, this frame outlined, so the model sees where every limb comes from and goes),
-each neighbour drawing with its own mannequin drawn over it, the labeled copy, the light study, the side view, the
-backdrop, the style sample and a split cel's other part. Before 2026-10-22 the cap was 10 and the light study, side
+each neighbour drawing with its own mannequin drawn over it, the labeled copy, the light study, the **turnaround**
+(`guide.render_pose_turnaround`: the same pose three-quarter, side and from above, relative to the shot camera, in one
+image), the backdrop, the style sample and a split cel's other part. Extra viewpoints share one image so they cost no
+attachment slot; whether more views help or crowd the model is to be measured on real frames (draw the same frames
+with and without them and compare). Before 2026-10-22 the cap was 10 and the light study, side
 view and backdrop were dropped from most in-betweens.
 
 ## API

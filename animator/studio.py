@@ -1946,10 +1946,10 @@ class Studio:
                 add(self.store.put_blob_image(study), "LIGHT STUDY for this frame: the same mannequin lit exactly by "
                     "this shot's lights (colors, directions, hard shadow side, rim highlights). Light the character "
                     "the same way; it never changes between frames unless the lights move")
-            side = guide.render_pose_side(shot, f, member)
-            add(self.store.put_blob_image(side), "The SAME POSE seen from the side (the camera swung 90 degrees to the "
-                "right around the figure), only to show depth: which arm and leg are nearer the shot camera and how far "
-                "forward each reaches. Draw from the pose guide's camera, not this one")
+            turn = guide.render_pose_turnaround(shot, f, member)
+            add(self.store.put_blob_image(turn), "The SAME POSE from three more angles, for reading only (three-quarter, "
+                "side and from above, each labeled): which arm and leg are nearer the shot camera, how far forward each "
+                "reaches and how the body twists. Draw from the pose guide's camera, not these")
             from . import compose
 
             backdrop = compose.render_backdrop(self.store, shot, f, window, size)
