@@ -308,6 +308,11 @@ def _inbetweens(s, a, q, b, by):
                              b.get("direction", ""), by, b.get("frames"))
 
 
+@route("POST", "/api/shots/{id}/depth-order")
+def _depth_order(s, a, q, b, by):
+    return s.depth_order(a["id"], int(b.get("frame") or 0), by)
+
+
 @route("POST", "/api/shots/{id}/cast/{cid}/part-layer")
 def _part_layer(s, a, q, b, by):
     return s.add_part_layer(a["id"], a["cid"], b.get("part") or "head", by)

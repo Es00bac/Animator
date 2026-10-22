@@ -533,6 +533,10 @@ tool("fill_motion", "Time a cast member's cel layer from its rig, the way an ani
      {"shot_id": SHOT, "layer_id": LAYER, "bound": NUM(), "direction": DIRECTION,
       "every": INT("Longest hold while the rig moves (default 2)"), "key_every": INT("Extra keys this often in a run (default 0: only the run's end, drawn from its neighbour)")},
      ["shot_id", "layer_id"], http=("POST", "/api/shots/{shot_id}/layers/{layer_id}/fill"))
+tool("depth_order", "Stack the cast's cel layers and set-piece cut-outs by their distance from the staging camera at "
+     "`frame` (farthest first), as they stand in the 3D scene: the person behind the counter, the counter, the stools, "
+     "the person on a stool. Backgrounds stay below, effects above.",
+     {"shot_id": SHOT, "frame": FRAME}, ["shot_id"], http=("POST", "/api/shots/{shot_id}/depth-order"))
 tool("part_layer", "Split a cast member into cels: a separately animated head layer (head, hair, face, neck) above "
      "their layer, which becomes the body. Animate hair in the wind, blinks, glances and talking with small head "
      "drawings over a held body drawing (fill_motion times each layer by its own part).",

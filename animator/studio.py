@@ -646,6 +646,48 @@ class Studio:
                             layer_id=layer_id)
         return layer
 
+    def depth_order(self, shot_id: str, frame: int = 0, by: str = "user") -> dict:
+        """Stack the cast's cel layers and the set pieces' cut-out layers by distance from the staging camera at
+        `frame`, farthest first, the way they stand in the 3D scene (a person behind a counter, the counter, a stool,
+        the person on it). Backgrounds stay at the bottom and effects keep their places above; a head layer stays
+        right above its body. Within 0.25 m a character goes in front of a set piece (someone sitting on a stool)."""
+        from . import guide
+
+        with self.lock:
+            shot = self.shot(shot_id)
+            cam = rig.camera_at(shot, frame)
+            r, u, fw = rig.camera_basis(cam)
+
+            def depth(p):
+                return sum((p[i] - cam["pos"][i]) * fw[i] for i in range(3))
+
+            movable = []
+            for layer in shot["layers"]:
+                if layer["kind"] == "cel" and layer.get("cast_id") and layer.get("part") != "head":
+                    m = self._cast(shot, layer["cast_id"])
+                    w = rig.solve(rig.evaluate(m["keys"], frame), m.get("body"))
+                    movable.append((depth(w["pelvis"]["pos"]) - 0.25, layer))
+                elif layer.get("object_id") and layer["kind"] == "image":
+                    obj = next((o for o in shot["objects"] if o["id"] == layer["object_id"]), None)
+                    if obj:
+                        movable.append((depth(guide._Block(obj).center()), layer))
+            if not movable:
+                return {"order": []}
+            ids = {id(l) for _, l in movable}
+            heads = {l["cast_id"]: l for l in shot["layers"] if l.get("part") == "head"}
+            ids |= {id(l) for l in heads.values()}
+            first = min(i for i, l in enumerate(shot["layers"]) if id(l) in ids)
+            rest = [l for l in shot["layers"] if id(l) not in ids]
+            ordered = []
+            for _d, l in sorted(movable, key=lambda t: -t[0]):
+                ordered.append(l)
+                if l.get("cast_id") in heads:
+                    ordered.append(heads[l["cast_id"]])
+            at = sum(1 for l in shot["layers"][:first] if id(l) not in ids)
+            shot["layers"] = rest[:at] + ordered + rest[at:]
+            self._save_shot(shot, by, "Stacked characters and set pieces by depth", )
+        return {"order": [l["name"] for l in ordered]}
+
     def delete_layer(self, shot_id: str, layer_id: str, by="user") -> dict:
         with self.lock:
             shot = self.shot(shot_id)

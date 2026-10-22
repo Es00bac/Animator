@@ -7,7 +7,7 @@ import unittest
 import numpy as np
 from PIL import Image
 
-from animator import compose, rig, server
+from animator import compose, model, rig, server
 from animator.studio import StudioError
 
 
@@ -519,4 +519,23 @@ class FillChainTest(unittest.TestCase):
             self.assertEqual(sorted(keys), [min(r["frames"]), max(r["frames"])])  # only the runs' far ends
             for k in keys.values():  # each waits for the planned drawing at 20 and is drawn from it
                 self.assertIn({"drawing": anchor["drawing_id"]}, k["deps"])
+            s.engine.stop()
+
+
+
+class DepthOrderTest(unittest.TestCase):
+    def test_counter_between_cook_and_customer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = server.build(tmp, start_engine=False)
+            bob = s.create_asset("character", "Bob", "cook")
+            shot = _shot(s, seconds=1)
+            cook = s.add_cast(shot["id"], bob["id"], pos=[0, 0, -1.0], name="Cook")
+            guest = s.add_cast(shot["id"], bob["id"], pos=[0, 0, 0.6], name="Guest")
+            counter = s.add_object(shot["id"], "Counter", "box", [0, 0, -0.3], [2.0, 1.0, 0.5])
+            sh = s.shot(shot["id"])
+            layer = model.new_layer("image", "Counter", fit="none", object_id=counter["id"])
+            sh["layers"].insert(0, layer)
+            s.store.put("shots", sh)
+            out = s.depth_order(shot["id"], 0)
+            self.assertEqual(out["order"], ["Cook", "Counter", "Guest"])
             s.engine.stop()
