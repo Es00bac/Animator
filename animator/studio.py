@@ -669,8 +669,13 @@ class Studio:
                     movable.append((depth(w["pelvis"]["pos"]) - 0.25, layer))
                 elif layer.get("object_id") and layer["kind"] == "image":
                     obj = next((o for o in shot["objects"] if o["id"] == layer["object_id"]), None)
-                    if obj:
-                        movable.append((depth(guide._Block(obj).center()), layer))
+                    if obj:  # a set piece's nearest point: a long counter is in front of what stands behind it
+                        sx, sy, sz = obj["size"]
+                        a = math.radians(obj.get("rot_y", 0))
+                        corners = [[obj["pos"][0] + dx * math.cos(a) + dz * math.sin(a), obj["pos"][1] + dy,
+                                    obj["pos"][2] - dx * math.sin(a) + dz * math.cos(a)]
+                                   for dx in (-sx / 2, sx / 2) for dy in (0, sy) for dz in (-sz / 2, sz / 2)]
+                        movable.append((min(depth(c) for c in corners), layer))
             if not movable:
                 return {"order": []}
             ids = {id(l) for _, l in movable}
