@@ -613,7 +613,7 @@ def plate_order(layers: list, f: float) -> list:
 
 
 def render_frame(store, shot: dict, f: float, mode: str = "animatic", size=None, cache: dict | None = None,
-                 rig: float = 0.0) -> Image.Image:
+                 rig: float = 0.0, trace: list | None = None) -> Image.Image:
     """Composite frame f of a shot (RGB) at the shot's size or `size` (width, height).
 
     cache: optional dict reused across the frames of one render (the export passes one); decoded images
@@ -668,6 +668,11 @@ def render_frame(store, shot: dict, f: float, mode: str = "animatic", size=None,
         if piece is None:
             continue
         x, y, im = piece
+        if trace is not None and given is None:  # where each layer landed: the corners of its picture and its pixels
+            corners = [m @ np.array([cx, cy, 1.0]) for cx, cy in ((0, 0), (img.width, 0), (img.width, img.height),
+                                                                    (0, img.height))]
+            trace.append({"layer": layer, "quad": [(c[0] / c[2], c[1] / c[2]) for c in corners],
+                          "box": (x, y, x + im.width, y + im.height), "opacity": opacity})
         _blend(out[y:y + im.height, x:x + im.width], np.asarray(im), opacity, layer.get("blend") or "normal",
                _flashes(layer, f))
     k = _fade(shot, f)

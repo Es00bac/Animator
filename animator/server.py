@@ -606,9 +606,10 @@ def _watch_post(s, a, q, b, by):
 
 @route("GET", "/api/shots/{id}/preview")
 def _preview(s, a, q, b, by):
-    if q.get("first"):
+    kind = q.get("kind") or "final"
+    if q.get("first") and kind == "final":
         s.previews.want(a["id"], first=True)
-    return s.previews.get(a["id"])
+    return s.previews.get(a["id"], kind)
 
 
 @route("POST", "/api/blobs")

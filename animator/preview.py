@@ -17,7 +17,7 @@ import uuid
 
 from PIL import Image
 
-from . import compose
+from . import breakdown, compose
 
 W, H, STEP, COLS = 384, 216, 2, 10
 KEEP = 80
@@ -68,15 +68,16 @@ class Previews:
         raw = json.dumps(shot, sort_keys=True, default=str) + "|".join(drawings)
         return hashlib.sha1(raw.encode()).hexdigest()[:16]
 
-    def get(self, shot_id: str) -> dict:
+    def get(self, shot_id: str, kind: str = "final") -> dict:
         """The newest sheet of a shot ({file, frames, step, w, h, cols, sig}); a stale or missing one is queued for
         rendering and returned with stale=True (or pending=True when there is none yet)."""
         shot = self.studio.shot(shot_id)
         sig = self.signature(shot)
-        have = self.meta.get(shot_id) or self._on_disk(shot_id)
+        key = shot_id if kind == "final" else f"{shot_id}~{kind}"
+        have = self.meta.get(key) or self._on_disk(key)
         if have and have["sig"] == sig:
             return have
-        self.want(shot_id)
+        self.want(key, first=kind != "final")
         return {**have, "stale": True} if have else {"pending": True, "shot_id": shot_id}
 
     def want(self, shot_id: str, first: bool = False):
@@ -88,15 +89,15 @@ class Previews:
             self.wanted.insert(0, shot_id) if first else self.wanted.append(shot_id)
         self.wake.set()
 
-    def _on_disk(self, shot_id: str):
-        metas = sorted(self.dir.glob(f"{shot_id}-*.json"), key=lambda p: p.stat().st_mtime)
+    def _on_disk(self, key: str):
+        metas = sorted(self.dir.glob(f"{key.replace('~', '_')}-*.json"), key=lambda p: p.stat().st_mtime)
         if not metas:
             return None
         try:
             m = json.loads(metas[-1].read_text())
         except (OSError, ValueError):
             return None
-        self.meta[shot_id] = m
+        self.meta[key] = m
         return m
 
     def _loop(self):
@@ -113,26 +114,36 @@ class Previews:
                 except Exception as e:  # noqa: BLE001 - a broken shot must not stop the others
                     print(f"preview of {sid} failed: {e}", flush=True)
 
-    def _render(self, shot_id: str):
+    def _render(self, key: str):
+        shot_id, _, kind = key.partition("~")
         shot = self.store.get("shots", shot_id)
         if not shot:
             return
         sig = self.signature(shot)
-        if (self.meta.get(shot_id) or {}).get("sig") == sig:
+        if (self.meta.get(key) or {}).get("sig") == sig:
             return
         frames = list(range(0, int(shot["duration"]), STEP))
+        w, h = W, H
+        if kind == "breakdown":
+            w, h = 640, 345
         rows = (len(frames) + COLS - 1) // COLS
-        sheet = Image.new("RGB", (COLS * W, rows * H))
+        sheet = Image.new("RGB", (COLS * w, rows * h))
         cache = {}
         for i, f in enumerate(frames):
-            sheet.paste(compose.render_frame(self.store, shot, f, "animatic", (W, H), cache), ((i % COLS) * W, (i // COLS) * H))
-        name = f"{shot_id}-{sig}"
+            if kind == "breakdown":
+                im = breakdown.render_breakdown(self.store, shot, f, 1280, cache).resize((w, h), Image.LANCZOS)
+            else:
+                im = compose.render_frame(self.store, shot, f, "animatic", (w, h), cache)
+            sheet.paste(im, ((i % COLS) * w, (i // COLS) * h))
+        name = f"{key.replace('~', '_')}-{sig}"
         sheet.save(self.dir / f"{name}.jpg", "JPEG", quality=78)
-        meta = {"shot_id": shot_id, "sig": sig, "file": f"/previews/{name}.jpg", "frames": len(frames), "step": STEP,
-                "w": W, "h": H, "cols": COLS, "fps": 24 / STEP, "rendered": time.time()}
+        meta = {"shot_id": shot_id, "kind": kind or "final", "sig": sig, "file": f"/previews/{name}.jpg",
+                "frames": len(frames), "step": STEP, "w": w, "h": h, "cols": COLS, "fps": 24 / STEP,
+                "rendered": time.time()}
         (self.dir / f"{name}.json").write_text(json.dumps(meta))
-        for old in self.dir.glob(f"{shot_id}-*"):
+        for old in self.dir.glob(f"{key.replace('~', '_')}-*"):
             if not old.name.startswith(name):
                 old.unlink(missing_ok=True)
-        self.meta[shot_id] = meta
-        self.bus.publish("preview.ready", f"Preview of “{shot['name']}” updated", "studio", shot_id=shot_id)
+        self.meta[key] = meta
+        self.bus.publish("preview.ready", f"Preview of “{shot['name']}” updated", "studio", shot_id=shot_id,
+                         kind=kind or "final")

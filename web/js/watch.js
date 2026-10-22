@@ -9,10 +9,10 @@ const ago = (ts) => { const s = Math.max(0, Date.now() / 1000 - ts); return s < 
 const S = { items: [], project: null, shots: [], previews: {}, sprites: {}, dirty: new Set(), focus: null, jobs: [], drawn: [], counts: {} };
 
 // Sprite players: every canvas showing a shot draws the shot's current frame each tick (12 fps).
-const players = new Map();  // canvas -> shot id
+const players = new Map();  // canvas -> shot id, or "shotid~breakdown" for the composition breakdown
 let tick = 0;
 function sprite(shotId) {
-  const meta = S.previews[shotId];
+  const meta = S.previews[shotId];  // keyed "id" (final) or "id~breakdown"
   if (!meta || !meta.file) return null;
   let s = S.sprites[shotId];
   if (!s || s.file !== meta.file) {
@@ -34,11 +34,12 @@ function paint() {
 }
 setInterval(paint, 1000 / 12);
 
-async function preview(shotId, first = false) {
+async function preview(shotId, first = false, kind = 'final') {
   try {
-    const m = await get(`/api/shots/${shotId}/preview${first ? '?first=1' : ''}`);
-    if (m.file) S.previews[shotId] = m;
-    tileBadge(shotId, m.stale || m.pending ? 'updating' : '');
+    const m = await get(`/api/shots/${shotId}/preview?kind=${kind}${first ? '&first=1' : ''}`);
+    const key = kind === 'final' ? shotId : `${shotId}~${kind}`;
+    if (m.file) S.previews[key] = m;
+    if (kind === 'final') tileBadge(shotId, m.stale || m.pending ? 'updating' : '');
   } catch { /* the shot may be gone */ }
 }
 
@@ -61,12 +62,12 @@ function now() {
   const box = $('now-img');
   for (const c of box.querySelectorAll('canvas')) players.delete(c);
   box.innerHTML = '';
-  if (last && !last.blob && last.shot_id) {  // talking about a shot: play it big
+  if (last && !last.blob && last.shot_id) {  // talking about a shot: play how it is built, big
     const c = document.createElement('canvas');
-    c.width = 768; c.height = 432;
+    c.width = 1280; c.height = 690;
     box.append(c);
-    players.set(c, last.shot_id);
-    preview(last.shot_id, true);
+    players.set(c, `${last.shot_id}~breakdown`);
+    preview(last.shot_id, true, 'breakdown');
     $('now-title').textContent = last.title;
     $('now-text').textContent = last.text || '';
   } else if (withImage) {
@@ -190,7 +191,7 @@ function listen() {
     const ev = JSON.parse(m.data);
     const sid = ev.data?.shot_id;
     if (ev.type === 'watch.item') { S.items = [...S.items, ev.data.item].slice(-80); now(); header(); }
-    else if (ev.type === 'preview.ready' && sid) { preview(sid); }
+    else if (ev.type === 'preview.ready' && sid) { preview(sid, false, ev.data.kind || 'final'); }
     else if (ev.type.startsWith('job.')) { jobsSoon(); if (sid && (ev.type === 'job.approved')) S.dirty.add(sid); }
     else if ((ev.type.startsWith('shot.') || ev.type.startsWith('drawings.')) && sid) S.dirty.add(sid);
     else if (ev.type === 'project.updated') loadProject();
@@ -200,7 +201,10 @@ function listen() {
 let jobTimer = null;
 function jobsSoon() { if (!jobTimer) jobTimer = setTimeout(() => { jobTimer = null; loadJobs(); }, 1500); }
 // Changed shots get a fresh preview a few seconds after the changes settle.
-setInterval(() => { for (const sid of S.dirty) preview(sid, sid === S.focus); S.dirty.clear(); }, 8000);
+setInterval(() => {
+  for (const sid of S.dirty) { preview(sid, sid === S.focus); if (sid === S.focus) preview(sid, true, 'breakdown'); }
+  S.dirty.clear();
+}, 8000);
 setInterval(loadJobs, 10000);
 setInterval(workers, 1000);
 
