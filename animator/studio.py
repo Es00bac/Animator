@@ -931,10 +931,22 @@ class Studio:
             if env:
                 for v, vv in env["views"].items():
                     add((vv.get("approved") or {}).get("blob"), f"Location reference “{env['name']}”, {v} view")
+            # Layout blocks linked to library items (furniture, props, architecture) are painted as those designs.
+            furnished = []
+            for obj in shot.get("objects") or []:
+                item = self.store.get("assets", obj.get("asset_id")) if obj.get("asset_id") else None
+                if not item:
+                    continue
+                hero = model.view_keys(item["kind"])[0]
+                blob = (item["views"].get(hero, {}).get("approved") or {}).get("blob")
+                if blob and len(images) < 9:
+                    add(blob, f"Design of the {obj['shape']} block “{obj['name']}”: {item['name']} ({item['kind']}) — "
+                              "paint it exactly like this, where and as large as that block stands")
+                    furnished.append(obj["name"])
             if style:
                 add((style["views"]["sample"].get("approved") or {}).get("blob"), "Art style reference (style only)")
             prompt = prompts.background(shot, images, env, project, style, job["request"].get("direction", ""),
-                                        job["request"].get("note", ""), size)
+                                        job["request"].get("note", ""), size, furnished)
             frozen = {"prompt": prompt, "images": images, "size": list(size), "cutout": False,
                       "key_color": "#00ff00", "fit": "cover", "guide": lblob, "placement": window}
         else:

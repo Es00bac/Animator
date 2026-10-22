@@ -141,7 +141,7 @@ def cel_drawing(subject: dict, shot: dict, frame: int, images: list, *, mode: st
 
 
 def background(shot: dict, images: list, env: dict | None, project=None, style=None, direction: str = "",
-               note: str = "", size=(1536, 1024)) -> str:
+               note: str = "", size=(1536, 1024), furnished=()) -> str:
     lines = [f"Paint the background plate for the shot \"{shot['name']}\"."]
     if env:
         lines.append(f"Location: {env['name']}. {env.get('description', '')}")
@@ -153,8 +153,12 @@ def background(shot: dict, images: list, env: dict | None, project=None, style=N
         "placement exactly, but paint finished scenery instead of the blocks and never draw the grid. Leave the "
         "space where characters will stand clear and believable. No people or animals."
     )
+    if furnished:
+        lines.append("These layout blocks stand for specific library designs shown in the attached images: "
+                     + ", ".join(furnished) + ". Paint each one as its design, at that block's position, size and angle.")
     lines.append(image_list(images))
-    lines.append(f"Canvas: {size[0]}x{size[1]} landscape, fill the whole frame, painted anime background art.")
+    shape = "portrait" if size[1] > size[0] else "landscape" if size[0] > size[1] else "square"
+    lines.append(f"Canvas: {size[0]}x{size[1]} ({shape}), fill the whole canvas, painted anime background art.")
     lines.append(_style_line(project, style))
     if direction:
         lines.append(f"Additional direction: {direction}")

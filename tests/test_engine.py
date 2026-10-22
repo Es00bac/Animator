@@ -179,5 +179,27 @@ class EngineTest(unittest.TestCase):
         self.assertTrue(any(l.startswith("POSE GUIDE") for l in labels))
 
 
+class BackgroundFreezeTest(unittest.TestCase):
+    def test_linked_furniture_is_painted_from_the_library(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = server.build(tmp, start_engine=False)
+            bench = s.create_asset("furniture", "Depot bench", "weathered wooden bench")
+            import io
+            buf = io.BytesIO()
+            Image.new("RGB", (64, 64), (120, 80, 40)).save(buf, "PNG")
+            s.import_view(bench["id"], "front", buf.getvalue())
+            s.import_view(bench["id"], "three_quarter", buf.getvalue())
+            shot = s.create_shot(s.create_project("P")["id"], "S", "Bob sits", seconds=1)
+            s.add_object(shot["id"], "Bench", "box", [1, 0, 0], [1.4, 0.45, 0.5], asset_id=bench["id"])
+            job = s.request_background(shot["id"], extend=[0, 0, 0.5, 0])
+            frozen = s.freeze(s._get("jobs", job["id"]))
+            self.assertIn("Design of the box block “Bench”: Depot bench", frozen["prompt"])
+            self.assertIn("These layout blocks stand for specific library designs", frozen["prompt"])
+            # A plate extended for a pan to the right reaches past the frame's right edge.
+            x, y, w, h = frozen["placement"]
+            self.assertGreater(x + w, 1920 * 1.45)
+            s.engine.stop()
+
+
 if __name__ == "__main__":
     unittest.main()
