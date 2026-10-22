@@ -122,7 +122,7 @@ PART_RULE = {
 
 def cel_drawing(subject: dict, shot: dict, frame: int, images: list, *, mode: str, expression: str = "",
                 t: float | None = None, project=None, style=None, direction: str = "", note: str = "",
-                size=(1536, 1024), part: str | None = None) -> str:
+                size=(1536, 1024), part: str | None = None, limbs: str = "") -> str:
     """Prompt for a character drawing on a cel layer. mode: 'key' or 'inbetween'."""
     seconds = frame / max(1, shot.get("fps", 24))
     lines = []
@@ -143,6 +143,8 @@ def cel_drawing(subject: dict, shot: dict, frame: int, images: list, *, mode: st
         )
     if shot.get("action"):
         lines.append(f"What happens in this shot: {shot['action']}")
+    if limbs:
+        lines.append(f"Body check from the 3D rig (left and right are the character's own): {limbs}.")
     if expression:
         lines.append(f"Facial expression: {expression}.")
     lines.append(f"Character design: {subject.get('description') or subject['name']}")

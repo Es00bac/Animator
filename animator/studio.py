@@ -1444,7 +1444,8 @@ class Studio:
                         break
             prompt = prompts.cel_drawing(subject, shot, f, images, mode=job["type"], expression=pose.get("expression", ""),
                                          t=t, project=project, style=style, direction=job["request"].get("direction", ""),
-                                         note=job["request"].get("note", ""), size=size, part=layer.get("part"))
+                                         note=job["request"].get("note", ""), size=size, part=layer.get("part"),
+                                         limbs=rig.describe_limbs(pose, member.get("body"), rig.camera_at(shot, f)))
             frozen = {"prompt": prompt, "images": images, "size": list(size), "cutout": True,
                       "key_color": subject.get("key_color", "#00ff00"), "fit": "contain", "guide": gblob,
                       "placement": window}

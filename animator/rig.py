@@ -418,6 +418,45 @@ def flat_feet(pose: dict, body: dict | None = None, sides=("l", "r")) -> dict:
     return out
 
 
+def describe_limbs(pose: dict, body: dict | None, cam: dict) -> str:
+    """Plain words for what one camera view of the mannequin leaves ambiguous: which foot and hand are forward (in the
+    character's own facing), which are nearer the camera, which foot bears weight and which is lifted, and which way
+    the face points relative to the camera."""
+    w = solve(pose, body)
+    h = float((body or {}).get("height_m", 1.7))
+    pr = w["pelvis"]["rot"]
+    fwd = [pr[0][2], pr[1][2], pr[2][2]]
+    r, u, cf = camera_basis(cam)
+
+    def ahead(p):
+        return sum((p[i] - w["pelvis"]["pos"][i]) * fwd[i] for i in range(3))
+
+    def depth(p):
+        return sum((p[i] - cam["pos"][i]) * cf[i] for i in range(3))
+
+    out = []
+    la, ra = w["l_ankle"]["pos"], w["r_ankle"]["pos"]
+    if abs(ahead(la) - ahead(ra)) > 0.08 * h:
+        lead = "LEFT" if ahead(la) > ahead(ra) else "RIGHT"
+        out.append(f"her {lead} foot is the forward one (in her own direction of travel)")
+    if abs(depth(la) - depth(ra)) > 0.06 * h:
+        out.append(f"her {'LEFT' if depth(la) < depth(ra) else 'RIGHT'} leg is the one nearer the camera")
+    for side, a in (("LEFT", la), ("RIGHT", ra)):
+        if a[1] > 0.12 * h and min(la[1], ra[1]) < 0.08 * h:
+            out.append(f"her {side} foot is lifted off the ground")
+    if max(la[1], ra[1]) > 0.12 * h and min(la[1], ra[1]) > 0.12 * h:
+        out.append("both feet are off the ground")
+    lw, rw = w["l_wrist"]["pos"], w["r_wrist"]["pos"]
+    if abs(ahead(lw) - ahead(rw)) > 0.1 * h:
+        out.append(f"her {'LEFT' if ahead(lw) > ahead(rw) else 'RIGHT'} arm swings forward, the other back")
+    hr = w["head"]["rot"]
+    face = [hr[0][2], hr[1][2], hr[2][2]]
+    toward = -sum(face[i] * cf[i] for i in range(3))
+    out.append("her face points " + ("toward the camera" if toward > 0.5 else "away from the camera (we see the back of her head)"
+                                     if toward < -0.5 else "to the side (profile or three-quarter)"))
+    return "; ".join(out)
+
+
 def face_point(pose: dict, body: dict | None = None, where: str = "lips", out: float = 0.0) -> list:
     """A point on the front of the head in world space ("lips", "eyes", "chin", "nose"), `out` meters further along
     where the face points (e.g. a finger's length in front of the lips)."""
