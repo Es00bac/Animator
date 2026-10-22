@@ -458,6 +458,39 @@ def project(cam: dict, p, width: int, height: int):
     return width / 2 + x / z * focal, height / 2 - y / z * focal, z
 
 
+def screen_ray(cam: dict, sx: float, sy: float, width: int, height: int):
+    """(origin, unit direction) of the world ray through screen pixel (sx, sy) of the shot frame (inverse of project)."""
+    right, up, fwd = camera_basis(cam)
+    focal = (height / 2) / math.tan(math.radians(cam.get("fov", 35)) / 2)
+    x, y = (sx - width / 2) / focal, -(sy - height / 2) / focal
+    d = [x * right[i] + y * up[i] + fwd[i] for i in range(3)]
+    n = math.sqrt(sum(c * c for c in d))
+    return list(cam["pos"]), [c / n for c in d]
+
+
+def floor_point(cam: dict, sx: float, sy: float, width: int, height: int, y: float = 0.0):
+    """Where the ray through screen pixel (sx, sy) meets the horizontal plane at height y, or None (parallel/behind)."""
+    o, d = screen_ray(cam, sx, sy, width, height)
+    if abs(d[1]) < 1e-9:
+        return None
+    t = (y - o[1]) / d[1]
+    return None if t <= 0 else [o[0] + d[0] * t, y, o[2] + d[2] * t]
+
+
+def height_above(cam: dict, base, sx: float, sy: float, width: int, height: int) -> float:
+    """Height above the world point `base` of the vertical line point seen at screen pixel (sx, sy)."""
+    o, d = screen_ray(cam, sx, sy, width, height)
+    # Closest point between the ray o + t d and the vertical line base + h (0, 1, 0).
+    w = [o[i] - base[i] for i in range(3)]
+    a, b, c = sum(x * x for x in d), d[1], 1.0
+    dd, e = sum(d[i] * w[i] for i in range(3)), w[1]
+    den = a * c - b * b
+    if abs(den) < 1e-12:
+        return 0.0
+    t = (b * e - c * dd) / den
+    return o[1] + d[1] * t - base[1]
+
+
 def pixels_per_meter(cam: dict, depth: float, height: int) -> float:
     return (height / 2) / math.tan(math.radians(cam.get("fov", 35)) / 2) / max(depth, 1e-4)
 

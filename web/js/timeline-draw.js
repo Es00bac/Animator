@@ -122,17 +122,18 @@ function drawLayer(g, S, T, row, y, t) {
   const bx = geo.x(0), bw = geo.duration * geo.ppf, by = y + 6, bh = row.h - 12;
   const job = row.job;
   const pending = job && ['waiting', 'queued', 'running', 'review', 'failed', 'rejected'].includes(job.status);
-  const color = pending ? T.st[job.status] : l.blob ? T.st.approved : T.faint;
+  const shows = l.blob || l.matte;   // a holdout shows another layer's picture
+  const color = pending ? T.st[job.status] : shows ? T.st.approved : T.faint;
   let alpha = 0.2;
   if (pending && job.status === 'running') alpha = 0.18 + 0.2 * (0.5 + 0.5 * Math.sin(t / 220));
   g.globalAlpha = alpha; g.fillStyle = color; rr(g, bx, by, bw, bh, 4); g.fill();
-  g.globalAlpha = l.blob || pending ? 0.7 : 0.55; g.strokeStyle = color; g.lineWidth = 1;
-  if (!l.blob && !pending) g.setLineDash([4, 3]);
+  g.globalAlpha = shows || pending ? 0.7 : 0.55; g.strokeStyle = color; g.lineWidth = 1;
+  if (!shows && !pending) g.setLineDash([4, 3]);
   rr(g, bx + 0.5, by + 0.5, bw - 1, bh - 1, 4); g.stroke(); g.setLineDash([]); g.globalAlpha = 1;
   const text = l.kind === 'background'
     ? (job && pending ? `Background picture: ${job.status === 'running' ? 'being drawn' : job.status}` : l.blob ? 'Background picture' : 'No background picture yet')
     : l.kind === 'vector' ? `${(l.shapes || []).length} shape${(l.shapes || []).length === 1 ? '' : 's'}`
-      : l.blob ? 'Still image' : l.kind === 'image' ? 'No image yet' : '';
+      : l.matte ? 'Holdout: another layer\'s picture where layout blocks are' : l.blob ? 'Still image' : l.kind === 'image' ? 'No image yet' : '';
   if (text) {
     g.save(); g.beginPath(); g.rect(Math.max(bx, 0), by, Math.min(bw, geo.viewW), bh); g.clip();
     g.font = `11px ${T.font}`; g.fillStyle = T.muted; g.textBaseline = 'middle';

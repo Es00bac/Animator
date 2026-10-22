@@ -384,16 +384,19 @@ def _render_figures(figs, cam: _Cam, ss: int, ew: float, region, solids=(), opac
     return guide_mesh.render(figs, cam, ss, region, line, solids, opacity) if region else None
 
 
-def _render(shot, f, size, figures, floor, blocks, transparent=False, cam=None):
+def _render(shot, f, size, figures, floor, blocks, transparent=False, cam=None, occlude=True):
     w, h = int(size[0]), int(size[1])
     if not (8 <= w <= 8192 and 8 <= h <= 8192):
         raise ValueError("guide size must be between 8 and 8192 pixels each way")
     ss = 3 if w * h <= 800_000 else 2
     cam = cam or _camera(shot, f, size)
     ew = max(1.0, 1.3 * w / 1536)
-    if transparent:  # the figures alone: nothing to paste them on
+    if transparent:  # the figures alone: nothing to paste them on (blocks, if asked, only hide them)
+        solids = _block_order([_Block(o) for o in (shot.get("objects") or [])], cam) if blocks else []
+        for b in solids:
+            b.prepare(cam)
         region = _figure_box(figures, cam, ew + 3, 0, 0, w, h)
-        drawn = _render_figures(figures, cam, ss, ew, region)
+        drawn = _render_figures(figures, cam, ss, ew, region, solids)
         full = Image.new("RGBA", (w, h), (0, 0, 0, 0))
         if drawn is not None:
             full.paste(drawn.reduce(ss), region[:2])
@@ -409,7 +412,7 @@ def _render(shot, f, size, figures, floor, blocks, transparent=False, cam=None):
     solid = [fg for fg in figures if not fg.ghost]
     for group, opacity in [([fg], GHOST_ALPHA) for fg in figures if fg.ghost] + [(solid, 1.0)]:  # faint ghosts first
         region = _figure_box(group, cam, ew + 3, 0, 0, w, h)
-        drawn = _render_figures(group, cam, ss, ew, region, solids, opacity)
+        drawn = _render_figures(group, cam, ss, ew, region, solids if occlude else (), opacity)
         if drawn is not None:
             canvas.paste(drawn, (region[0] * ss, region[1] * ss), drawn)
     return canvas.reduce(ss)
@@ -422,13 +425,14 @@ def _cast(shot, cast_ids):
 
 
 def render_pose_guide(shot: dict, f: float, size=(1536, 1024), cast_ids=None, onion=(), others="hide",
-                      window=None) -> Image.Image:
+                      window=None, occlude: bool = True) -> Image.Image:
     """The pose guide image for frame f from the staging camera (RGB, no text).
 
     cast_ids: cast members drawn solid (None = all). onion: other frames whose poses of those members are
     drawn first as faint desaturated ghosts. others: "ghost" draws unselected members as faint gray,
     "hide" omits them. window: the part of the shot frame to show ([x, y, w, h] frame pixels, see framing.py);
-    by default the whole frame plus overscan.
+    by default the whole frame plus overscan. occlude=False draws the figures whole, in front of the layout blocks
+    (the guide for a cut-out drawing: set pieces are composited over it separately).
     """
     chosen, rest = _cast(shot, cast_ids)
     cam = _camera(shot, f, size, window)
@@ -439,7 +443,7 @@ def render_pose_guide(shot: dict, f: float, size=(1536, 1024), cast_ids=None, on
         if of != f:
             figures += [guide_mesh.Figure(c, of, cam, "onion") for c in chosen]
     figures += [guide_mesh.Figure(c, f, cam) for c in chosen]
-    return _render(shot, f, size, figures, floor=True, blocks=True, cam=cam)
+    return _render(shot, f, size, figures, floor=True, blocks=True, cam=cam, occlude=occlude)
 
 
 def render_layout(shot: dict, f: float, size=(1536, 1024), window=None, camera=None) -> Image.Image:
@@ -448,12 +452,14 @@ def render_layout(shot: dict, f: float, size=(1536, 1024), window=None, camera=N
     return _render(shot, f, size, [], floor=True, blocks=True, cam=_camera(shot, f, size, window, camera))
 
 
-def render_mannequins(shot: dict, f: float, size=(1536, 1024), cast_ids=None, window=None) -> Image.Image:
-    """The mannequins alone on a transparent background (RGBA): stand-ins for undrawn cels."""
+def render_mannequins(shot: dict, f: float, size=(1536, 1024), cast_ids=None, window=None,
+                      occlude: bool = False) -> Image.Image:
+    """The mannequins alone on a transparent background (RGBA): stand-ins for undrawn cels. occlude: layout blocks hide
+    the parts behind them (what the pose guide shows), without drawing the blocks."""
     chosen, _ = _cast(shot, cast_ids)
     cam = _camera(shot, f, size, window)
     figures = [guide_mesh.Figure(c, f, cam) for c in chosen]
-    return _render(shot, f, size, figures, floor=False, blocks=False, transparent=True, cam=cam)
+    return _render(shot, f, size, figures, floor=False, blocks=occlude, transparent=True, cam=cam)
 
 
 def block_bounds(shot: dict, obj: dict, f: float, W: int, H: int):

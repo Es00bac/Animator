@@ -65,9 +65,12 @@ export function keyed(keys, f, fields, defaults) {
 
 // Exposure: frame of the drawing shown at f (x-sheet hold), honoring a cycle.
 export function exposure(frames, f, cycle) {
-  if (cycle && cycle.end > cycle.start) {
-    const until = cycle.until || Infinity;
-    if (f >= cycle.end && f < until) f = cycle.start + ((f - cycle.start) % (cycle.end - cycle.start));
+  for (const c of Array.isArray(cycle) ? cycle : cycle ? [cycle] : []) {   // a list: the first cycle that applies
+    if (!(c.end > c.start)) continue;
+    const until = c.until || Infinity, p = c.end - c.start;
+    const back = c.from != null && f >= c.from && f < c.start;   // `from`: also before the cycle
+    const lo = Math.max(c.end, c.after ?? c.end);                  // `after`: repeat only from there
+    if ((f >= lo && f < until) || back) { f = c.start + ((((f - c.start) % p) + p) % p); break; }
   }
   let best = null;
   for (const x of frames) if (x <= f) best = x; else break;

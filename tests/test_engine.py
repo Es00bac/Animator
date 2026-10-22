@@ -168,8 +168,11 @@ class EngineTest(unittest.TestCase):
         reg = mid["result"]["registration"]
         self.assertIn("scale", reg)
         from animator import imaging
-        drawn = imaging.silhouette(Image.open(s.store.blob_path(mid["result"]["blob"])).getchannel("A"))
-        target = mid["frozen"]["register"]["target"]
+        out = Image.open(s.store.blob_path(mid["result"]["blob"]))
+        width = max(9, round(0.015 * min(out.size)))  # registration measures both with thin features removed
+        drawn = imaging.silhouette(imaging.solid(out.getchannel("A"), width))
+        with Image.open(s.store.blob_path(mid["frozen"]["register"]["mask"])) as m:
+            target = imaging.silhouette(imaging.solid(m.convert("L"), width))
         self.assertAlmostEqual(drawn["height"], target["height"], delta=target["height"] * 0.02)
         self.assertAlmostEqual(drawn["bottom"], target["bottom"], delta=3)
         self.assertTrue(s.store.has_blob(mid["result"]["raw_blob"]))

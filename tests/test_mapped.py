@@ -342,3 +342,29 @@ class RecastTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PlatePlanTest(unittest.TestCase):
+    def test_plan_and_chain(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = server.build(tmp, start_engine=False)
+            shot = _shot(s, seconds=3)
+            # A camera that turns a full half circle: no single plate can cover it.
+            s.set_camera3d_key(shot["id"], 0, pos=[0, 1.5, 0], target=[0, 1.5, -5], fov=50, ease="linear")
+            s.set_camera3d_key(shot["id"], 36, pos=[0, 1.5, 0], target=[5, 1.5, 0], fov=50, ease="linear")
+            s.set_camera3d_key(shot["id"], 71, pos=[0, 1.5, 0], target=[0, 1.5, 5], fov=50)
+            plan = s.plan_plates(shot["id"], 0, 71, 0.3)
+            self.assertGreater(len(plan), 1)
+            self.assertEqual(plan[0]["cover"][0], 0)
+            self.assertEqual(plan[-1]["cover"][1], 71)
+            for a, b in zip(plan, plan[1:]):
+                self.assertEqual(a["cover"][1], b["cover"][0])
+            out = s.paint_plates(shot["id"], 0, 71, "BG", "a street", 0.3, start="middle")["plates"]
+            self.assertEqual(len(out), len(plan))
+            jobs = {j["layer_id"]: s._get("jobs", j["job"]) for j in out}
+            heads = [j for j in jobs.values() if not any("plate" in d for d in j["deps"])]
+            self.assertEqual(len(heads), 1)  # one start plate; every other one waits for a neighbor
+            self.assertEqual(s.deps_state(next(j for j in jobs.values() if j["deps"])), "waiting")
+            names = [l["name"] for l in s.shot(shot["id"])["layers"] if l["kind"] == "background"]
+            self.assertTrue(all(n in names for n in (o["name"] for o in out)))
+            s.engine.stop()

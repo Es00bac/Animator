@@ -44,7 +44,13 @@ def reference_view(asset: dict, view: str, images: list, parents: list, project=
     spec = model.view_spec(asset["kind"], view)
     kind = asset["kind"]
     lines = [f"Create one reference image for an animation production library: {asset['name']} ({kind})."]
-    if kind == "character":
+    if kind == "character" and asset.get("base") == "dressed":
+        lines.append(
+            "Draw the character exactly as the description says, in their complete costume, gear and body parts "
+            "(machines and androids as built), as a character model sheet view for animation: clean, readable "
+            "shapes and every costume detail placed consistently."
+        )
+    elif kind == "character":
         lines.append(
             "Draw the character's base body design in a plain, neutral gray base layer: a fitted crew-neck tank top "
             "and mid-thigh shorts, presented as a non-sexual model sheet, so the body, proportions, skin, face and "
@@ -128,7 +134,10 @@ def cel_drawing(subject: dict, shot: dict, frame: int, images: list, *, mode: st
         "layer that the studio places into the scene, so the character must have exactly the mannequin's size and "
         "position on this canvas: head where the mannequin's head is, feet where its feet are, and the same empty "
         "margin all around. Do not enlarge the character to fill the canvas. Draw only this character, nothing "
-        "else: no background, no other characters, no props unless they are worn or held."
+        "else: no background, no other characters, no props unless they are worn or held. Frame the character exactly "
+        "as the mannequin is framed on this canvas: in a close-up draw only what the canvas shows, never a smaller "
+        "full figure. Where gray layout blocks (counters, walls, railings) stand in front of the mannequin, draw the "
+        "character's hidden parts anyway: the studio places those set pieces over the drawing itself."
     )
     lines.append(_cutout_rule(subject.get("key_color", "#00ff00")))
     lines.append(_style_line(project, style))

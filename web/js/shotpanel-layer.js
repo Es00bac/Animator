@@ -93,6 +93,19 @@ function motion(kit, layer) {
   return out;
 }
 
+// A holdout layer (layer.matte) shows another layer's picture only where some layout blocks are; set by the director, read-only here.
+function holdoutNote(shot, matte) {
+  const from = (shot.layers || []).find((l) => l.id === matte.layer_id);
+  const ids = Array.isArray(matte.objects) ? matte.objects : [];
+  const names = ids.map((id) => (shot.objects || []).find((o) => o.id === id)?.name).filter(Boolean);
+  const gone = ids.length - names.length;
+  const n = names.length;
+  const p = note(`Holdout of ${from ? `“${from.name}”` : 'a missing layer'}: ${n} block${n === 1 ? '' : 's'}${gone ? ` (${gone} gone)` : ''}${Number(matte.grow) ? `, grown ${fmt(Number(matte.grow))} m` : ''}${matte.invert ? ', inverted' : ''}`);
+  p.title = `${matte.invert ? 'Shows that layer everywhere except where' : 'Shows only the part of that layer where'} the layout block${n === 1 ? ' is' : 's are'} seen from the staging camera${n ? `: ${names.join(', ')}` : ''}. `
+    + `Put it above the characters so set pieces painted in the picture stand in front of them. Set by the director; this layer's own picture is not used.`;
+  return p;
+}
+
 function look(kit, layer) {
   const patch = (c) => kit.patchLayer(layer, c);
   const shot = kit.shot();
@@ -102,6 +115,7 @@ function look(kit, layer) {
     const depth = Number(layer.projection.depth);
     out.push(note(`Camera-mapped plate: pinned in the 3D world and re-projected through the staging camera on every frame. ${depth > 0 ? `It hangs on a card ${fmt(depth)} m in front of the camera it was painted from.` : 'It is far away, so it turns with the camera but does not shift when the camera moves.'}`));
   }
+  if (layer.matte) out.push(holdoutNote(shot, layer.matte));
   if (layer.kind === 'cel') {
     const ds = (kit.ctx.state.drawings || []).filter((d) => d.layer_id === layer.id);
     const ok = ds.filter((d) => d.blob).map((d) => d.frame).sort((a, b) => a - b);

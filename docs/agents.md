@@ -107,7 +107,7 @@ message (the studio's own state is unaffected).
 
 ## Tools
 
-59 tools; names are grouped by prefix, and each description teaches its conventions (rig angles, cheap motion before
+63 tools; names are grouped by prefix, and each description teaches its conventions (rig angles, cheap motion before
 drawn motion, "always `render_guide` before drawing", "references must be approved before use", review policy).
 
 | Group | Tools |
@@ -116,10 +116,10 @@ drawn motion, "always `render_guide` before drawing", "references must be approv
 | Library | `library_list`, `library_get`, `library_create`, `library_update`, `request_sheet`, `create_composite`, `create_variant` |
 | Projects, shots | `project_list`, `project_create`, `project_update`, `shot_create`, `shot_get`, `shot_update` |
 | Cast, rig | `cast_add`, `cast_update`, `cast_remove`, `pose_set`, `pose_preset`, `pose_delete`, `pose_walk`, `pose_jump`, `pose_get`, `rig_info` |
-| Cameras, blocks | `camera3d_key`, `camera_key`, `camera_key_delete`, `object_add`, `object_update`, `object_delete` |
-| Layers | `layer_add`, `layer_update`, `layer_delete`, `layer_key`, `layer_key_delete` |
-| Drawing | `draw_key`, `plan_inbetweens`, `paint_background`, `draw_prop` |
-| Jobs, review | `jobs_list`, `job_get`, `review_queue`, `job_approve`, `job_reject`, `job_redraw`, `job_cancel`, `job_retry` |
+| Cameras, blocks | `camera3d_key`, `camera_key`, `camera_key_delete`, `object_add`, `object_update`, `object_fit`, `object_delete` |
+| Layers | `layer_add`, `layer_update`, `layer_reregister`, `layer_delete`, `layer_key`, `layer_key_delete` |
+| Drawing | `draw_key`, `plan_inbetweens`, `paint_background`, `paint_plates`, `draw_prop` |
+| Jobs, review | `jobs_list`, `job_get`, `review_queue`, `job_approve`, `job_reject`, `job_redraw`, `job_cancel`, `job_retry`, `job_bump` |
 | Notes | `notes_list`, `note_add`, `note_reply`, `note_resolve` |
 | Seeing, output | `render_guide`, `render_frame`, `view_image` (PNG as MCP image content, at most 1024 px wide), `export_shot` |
 

@@ -10,6 +10,9 @@
 // Camera-mapped plates (layer.projection) are re-projected through the staging camera at every frame and become a full-frame
 // picture (compositor-plate.js has the math, compositor-gl.js draws it with WebGL2, or on the CPU without). Cel layers with
 // `carry` move a held drawing along with the rig (docs/design.md "Carry"); render() reports which layers did.
+// A holdout (layer.matte, docs/design.md "Holdouts") is another layer's plate multiplied by the layout blocks as the staging
+// camera sees them (compositor-matte.js); it is a full-frame picture too, drawn by the same plate renderer. Of the background
+// layers at the bottom of the stack, the plates painted for this frame (projection.cover) are drawn after the rest (plateOrder).
 //
 // Choices the spec leaves open (compose.py should match):
 //  * base canvas is opaque black; fades (transition in/out) blend that black over the finished frame:
@@ -21,8 +24,9 @@
 import { track, keyed, exposure, drawMannequins, cameraAt } from './rig3d.js';
 import { drawShapes } from './stage-vector.js';
 import { layoutUrl, drawGridFallback } from './stage-layout.js';
-import { platePlan, carryMatrix } from './compositor-plate.js';
+import { platePlan, carryMatrix, plateOrder } from './compositor-plate.js';
 import { createPlateRenderer, MAX_SAMPLES } from './compositor-gl.js';
+import { blockMask, matteBlocks, coverPlacement, maskCanvas, maskRect } from './compositor-matte.js';
 
 const TAU = Math.PI * 2;
 const rad = (d) => (d * Math.PI) / 180;
@@ -138,9 +142,12 @@ export function drawingIndex(drawings) {
 
 // The frame a cycle maps f onto (same rule as exposure()).
 export function cycledFrame(f, cycle) {
-  if (cycle && cycle.end > cycle.start) {
-    const until = cycle.until || Infinity;
-    if (f >= cycle.end && f < until) return cycle.start + ((f - cycle.start) % (cycle.end - cycle.start));
+  for (const c of Array.isArray(cycle) ? cycle : cycle ? [cycle] : []) {
+    if (!(c.end > c.start)) continue;
+    const until = c.until || Infinity, p = c.end - c.start;
+    const back = c.from != null && f >= c.from && f < c.start;
+    const lo = Math.max(c.end, c.after ?? c.end);
+    if ((f >= lo && f < until) || back) return c.start + ((((f - c.start) % p) + p) % p);
   }
   return f;
 }
@@ -260,11 +267,37 @@ export function createCompositor(options = {}) {
     return frameDrawn(env, 'standin', (c) => drawMannequins(c, env.rig, shot, f, castIds, W, H));
   }
 
+  // The size of a plate picture: the display density but never above the frame's own size, like an export; while playing
+  // (opts.playing) a picture over DRAFT_PIXELS is drawn smaller and stretched, because getting the pixels back from the GPU
+  // costs about 20 ns each; the stage redraws at full density when playback stops.
+  function plateSize(env) {
+    const { W, H } = env, k = Math.min(env.sc, 1, env.opts.playing ? Math.sqrt(DRAFT_PIXELS / (W * H)) : 1);
+    return [Math.max(8, Math.round(W * k)), Math.max(8, Math.round(H * k))];
+  }
+
+  // Draw what the plate renderer made (r.canvas holds the part r.rect of its ow x oh picture) into the shot frame.
+  function drawPlate(c, r, W, H, ow, oh) {
+    const [x, y, w, h] = r.rect;
+    c.drawImage(r.canvas, (x * W) / ow, (y * H) / oh, (w * W) / ow, (h * H) / oh);
+  }
+
+  // A full-frame picture the plate renderer makes from `plan` (compositor-plate.js platePlan(), or a holdout's): made only
+  // when the layer is painted.
+  function plateSource(env, tag, key, img, plan, [ow, oh]) {
+    const { W, H } = env;
+    const src = frameDrawn(env, tag, (c) => {
+      const r = plates.render(key, img, plan, W, H, ow, oh);
+      if (!r) return;
+      env.report.plates = r.backend;
+      drawPlate(c, r, W, H, ow, oh);
+    });
+    src.blank = !plan.live;   // no sample of the blur shows the plate: nothing to draw
+    src.plate = { key, img, plan, ow, oh };   // what flushPlates() needs to draw it together with its neighbors
+    return src;
+  }
+
   // A camera-mapped plate: what the staging camera sees of a picture pinned in the 3D world (docs/design.md "Camera-mapped
-  // plates"), as a full-frame picture. Drawn at the display density but never above the frame's own size, like an export;
-  // while playing (opts.playing) a picture over DRAFT_PIXELS is drawn smaller and stretched, because getting the pixels
-  // back from the GPU costs about 20 ns each; the stage redraws at full density when playback stops. The picture is made
-  // only when the layer is painted.
+  // plates"), as a full-frame picture.
   function mappedSource(env, layer, img) {
     const { W, H } = env, iw = img.naturalWidth, ih = img.naturalHeight;
     if (!iw || !ih) return null;
@@ -273,17 +306,59 @@ export function createCompositor(options = {}) {
       if (!badPlates.has(layer.id)) { badPlates.add(layer.id); console.warn('camera-mapped plate', layer.id, e); }
       return null;
     }
-    const k = Math.min(env.sc, 1, env.opts.playing ? Math.sqrt(DRAFT_PIXELS / (W * H)) : 1);
-    const ow = Math.max(8, Math.round(W * k)), oh = Math.max(8, Math.round(H * k));
-    const src = frameDrawn(env, plan.live ? 'mapped' : 'offview', (c) => {
-      const r = plates.render(layer.blob, img, plan, W, H, ow, oh);
-      if (!r) return;
-      env.report.plates = r.backend;
-      c.drawImage(r.canvas, 0, 0, W, H);
-    });
-    src.blank = !plan.live;   // no sample of the blur shows the plate: nothing to draw
-    src.plate = { key: layer.blob, img, plan, ow, oh };   // what flushPlates() needs to draw it together with its neighbors
-    return src;
+    return plateSource(env, plan.live ? 'mapped' : 'offview', layer.blob, img, plan, plateSize(env));
+  }
+
+  // A holdout (docs/design.md "Holdouts"): the picture of another layer (a camera-mapped plate re-projected through the staging
+  // camera, else the image placed at its window or covering the frame) where the listed layout blocks are, as a full-frame
+  // picture. The blocks' mask is ray-cast through the staging camera at f on a half-resolution grid (compositor-matte.js),
+  // smoothed up bilinearly like compose.block_matte does, and multiplied into the picture: by the plate renderer for a mapped
+  // plate (so the layer costs what a mapped plate costs), on the 2D canvas for a placed image (which the layer under it draws
+  // the same way). Like compose.matte_image it shows nothing when that layer, its picture or every block is missing, and it
+  // ignores that layer's own visibility, fit and transform.
+  function matteSource(env, layer) {
+    const m = layer.matte, { shot, W, H } = env;
+    try {
+      const from = (shot.layers || []).find((l) => l.id === m.layer_id);
+      const wanted = new Set(Array.isArray(m.objects) ? m.objects : []);
+      const objects = (shot.objects || []).filter((o) => wanted.has(o.id));
+      if (!from || !from.blob || !objects.length) return null;
+      const e = load(blobUrl(from.blob));
+      if (e.state !== 'ready') return waiting(e);
+      const iw = e.img.naturalWidth, ih = e.img.naturalHeight;
+      if (!iw || !ih) return null;
+      const size = plateSize(env), [ow, oh] = size;
+      const mask = blockMask(matteBlocks(objects, m.grow), env.camAt(env.f), W, H, ow, oh);
+      const invert = !!m.invert;
+      let src;
+      if (from.projection && from.projection.camera) {
+        // only where the blocks are is drawn (and read back from the GPU), unless the holdout is the picture outside them
+        const plan = { ...platePlan(env.camAt, from, iw, ih, env.f, W, H, MAX_SAMPLES), mask: { w: mask.w, h: mask.h, data: mask.data, invert }, rect: invert ? null : maskRect(mask, ow, oh) };
+        src = plateSource(env, 'holdout', from.blob, e.img, plan, size);
+        if (!plan.live) src.tag = 'holdoutoff';
+      } else {
+        const rect = from.placement || coverPlacement(W, H, iw, ih);
+        src = frameDrawn(env, 'holdout', (c) => {
+          const off = canvasOf('holdout', ow, oh), og = off.getContext('2d');
+          og.setTransform(1, 0, 0, 1, 0, 0);
+          og.globalAlpha = 1; og.globalCompositeOperation = 'source-over';
+          og.clearRect(0, 0, ow, oh);
+          og.imageSmoothingEnabled = true; og.imageSmoothingQuality = env.smoothing;
+          og.setTransform(ow / W, 0, 0, oh / H, 0, 0);
+          og.drawImage(e.img, rect[0], rect[1], rect[2], rect[3]);
+          og.setTransform(1, 0, 0, 1, 0, 0);
+          og.globalCompositeOperation = 'destination-in';
+          og.drawImage(maskCanvas(mask, ow, oh, invert), 0, 0);
+          og.globalCompositeOperation = 'source-over';
+          c.drawImage(off, 0, 0, W, H);
+        });
+      }
+      if (!mask.any && !invert) { src.blank = true; src.tag = 'holdoutoff'; }   // no block is in view
+      return src;
+    } catch (err) {   // a projection or a block that cannot be evaluated
+      if (!badPlates.has(layer.id)) { badPlates.add(layer.id); console.warn('holdout', layer.id, err); }
+      return null;
+    }
   }
 
   // A drawing's source: placed at its window when it has one; legacy full-frame cels use the layer's fit.
@@ -317,6 +392,7 @@ export function createCompositor(options = {}) {
       case 'cel': return celSource(env, layer);
       case 'background': case 'image': case 'guide': {
         if (layer.kind === 'guide' && env.mode === 'final') return null;
+        if (layer.matte) return matteSource(env, layer);   // a holdout shows another layer's picture, never its own
         if (layer.blob) {
           const e = load(blobUrl(layer.blob));
           if (e.state !== 'ready') return waiting(e);
@@ -394,7 +470,7 @@ export function createCompositor(options = {}) {
     g.save();
     g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
     g.transform(b.M[0], b.M[1], b.M[2], b.M[3], b.M[4], b.M[5]);
-    g.drawImage(r.canvas, 0, 0, W, H);
+    drawPlate(g, r, W, H, ow, oh);
     g.restore();
   }
 
@@ -503,7 +579,7 @@ export function createCompositor(options = {}) {
       mode: opts.mode === 'final' ? 'final' : 'animatic', cam: cameraValues(shot, f), index: drawingIndex(opts.drawings),
       smoothing: opts.smoothing || 'high', standCast: new Set(), camAt: staging(shot),
     };
-    for (const layer of shot.layers || []) {
+    for (const layer of plateOrder(shot.layers || [], f)) {   // bottom plates painted for this frame are drawn last of their run
       if (layer.visible === false) continue;
       try { drawLayer(env, layer); } catch (e) { console.error('layer', layer.id, e); }
     }

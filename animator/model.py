@@ -182,6 +182,9 @@ def new_layer(kind: str, name: str, **extra) -> dict:
         # motion_blur (a fraction of a frame) smears it while the staging camera turns.
         "projection": None,
         "motion_blur": 0.0,
+        # Image layers: {layer_id, objects, grow} shows that background layer only where those layout blocks are (a
+        # holdout), so set pieces painted in the plate can stand in front of the characters.
+        "matte": None,
         "shapes": [],    # vector layers
     }
     layer.update({k: v for k, v in extra.items() if v is not None})

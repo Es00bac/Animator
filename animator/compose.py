@@ -269,6 +269,56 @@ def carry_matrix(shot: dict, member: dict, d: float, f: float):
     return _T(cx1, cy1) @ np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]], float) @ _T(-cx0, -cy0)
 
 
+def block_matte(shot: dict, objects: list, f: float, ow: int, oh: int, grow: float = 0.0, window=None):
+    """Where the given layout blocks cover the frame at f through the staging camera: an "L" mask ow x oh (255 inside),
+    ray-cast at half resolution and smoothed up, so its edge is antialiased. grow (meters) enlarges each block, to cover
+    a painted object a little larger than its block."""
+    from . import guide
+
+    W, H = int(shot.get("width", 1920)), int(shot.get("height", 1080))
+    mw, mh = max(8, ow // 2), max(8, oh // 2)
+    cam = guide._Cam(rig.camera_at(shot, f), mw, mh, (W, H), window or [0, 0, W, H])
+    ys, xs = np.mgrid[0:mh, 0:mw]
+    dirs = cam.rays(xs.ravel() + 0.5, ys.ravel() + 0.5)
+    hit = np.zeros(len(dirs), bool)
+    for o in objects:
+        if grow:
+            size = [float(c) + 2 * grow for c in (o.get("size") or [1, 1, 1])]
+            pos = list(o.get("pos") or [0, 0, 0])
+            o = {**o, "size": size, "pos": [pos[0], pos[1] - grow, pos[2]]}
+        hit |= np.isfinite(guide._Block(o).entry(cam.pos, dirs))
+    mask = Image.fromarray((hit.reshape(mh, mw) * 255).astype(np.uint8), "L")
+    return mask.resize((ow, oh), Image.BILINEAR)
+
+
+def matte_image(store, shot: dict, layer: dict, f: float, ow: int, oh: int):
+    """A holdout: the pixels of another (background) layer, only where the listed layout blocks are, so a counter, desk
+    or railing painted in the plate can stand in front of the characters. layer.matte = {layer_id, objects, grow,
+    invert}; invert shows the layer everywhere except the blocks (a vehicle's interior with its windows cut out, so the
+    world outside shows through and characters can pass in front of or behind the frame)."""
+    m = layer.get("matte") or {}
+    src = next((l for l in shot.get("layers") or [] if l["id"] == m.get("layer_id")), None)
+    objs = [o for o in shot.get("objects") or [] if o["id"] in (m.get("objects") or [])]
+    if not src or not objs or not src.get("blob") or not store.has_blob(src["blob"]):
+        return None
+    img = _blob_image(store, src["blob"])
+    if src.get("projection"):
+        pic = mapped_image(shot, src, img, f, ow, oh)
+    else:
+        from . import framing
+
+        W, H = int(shot.get("width", 1920)), int(shot.get("height", 1080))
+        rect = src.get("placement") or framing.cover_placement(W, H, img.width, img.height)
+        pic = framing.place_into(img, rect, [0, 0, W, H], (ow, oh)).convert("RGBa")
+    if pic is None:
+        return None
+    mask = np.asarray(block_matte(shot, objs, f, ow, oh, float(m.get("grow") or 0)), np.float32) / 255
+    if m.get("invert"):
+        mask = 1 - mask
+    px = np.asarray(pic, np.float32) * mask[..., None]
+    return Image.fromarray(np.clip(px + 0.5, 0, 255).astype(np.uint8), "RGBa")
+
+
 def render_backdrop(store, shot: dict, f: float, window, size, cam=None, skip=()):
     """The shot's visible background layers at frame f, as seen through `window` of the shot frame on a canvas of
     `size` (RGB): what a character drawn for that window stands in front of. Layer transforms and the 2D camera move
@@ -380,6 +430,9 @@ def _source(store, shot, layer, f, mode, scale, cache):
         return None
     if kind == "guide" and not animatic:
         return None
+    if layer.get("matte"):
+        ow, oh = _frame_sized(shot, scale)
+        return placed(matte_image(store, shot, layer, f, ow, oh), None)
     blob = layer.get("blob")
     img = _blob_image(store, blob) if blob and store.has_blob(blob) else None
     if img is not None and layer.get("projection"):
@@ -544,6 +597,21 @@ def _blend(out: np.ndarray, px: np.ndarray, opacity: float, mode: str, flashes):
         out += p
 
 
+def plate_order(layers: list, f: float) -> list:
+    """Layers in drawing order: within the run of background layers at the bottom, camera-mapped plates painted for
+    frame f (projection.cover contains f) are drawn after (over) the others, so the plate made for this moment wins
+    where neighboring plates overlap. Everything else keeps its order."""
+    n = 0
+    while n < len(layers) and layers[n].get("kind") == "background":
+        n += 1
+
+    def now(layer):
+        cover = (layer.get("projection") or {}).get("cover")
+        return 1 if cover and cover[0] <= f <= cover[1] else 0
+
+    return sorted(layers[:n], key=now) + list(layers[n:])
+
+
 def render_frame(store, shot: dict, f: float, mode: str = "animatic", size=None, cache: dict | None = None,
                  rig: float = 0.0) -> Image.Image:
     """Composite frame f of a shot (RGB) at the shot's size or `size` (width, height).
@@ -563,7 +631,7 @@ def render_frame(store, shot: dict, f: float, mode: str = "animatic", size=None,
     cam = timing.keyed((shot.get("camera") or {}).get("keys") or [], f, CAMERA2D_PROPS, CAMERA_DEFAULT)
     to_out = _S(ow / W, oh / H)
     out = np.zeros((oh, ow, 3), np.float32)
-    layers = [(layer, None) for layer in shot.get("layers") or []]
+    layers = [(layer, None) for layer in plate_order(shot.get("layers") or [], f)]
     if rig > 0:  # the rig overlay: each cast member's mannequin, on top, through its cel layer's placement
         for layer in shot.get("layers") or []:
             if layer.get("kind") == "cel" and layer.get("cast_id") and layer.get("visible", True):

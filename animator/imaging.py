@@ -65,6 +65,32 @@ def prepare(path, *, cutout: bool, key_color: str, size=None, fit: str = "contai
     return img
 
 
+def _slide(a: np.ndarray, r: int, axis: int, fn) -> np.ndarray:
+    """Running min or max over a window of 2r+1 along one axis (edges padded with the border value)."""
+    pad = [(0, 0), (0, 0)]
+    pad[axis] = (r, r)
+    p = np.pad(a, pad, mode="edge")
+    n = a.shape[axis]
+    out = p.take(range(0, n), axis=axis)
+    for i in range(1, 2 * r + 1):
+        out = fn(out, p.take(range(i, i + n), axis=axis))
+    return out
+
+
+def solid(alpha, width: int = 9):
+    """The alpha mask without thin features (cables, strands, streaks narrower than about `width` px): a morphological
+    opening (separable, at half resolution for big images), so a silhouette is measured on the body, not on a cable that
+    runs off the canvas. Returns an "L" image the size of the input."""
+    m = alpha if isinstance(alpha, Image.Image) else Image.fromarray(np.asarray(alpha, np.uint8))
+    f = 2 if min(m.size) > 512 else 1
+    small = np.asarray(m.reduce(f) if f > 1 else m) > 128
+    r = max(1, int(width) // (2 * f))
+    a = _slide(_slide(small, r, 0, np.minimum), r, 1, np.minimum)
+    a = _slide(_slide(a, r, 0, np.maximum), r, 1, np.maximum)
+    out = Image.fromarray((a * 255).astype(np.uint8), "L")
+    return out.resize(m.size, Image.NEAREST) if f > 1 else out
+
+
 def silhouette(alpha, threshold: int = 128):
     """Extent of an alpha mask: top, bottom, height, horizontal center of the lowest 12% (the feet),
     and whether it touches the image border (then it cannot be measured reliably)."""
@@ -101,7 +127,8 @@ def _best_shift(target_mask, drawn_mask, s: float, f: int = 4, reach: float = 0.
     iy, ix = np.unravel_index(int(np.argmax(corr)), corr.shape)
     best = corr[iy, ix]
     ratio = float(best / max(1e-6, min(t.sum(), d.sum())))
-    return float(xs[ix] * f), float(ys[iy] * f), ratio
+    iou = float(best / max(1e-6, t.sum() + d.sum() - best))
+    return float(xs[ix] * f), float(ys[iy] * f), ratio, iou
 
 
 def register(img: Image.Image, target: dict | None, k: float = 1.0, max_change: float = 0.35, mask=None):
@@ -118,7 +145,12 @@ def register(img: Image.Image, target: dict | None, k: float = 1.0, max_change: 
     """
     if not target or target.get("edge"):
         return img, {"skipped": "the rig is cut off by the frame edge"} if target else None
-    alpha = img.getchannel("A")
+    width = max(9, round(0.015 * min(img.size)))
+    alpha = solid(img.getchannel("A"), width)  # cables and strands are not the figure
+    if mask is not None:  # measure the rig the same way as the drawing
+        opened = silhouette(solid(mask, width))
+        if opened:
+            target = {**opened, "grounded": target.get("grounded", True), "edge": target.get("edge", False)}
     own = silhouette(alpha)
     if not own:
         return img, {"skipped": "no drawing found"}
@@ -132,8 +164,9 @@ def register(img: Image.Image, target: dict | None, k: float = 1.0, max_change: 
     how = "feet"
     dx = target["foot_x"] - s * own["foot_x"]
     dy = target["bottom"] - s * own["bottom"]
+    iou = None
     if shift:
-        mx, my, ratio = shift
+        mx, my, ratio, iou = shift
         if ratio >= 0.35:  # a convincing overlap; otherwise keep the feet
             dx, how = mx, f"overlap {ratio:.2f}"
             if not target.get("grounded", True):  # airborne: nothing to stand on, so the overlap places it vertically
@@ -149,6 +182,24 @@ def register(img: Image.Image, target: dict | None, k: float = 1.0, max_change: 
     data = (1 / s, 0, -ox / s, 0, 1 / s, -oy / s)
     out = img.convert("RGBa").transform(size, Image.AFFINE, data, resample=Image.BICUBIC).convert("RGBA")
     info = {"scale": round(s, 4), "dx": round(dx, 1), "dy": round(dy, 1), "by": how}
+    if iou is not None:
+        info["iou"] = round(iou, 3)
     if any(pad):
         info["pad"] = pad
     return out, info
+
+
+def register_best(img: Image.Image, candidates, k: float = 1.0):
+    """Register against whichever target fits the drawing best: candidates are (target, mask) pairs, e.g. the whole rig
+    and only its parts not hidden by set pieces (the model may draw either). Returns (image, info) of the best overlap."""
+    best = None
+    for target, mask in candidates:
+        if not target:
+            continue
+        out, info = register(img, target, k, mask=mask)
+        score = info.get("iou", -1.0) if info and "skipped" not in info else -2.0  # the size that fits best, not just covers
+        if best is None or score > best[0]:
+            best = (score, out, info)
+    if best is None:
+        return img, None
+    return best[1], best[2]

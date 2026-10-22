@@ -119,7 +119,11 @@ Positive `pan_x` moves the view right (content slides left).
 
 ### Exposure
 A cel layer shows the latest drawing with approved pixels at or before frame f (an x-sheet hold).
-`cycle {start, end, until}` re-exposes frames `[start, end)` repeatedly from `end` until `until`.
+`cycle {start, end, until, from}` re-exposes frames `[start, end)` repeatedly from `end` until `until`, and
+with `from` also from `from` up to `start` (frame `start + ((f − start) mod (end − start))`), so a cycle drawn
+up close can run back through a whole approach (with carry scaling it by perspective). `cycle` may also be a
+list of such cycles; the first whose ranges contain f applies. `after` delays a cycle's repetition to
+[after, until), so a cycle can resume after specially drawn frames.
 Opacity = `layer.opacity × keyed opacity`. Blend modes: normal, multiply, screen, add.
 
 ### Carry (`layer.carry`, cel layers)
@@ -138,6 +142,14 @@ final  = T(shake) · M_cam · M_layer · C · (placed piece)
 No carry (C = identity) when the torso center is behind the camera at d or f, or the drawing has
 no placement. So a held drawing travels, zooms with distance and lens, and turns with the spine
 until the next drawing is exposed; the next drawing then replaces it with the true pose.
+
+### Holdouts (`layer.matte`, image layers)
+`matte = {layer_id, objects, grow, invert}` shows another layer's picture (its mapped or placed plate,
+rendered for frame f) multiplied by a mask of the listed layout blocks seen through the staging camera at
+f: per output pixel, the ray through its center hits any block (each enlarged by `grow` meters) → 1, else 0,
+computed at half resolution and bilinearly upscaled (so edges are antialiased). `invert` uses 1 − mask. Put a
+holdout above the cel layers so set pieces painted in the plate stand in front of characters (fit the blocks to
+the painting with `fit_object`), or invert it to cut a vehicle's windows out of its interior.
 
 ### Camera-mapped plates (`layer.projection`, background and image layers)
 `projection = {camera: {pos, target, fov, roll}, depth, feather}` pins an approved plate in the 3D
@@ -167,6 +179,9 @@ transform, 2D camera move, shake, flash and blend like any full-frame layer.
   pixel showing the same plate point at b = f + σ/2 (`H_b⁻¹ · H_a`); with the largest move m in frame
   pixels, n = 1 if m < 1, else clamp(⌈m/4⌉, 2, 16); n = 16 if any mapped point has w ≤ 0. The
   browser may cap n lower for speed.
+- **Order**: within the run of background layers at the bottom of the stack, plates whose
+  `projection.cover = [a, b]` contains f are drawn after the others (stable order otherwise), so the plate
+  painted for the current moment is on top where neighboring plates overlap.
 - Plates are painted with roll 0 (level horizon); the mapping re-applies the staging camera's roll.
   `paint_background(mapped, frame, cover=[a, b], view)` sizes the window so every frame in [a, b]
   is inside it with a 6 % margin (the feather band stays outside the covered frames); a sweep wider
@@ -180,8 +195,51 @@ pixel coordinates. Types: `rect {x,y,w,h,radius}`, `ellipse {cx,cy,rx,ry}`, `lin
 `polyline {points}`, `polygon {points}`, `path {commands: [["M",x,y],["L",x,y],["Q",x1,y1,x,y],
 ["C",x1,y1,x2,y2,x,y],["Z"]]}`, `text {x,y,text,font_size,align}`, and
 `speedlines {cx,cy,count,inner,outer,width,color,seed}` (radial focus lines re-randomized on each
-cadence step of the layer). `keys` animates numeric fields: `{field: [{f, v, ease}]}`. `from`/`to`
-limit the frames where the shape is visible. Colors are `#rrggbb`; `fill`/`stroke` may be null.
+cadence step of the layer), `rain {x,y,w,h,count,angle,length,length_jitter,width,speed,speed_jitter,color,seed}`
+and `glow {cx,cy,r,ry,color,falloff}` (both below). `keys` animates numeric fields:
+`{field: [{f, v, ease}]}`. `from`/`to` limit the frames where the shape is visible. Colors are
+`#rrggbb`; `fill`/`stroke` may be null. Shapes paint in list order.
+
+**rain** — falling streaks that wrap around an area, so the density never changes. Defaults: area
+`x, y, w, h` = the whole frame, `count` 260 (streaks in the area, 0..2000), `angle` 12 (degrees from
+vertical, positive = falling toward screen right), `length` 70 px, `length_jitter` 0.5 (0..1),
+`width` 1.6 px, `speed` 60 px per frame, `speed_jitter` 0.3 (0..1), `color` `#cfe3ff`, `seed` 0.
+`opacity` (and its keys) scales the alpha. With `a = angle·π/180`, fall direction `dir = (sin a, cos a)`,
+lane direction `lat = (cos a, −sin a)`, area center `C = (x + w/2, y + h/2)`:
+```
+Uh = (w·|cos a| + h·|sin a|)/2      Vh = (w·|sin a| + h·|cos a|)/2     half extents of the area across / along dir
+P  = 2·Vh + length·(1 + length_jitter) + 2                              fall distance of one wrap
+N  = min(8000, ⌊count · 2·Uh·P / (w·h) + ½⌋)                            simulated streaks (so ≈ count lie in the area)
+per streak i < N, five draws of Random(crc32("seed:rain")).random(): lane, phase, rl, rw, rs   (seed 7.0 is "7", null "0")
+F  = ⌊trunc(f) / step⌋·step                                             the layer's cadence step holds the picture
+T  = Σ speed(t) for 0 ≤ t < F  (= speed·F without keys; the sum keeps an animated speed smooth)
+q  = phase·P + (1 + speed_jitter·(2·rs − 1))·T ;   v = q − ⌊q/P⌋·P − Vh − 1
+head = C + (2·lane − 1)·Uh·lat + v·dir ;   length_i = length·(1 + length_jitter·(2·rl − 1)) ;   tail = head − length_i·dir
+half width = ½·width·(0.7 + 0.6·rw)
+```
+A streak can only be in the area while `−Vh < v < Vh + length_i`, a range shorter than the period `P`, so at most
+one copy of it is ever there: when `v` wraps by `P` nothing pops, and the picture is that of an endless fall.
+Streak `i` does not depend on `count`, so changing `count` adds or removes streaks and keeps the rest. Turning
+`angle` turns the whole field about `C`. Only `T` uses `F`: keyed numbers are sampled at `f`. A streak is 12
+equal segments from tail to head, segment `i` with alpha `opacity·(0.3 + 0.7·i/11)`, its width growing linearly
+from 0.35 of the head width at the tail to the full width at the head; everything is clipped to the area. Give
+shapes in one layer different `seed`s (the same seed repeats the same lanes), and stack a slow, short, faint one
+behind a fast, long, bright one for depth.
+
+**glow** — a soft light pool. Defaults: `cx, cy` = the frame center, `r` = min(W, H)/4, `ry` = `r` (so a
+circle; set `ry` for an ellipse), `color` `#ffffff`, `falloff` 2 (≥ 0), `opacity` 1. For the center
+(X, Y) of an output pixel in frame pixels, `d = √(((X − cx)/r)² + ((Y − cy)/ry)²)` and
+```
+alpha = clamp(opacity · (1 − d)^falloff, 0, 1)   for d < 1;   alpha = 0 for d ≥ 1
+```
+with the one constant `color` (straight alpha): `falloff` 1 fades linearly, 2 is soft, larger values leave a
+hot core, 0 is a flat disc. Put lights in a layer with blend `screen` or `add` to make them sum. Python
+computes the formula per pixel on the glow's bounding box; the browser fills a radial gradient with enough
+color stops to match it to within one alpha level of 255.
+
+Python (`animator/vector.py`) and the browser (`web/js/stage-vector.js`) share the streak arithmetic
+(`rain_streaks`/`rainStreaks`, `rain_travel`/`rainTravel`) number for number; only the anti-aliasing of
+streak edges differs. Rain and glow are drawn on the output pixel grid, not on the supersampled pen.
 
 ## Registration (drift correction)
 The image model drifts in size and placement between drawings even with a pose guide. When a cel

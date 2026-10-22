@@ -9,6 +9,10 @@ from . import imaging
 from .codex_worker import CodexError, CodexImageWorker
 
 
+# Codex errors worth retrying automatically (start-up and connection hiccups, not refusals or bad requests).
+TRANSIENT = ("timed out", "timeout", "connection reset", "broken pipe", "temporarily unavailable", "rate limit")
+
+
 class JobEngine:
     def __init__(self, studio, worker_factory=None):
         self.studio = studio
@@ -116,13 +120,11 @@ class JobEngine:
             extra = {}
             if frozen.get("register"):
                 raw, reg = img, frozen["register"]
-                mask = None
-                if reg.get("mask") and self.store.has_blob(reg["mask"]):
-                    from PIL import Image
-
-                    with Image.open(self.store.blob_path(reg["mask"])) as m:
-                        mask = m.convert("L")
-                img, info = imaging.register(img, reg.get("target"), reg.get("k", 1.0), mask=mask)
+                candidates = st._register_candidates(reg)
+                if candidates:
+                    img, info = imaging.register_best(img, candidates, reg.get("k", 1.0))
+                else:
+                    img, info = imaging.register(img, reg.get("target"), reg.get("k", 1.0))
                 extra = {"raw_blob": self.store.put_blob_image(raw), "registration": info}
                 if info and info.get("pad") and frozen.get("placement"):  # the canvas grew: so does the window
                     l, t, r, b = info["pad"]
@@ -141,8 +143,19 @@ class JobEngine:
                 st.approve(job_id, by="auto", note="auto-approved by policy")
         except CodexError as e:
             job = self.store.get("jobs", job_id)
-            if job["status"] != "cancelled":
+            transient = any(t in str(e).lower() for t in TRANSIENT)
+            if job["status"] == "cancelled":
+                pass
+            elif transient and job.get("auto_retries", 0) < 2:  # e.g. the app-server timing out while starting under load
+                job["auto_retries"] = job.get("auto_retries", 0) + 1
+                st.set_job(job, "queued", slot, f"Retrying after a transient Codex error: {e}")
+            else:
                 st.set_job(job, "failed", slot, f"Failed: {job['title']} — {e}", error=str(e))
+            if transient:  # a worker that failed to start or talk is replaced for the next job
+                with self._lock:
+                    w = self.workers.pop(slot, None)
+                if w:
+                    w.close()
         except Exception as e:  # noqa: BLE001
             job = self.store.get("jobs", job_id)
             st.set_job(job, "failed", slot, f"Failed: {job['title']} — {e}", error=str(e))

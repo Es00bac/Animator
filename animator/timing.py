@@ -89,13 +89,19 @@ def exposure(drawing_frames: list, f: int, cycle: dict | None = None):
     """Frame of the drawing exposed at frame f (x-sheet hold), or None.
 
     drawing_frames: sorted frames that have an approved drawing on the layer.
-    cycle: {start, end, until}: after `end`, frames repeat the [start, end) range until `until`.
+    cycle: {start, end, until, from}: after `end`, frames repeat the [start, end) range until `until`; with `from`,
+    frames from `from` up to `start` repeat it too (a cycle drawn up close can run back through a whole approach).
+    `after` delays the repetition: it covers [after, until) instead of [end, until). A list of such cycles applies the
+    first one whose ranges contain f (e.g. a walk cycle interrupted by specially drawn frames).
     """
-    if cycle and cycle.get("end", 0) > cycle.get("start", 0):
-        start, end = cycle["start"], cycle["end"]
-        until = cycle.get("until") or math.inf
-        if end <= f < until:
-            f = start + (f - start) % (end - start)
+    for c in (cycle if isinstance(cycle, list) else [cycle] if cycle else []):  # a list: the first that applies
+        if c.get("end", 0) > c.get("start", 0):
+            start, end = c["start"], c["end"]
+            until = c.get("until") or math.inf
+            first, after = c.get("from"), c.get("after", end)
+            if max(end, after) <= f < until or (first is not None and first <= f < start):
+                f = start + (f - start) % (end - start)
+                break
     i = bisect.bisect_right(drawing_frames, f) - 1
     return drawing_frames[i] if i >= 0 else None
 

@@ -170,7 +170,7 @@ export function describe(hit, M, state) {
   }
   if (row.type === 'layer') {
     const l = row.layer;
-    const extra = l.kind === 'background' ? (row.job ? `Background picture: ${STATUS_LABEL[row.job.status] || row.job.status}` : l.blob ? 'Background picture approved' : 'No background picture yet') : l.kind === 'vector' ? `${(l.shapes || []).length} shape(s)` : l.blob ? 'Still image' : 'No image yet';
+    const extra = l.kind === 'background' ? (row.job ? `Background picture: ${STATUS_LABEL[row.job.status] || row.job.status}` : l.blob ? 'Background picture approved' : 'No background picture yet') : l.kind === 'vector' ? `${(l.shapes || []).length} shape(s)` : l.matte ? 'Holdout of another layer' : l.blob ? 'Still image' : 'No image yet';
     return { title: `${l.name} · ${at(frame)}`, lines: [`${KIND_LABEL[l.kind] || l.kind} · ${extra}`] };
   }
   return { title: `${row.type === 'cam2d' ? 'Camera move' : 'Staging camera'} · ${at(frame)}`, lines: [] };

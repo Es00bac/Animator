@@ -7,6 +7,11 @@
 // render() returns a canvas that holds the picture; it is reused by the next call, so draw it right away. renderStack()
 // draws several plates over each other (normal blend, each with its opacity) into that canvas, so a stack of plates costs
 // one trip of the pixels back to the 2D canvas, which is what takes the time (about 20 ns per pixel).
+//
+// A plan may carry a holdout mask ({w, h, data, invert}, compositor-matte.js: layout blocks seen through the staging camera on
+// a half-resolution grid). The picture is multiplied by it (by one minus it when inverted), smoothed up bilinearly to the
+// output pixels like compose.block_matte does: the GPU draws it from a LINEAR-filtered R8 texture, the CPU with maskPixels().
+import { maskPixels } from './compositor-matte.js';
 
 export const MAX_SAMPLES = 8;     // blur samples the shader averages (the loop bound)
 const MAX_TEXTURES = 10;          // plates kept on the GPU; the least recently used one goes first
@@ -24,7 +29,11 @@ void main() {
 const FRAG = `#version 300 es
 precision highp float;
 uniform sampler2D uTex;
+uniform sampler2D uMask;   // holdout mask (R8, a half-resolution grid of the output, bilinear)
+uniform int uMaskMode;     // 0: no mask, 1: multiply the picture by it, 2: by one minus it
 uniform vec2 uOut;      // output size in pixels
+uniform vec2 uOrigin;   // the part of the output the canvas shows: its top-left pixel
+uniform vec2 uCanvas;   // and its size in pixels (the whole output unless a plan asks for a part)
 uniform vec2 uFrame;    // shot frame in pixels
 uniform vec2 uSize;     // plate size in pixels
 uniform vec4 uBand;     // feather widths left, top, right, bottom in plate pixels (0 = that edge does not fade)
@@ -37,7 +46,8 @@ float ease(float t) { t = clamp(t, 0.0, 1.0); return t * t * (3.0 - 2.0 * t); }
 
 void main() {
   vec2 scale = uFrame / uOut;
-  vec3 q = vec3(vec2(gl_FragCoord.x, uOut.y - gl_FragCoord.y) * scale, 1.0);
+  vec2 pix = vec2(gl_FragCoord.x + uOrigin.x, uOrigin.y + uCanvas.y - gl_FragCoord.y);   // pixel center in the whole output, y down
+  vec3 q = vec3(pix * scale, 1.0);
   vec4 acc = vec4(0.0);
   for (int i = 0; i < ${MAX_SAMPLES}; i++) {
     if (i >= uN) break;
@@ -55,6 +65,10 @@ void main() {
     acc += c * (ease(sx) * ease(sy));
   }
   outColor = acc * (uOpacity / float(uN));
+  if (uMaskMode != 0) {
+    float m = texture(uMask, pix / uOut).r;
+    outColor *= uMaskMode == 2 ? 1.0 - m : m;
+  }
 }`;
 
 // Row-major 3x3 -> the column-major floats of a GLSL mat3, scaled so the largest entry is 1 (the picture of a homography
@@ -85,13 +99,41 @@ function makeGL(onLost) {
   gl.linkProgram(prog);
   if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(`plate shader: ${gl.getProgramInfoLog(prog)}`);
   const u = {};
-  for (const n of ['uTex', 'uOut', 'uFrame', 'uSize', 'uBand', 'uN', 'uOpacity', 'uH']) u[n] = gl.getUniformLocation(prog, n);
+  for (const n of ['uTex', 'uMask', 'uMaskMode', 'uOut', 'uOrigin', 'uCanvas', 'uFrame', 'uSize', 'uBand', 'uN', 'uOpacity', 'uH']) u[n] = gl.getUniformLocation(prog, n);
   gl.bindVertexArray(gl.createVertexArray());
   const aniso = gl.getExtension('EXT_texture_filter_anisotropic');
+  // The holdout mask lives on texture unit 1 (a 1 x 1 one until a plan brings its own, so the unit is always complete).
+  gl.useProgram(prog);
+  gl.uniform1i(u.uMask, 1);
+  const maskTex = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE1);
+  gl.bindTexture(gl.TEXTURE_2D, maskTex);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, 1, 1, 0, gl.RED, gl.UNSIGNED_BYTE, new Uint8Array([255]));
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+  for (const [p, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, p, v);
+  gl.activeTexture(gl.TEXTURE0);
   return {
     canvas, gl, prog, u, aniso, maxAniso: aniso ? gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT) : 1,
-    textures: new Map(), data: new Float32Array(9 * MAX_SAMPLES),
+    textures: new Map(), data: new Float32Array(9 * MAX_SAMPLES), mask: { tex: maskTex, data: null, w: 1, h: 1 },
   };
+}
+
+// Put a plan's holdout mask on texture unit 1 (nothing is sent again for the mask that is already there: masks are never
+// changed once made).
+function uploadMask(st, mask) {
+  const { gl } = st, held = st.mask;
+  if (held.data === mask.data) return;
+  gl.activeTexture(gl.TEXTURE1);
+  gl.bindTexture(gl.TEXTURE_2D, held.tex);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  if (held.w === mask.w && held.h === mask.h && held.data) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, mask.w, mask.h, gl.RED, gl.UNSIGNED_BYTE, mask.data);
+  else gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, mask.w, mask.h, 0, gl.RED, gl.UNSIGNED_BYTE, mask.data);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+  gl.activeTexture(gl.TEXTURE0);
+  held.data = mask.data; held.w = mask.w; held.h = mask.h;
 }
 
 function plateTexture(st, key, img) {
@@ -125,14 +167,18 @@ function sizeCanvas(st, ow, oh) {
   gl.viewport(0, 0, ow, oh);
 }
 
-function drawGL(st, key, img, plan, W, H, ow, oh, opacity = 1) {
+function drawGL(st, key, img, plan, W, H, ow, oh, opacity = 1, rect = [0, 0, ow, oh]) {
   const { gl, canvas, u } = st;
   const tex = plateTexture(st, key, img);
   gl.useProgram(st.prog);
   gl.activeTexture(gl.TEXTURE0);
   gl.bindTexture(gl.TEXTURE_2D, tex);
   gl.uniform1i(u.uTex, 0);
+  if (plan.mask) uploadMask(st, plan.mask);
+  gl.uniform1i(u.uMaskMode, plan.mask ? (plan.mask.invert ? 2 : 1) : 0);
   gl.uniform2f(u.uOut, ow, oh);
+  gl.uniform2f(u.uOrigin, rect[0], rect[1]);
+  gl.uniform2f(u.uCanvas, rect[2], rect[3]);
   gl.uniform2f(u.uFrame, W, H);
   gl.uniform2f(u.uSize, img.naturalWidth, img.naturalHeight);
   gl.uniform4f(u.uBand, plan.band[0], plan.band[1], plan.band[2], plan.band[3]);
@@ -228,22 +274,26 @@ function drawCPU(state, key, img, plan, W, H, ow, oh) {
   for (const Hm of homs) if (Hm) sampleInto(acc, plate, Hm, plan.band, 1 / homs.length, W, H, ow, oh);
   const c = state.canvas || (state.canvas = document.createElement('canvas'));
   if (c.width !== ow || c.height !== oh) { c.width = ow; c.height = oh; }
-  for (let i = 0; i < n; i += 4) {
+  const mk = plan.mask ? maskPixels(plan.mask, ow, oh) : null, flip = plan.mask && plan.mask.invert;   // the holdout: it only scales alpha
+  for (let i = 0, p = 0; i < n; i += 4, p++) {
     const a = acc[i + 3];
     if (!(a > 0)) { d[i] = d[i + 1] = d[i + 2] = d[i + 3] = 0; continue; }
     const inv = 255 / a;                                  // putImageData wants straight alpha
-    d[i] = acc[i] * inv; d[i + 1] = acc[i + 1] * inv; d[i + 2] = acc[i + 2] * inv; d[i + 3] = a;
+    d[i] = acc[i] * inv; d[i + 1] = acc[i + 1] * inv; d[i + 2] = acc[i + 2] * inv;
+    d[i + 3] = mk ? a * ((flip ? 255 - mk[p] : mk[p]) / 255) : a;
   }
   c.getContext('2d').putImageData(new ImageData(d, ow, oh), 0, 0);
   return c;
 }
 
 // createPlateRenderer({webgl}) -> {render, renderStack, warm, clear}
-//   render(key, img, plan, W, H, ow, oh) -> {canvas, backend} | null        one plate, on the GPU or else the CPU
-//   renderStack(items, W, H, ow, oh) -> {canvas, backend} | null            items [{key, img, plan, opacity}] bottom to top;
+//   render(key, img, plan, W, H, ow, oh) -> {canvas, backend, rect} | null  one plate, on the GPU or else the CPU
+//   renderStack(items, W, H, ow, oh) -> {canvas, backend, rect} | null      items [{key, img, plan, opacity}] bottom to top;
 //                                                                           GPU only (null: draw them one by one with render)
+//   rect  [x, y, w, h] in output pixels: the part of the ow x oh picture the canvas holds (all of it, unless plan.rect asked for
+//         less, which saves reading back what is empty: a holdout only covers where its blocks are)
 //   key   identifies the plate image (a texture is kept for it), img its decoded <img>
-//   plan  platePlan() of compositor-plate.js: {homs, band, live}
+//   plan  platePlan() of compositor-plate.js: {homs, band, live}, plus {mask} for a holdout (see the top of this file)
 //   W, H  the shot frame; ow, oh the size of the picture wanted (the whole frame seen through the staging camera)
 // Never throws: a failing GL path falls back to the CPU sampler, and a failing CPU path gives null.
 export function createPlateRenderer({ webgl = true } = {}) {
@@ -267,12 +317,13 @@ export function createPlateRenderer({ webgl = true } = {}) {
       const s = glState();
       if (s) {
         try {
-          sizeCanvas(s, ow, oh);
+          const rect = plan.rect || [0, 0, ow, oh];
+          sizeCanvas(s, rect[2], rect[3]);
           s.gl.disable(s.gl.BLEND);
-          return { canvas: drawGL(s, key, img, plan, W, H, ow, oh), backend: 'webgl' };
+          return { canvas: drawGL(s, key, img, plan, W, H, ow, oh, 1, rect), backend: 'webgl', rect };
         } catch (e) { failed(e); }
       }
-      try { return { canvas: drawCPU(cpu, key, img, plan, W, H, ow, oh), backend: 'cpu' }; } catch (e) {
+      try { return { canvas: drawCPU(cpu, key, img, plan, W, H, ow, oh), backend: 'cpu', rect: [0, 0, ow, oh] }; } catch (e) {
         console.error('plates: could not draw a camera-mapped plate', e);
         return null;
       }
@@ -282,14 +333,20 @@ export function createPlateRenderer({ webgl = true } = {}) {
       if (!s) return null;
       try {
         const { gl } = s;
-        sizeCanvas(s, ow, oh);
+        let x0 = ow, y0 = oh, x1 = 0, y1 = 0;   // the part of the picture that any of the plates covers
+        for (const it of items) {
+          const [x, y, w, h] = it.plan.rect || [0, 0, ow, oh];
+          x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x + w); y1 = Math.max(y1, y + h);
+        }
+        const rect = [x0, y0, x1 - x0, y1 - y0];
+        sizeCanvas(s, rect[2], rect[3]);
         gl.clearColor(0, 0, 0, 0);
         gl.clear(gl.COLOR_BUFFER_BIT);
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);   // premultiplied "over"
-        for (const it of items) drawGL(s, it.key, it.img, it.plan, W, H, ow, oh, it.opacity);
+        for (const it of items) drawGL(s, it.key, it.img, it.plan, W, H, ow, oh, it.opacity, rect);
         gl.disable(gl.BLEND);
-        return { canvas: s.canvas, backend: 'webgl' };
+        return { canvas: s.canvas, backend: 'webgl', rect };
       } catch (e) { failed(e); return null; }
     },
     // Get the plate ready before it is first drawn (the GPU context and shader, its texture; else its pixels), so playback

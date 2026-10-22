@@ -248,9 +248,16 @@ def _obj_patch(s, a, q, b, by):
     return s.update_object(a["id"], a["oid"], b, by)
 
 
+@route("POST", "/api/shots/{id}/objects/{oid}/fit")
+def _obj_fit(s, a, q, b, by):
+    return s.fit_object(a["id"], a["oid"], int(b.get("frame") or 0), b["base"], b.get("top"), b.get("depth"),
+                        float(b.get("floor") or 0), by)
+
+
 @route("POST", "/api/shots/{id}/objects/{oid}/draw")
 def _obj_draw(s, a, q, b, by):
-    return s.request_prop(a["id"], a["oid"], b.get("direction", ""), bool(b.get("front", True)), by)
+    return s.request_prop(a["id"], a["oid"], b.get("direction", ""), bool(b.get("front", True)), by,
+                          int(b.get("frame") or 0), bool(b.get("mapped")))
 
 
 @route("DELETE", "/api/shots/{id}/objects/{oid}")
@@ -303,14 +310,22 @@ def _inbetweens(s, a, q, b, by):
 
 @route("POST", "/api/shots/{id}/layers/{lid}/reregister")
 def _reregister(s, a, q, b, by):
-    return s.reregister(a["id"], a["lid"], by)
+    return s.reregister(a["id"], a["lid"], by, bool(b.get("refit")))
 
 
 @route("POST", "/api/shots/{id}/background")
 def _background(s, a, q, b, by):
     return s.request_background(a["id"], b.get("layer_id"), b.get("environment_id"), b.get("direction", ""), by,
                                 b.get("extend"), b.get("frame"), bool(b.get("mapped")), b.get("cover"), b.get("depth"),
-                                b.get("name"), b.get("view"))
+                                b.get("name"), b.get("view"), b.get("after"), b.get("blocks"), b.get("context", True))
+
+
+@route("POST", "/api/shots/{id}/plates")
+def _plates(s, a, q, b, by):
+    if b.get("plan_only"):
+        return {"plates": s.plan_plates(a["id"], b["first"], b["last"], float(b.get("min_res") or 0.4), b.get("depth"))}
+    return s.paint_plates(a["id"], b["first"], b["last"], b.get("name") or "BG", b.get("direction", ""),
+                          float(b.get("min_res") or 0.4), b.get("depth"), b.get("start") or "first", by, b.get("after"))
 
 
 @route("GET", "/api/jobs")
@@ -336,7 +351,9 @@ def _job_action(s, a, q, b, by):
         return s.cancel(jid, by)
     if act == "retry":
         return s.retry(jid, by)
-    raise StudioError("actions: approve, reject, redraw, cancel, retry")
+    if act == "bump":
+        return s.bump(jid, by)
+    raise StudioError("actions: approve, reject, redraw, cancel, retry, bump")
 
 
 @route("GET", "/api/review")

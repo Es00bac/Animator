@@ -268,7 +268,11 @@ class DirectorTest(DirectorBase):
     def test_claude_flags_exist_in_the_real_cli(self):
         self.studio.update_settings({"claude_command": "claude"}, "user")
         argv, env, _ = self.mgr.command(self.mgr.create())
-        helptext = subprocess.run(["claude", "--help"], capture_output=True, text=True, timeout=60).stdout
+        # Into a file, not a pipe: the CLI can exit before a long piped --help is flushed (it was cut at 8 KiB).
+        with tempfile.TemporaryFile("w+") as out:
+            subprocess.run(["claude", "--help"], stdout=out, stderr=subprocess.DEVNULL, timeout=60)
+            out.seek(0)
+            helptext = out.read()
         for flag in {a for a in argv if a.startswith("--")}:
             self.assertIn(flag, helptext, flag)
         self.assertNotIn("ANTHROPIC_API_KEY", env)

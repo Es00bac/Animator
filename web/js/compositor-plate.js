@@ -111,6 +111,16 @@ export function platePlan(camAt, layer, iw, ih, f, W, H, cap = 8) {
   return { homs, band, live: homs.some(Boolean) };
 }
 
+// The layers in drawing order (compose.plate_order): within the run of background layers at the bottom of the stack, the
+// camera-mapped plates painted for frame f (projection.cover = [a, b] holds f) are drawn after (over) the others, so the plate
+// made for this moment wins where neighboring plates overlap. Everything else keeps its order (the sort is stable).
+export function plateOrder(layers, f) {
+  let n = 0;
+  while (n < layers.length && layers[n].kind === 'background') n++;
+  const now = (l) => { const c = l.projection && l.projection.cover; return Array.isArray(c) && c.length > 1 && c[0] <= f && f <= c[1] ? 1 : 0; };
+  return [...layers.slice(0, n).sort((a, b) => now(a) - now(b)), ...layers.slice(n)];
+}
+
 // The torso of a cast member (the midpoint of its pelvis and neck) as the staging camera sees it at d and at f -> the
 // similarity that carries a drawing made for frame d to frame f (compose.carry_matrix): the torso center moves to where it
 // projects at f, the drawing scales with the change in pixels per meter at the torso's depth (focal length over depth) and

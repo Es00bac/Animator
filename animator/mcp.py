@@ -165,14 +165,22 @@ LAYER_FIELDS = {
                      "tracks that replace those properties' keys (layer_key edits one key)"),
     "effects": ARR("{type:'shake', amplitude, frequency, start, end} (px, Hz, frames) or {type:'flash', f, frames, color}",
                    OBJ()),
-    "cycle": OBJ("{start, end, until}: re-expose the drawings in [start, end) repeatedly from `end` until `until` "
-                 "(walk cycles, blinks, loops) at no image cost"),
+    "cycle": OBJ("{start, end, until, from}: re-expose the drawings in [start, end) repeatedly from `end` until "
+                 "`until`, and with `from` also from `from` up to `start` (walk cycles, blinks, loops) at no image cost; "
+                 "with carry, a cycle drawn near the camera can serve a whole approach"),
     "shapes": ARR("Vector layers: shapes {type, ...geometry, fill, stroke, stroke_width, opacity, from, to, keys} in frame "
                   "pixels. Types: rect{x,y,w,h,radius}, ellipse{cx,cy,rx,ry}, line|polyline|polygon{points:[[x,y],…]}, "
                   "path{commands:[['M',x,y],['L',x,y],['Q',x1,y1,x,y],['C',x1,y1,x2,y2,x,y],['Z']]}, text{x,y,text,"
-                  "font_size,align}, speedlines{cx,cy,count,inner,outer,width,color,seed}. keys animates numeric fields "
+                  "font_size,align}, speedlines{cx,cy,count,inner,outer,width,color,seed}, rain{count,angle,length,"
+                  "length_jitter,width,speed,speed_jitter,color,seed,x,y,w,h} (falling streaks; layer on ones, one seed "
+                  "per rain shape), glow{cx,cy,r,ry,color,falloff} (light pool; put glows in a screen or add layer). "
+                  "keys animates numeric fields "
                   "{field:[{f,v,ease}]}; from/to limit visible frames; colors '#rrggbb' or null", OBJ()),
     "blob": STR("Still/background layers: blob id of a stored image"),
+    "matte": OBJ("Image layers: {layer_id, objects, grow, invert}: a holdout that shows that background layer only where "
+                 "those layout blocks are (a painted counter or railing in front of the characters; fit the blocks to the "
+                 "painting with object_fit first), or with invert everywhere except them (an interior with its windows "
+                 "cut out so another plate shows through)"),
     "carry": BOOL("Cel layers: move a held drawing along with the rig (pelvis and neck) until the next drawing, so a "
                   "character on twos or threes still tracks the camera and travels smoothly (slides, glides, spins)"),
     "motion_blur": NUM("Camera-mapped background layers: shutter as a fraction of a frame (0.5 is filmic) that smears "
@@ -326,14 +334,17 @@ tool("library_list", "List library assets (digest): kind, name, description, tag
 tool("library_get", "One asset in full: description, body, parents, every view with its approved image (blob: look at it with "
      "view_image) and history.", {"asset_id": ASSET}, http=("GET", "/api/assets/{asset_id}"))
 tool("library_create", "Add a library item. Conventions: character = the BASE body in plain neutral gray underwear (no "
-     "clothes, shoes or accessories) so any outfit can be added later; outfit = garments only on a ghost mannequin; "
+     "clothes, shoes or accessories) so any outfit can be added later, unless base='dressed': then the sheet shows the "
+     "character exactly as described, costume included (for androids, creatures and one-costume characters); "
+     "outfit = garments only on a ghost mannequin; "
      "accessory/prop/furniture = the object alone; architecture/environment = places, empty of characters; style = an "
      "art-style sample. `description` is the design brief fed into every prompt for this item: be concrete (age, build, "
      "face, hair, colors, materials, marks). Views per kind: " + VIEWS + ". For 'Bob in uniform A' use create_composite. "
      "request_sheet=true queues the reference images now (one image per view; the hero view first).",
      {"kind": STR(enum=[k for k in model.KINDS if k != "composite"]), "name": STR(), "description": STR("The design brief"),
       "body": OBJ("Characters: {height_m (default 1.7), head_scale (1), build (1)}"), "tags": ARR(items=STR()),
-      "style_id": STR("Style asset whose sample is a style reference"), "request_sheet": BOOL()}, ["kind", "name"],
+      "style_id": STR("Style asset whose sample is a style reference"), "request_sheet": BOOL(),
+      "base": STR("Characters: 'skivvies' (default) or 'dressed'", enum=["skivvies", "dressed"])}, ["kind", "name"],
      http=("POST", "/api/assets"))
 tool("library_update", "Change name, description, tags, style_id, key_color (chroma key, default #00ff00) or body. Approved "
      "images do not change; request_sheet again if the design changed.",
@@ -455,6 +466,15 @@ tool("object_add", "Place a layout block (box, cylinder, sphere) in the 3D stagi
 tool("object_update", "Move, resize or recolor a layout block.",
      {"shot_id": SHOT, "object_id": STR("Object id (obj_…)"), **OBJ_FIELDS},
      http=("PATCH", "/api/shots/{shot_id}/objects/{object_id}"))
+tool("object_fit", "Match a layout block to where the approved background plate actually painted its object, so "
+     "characters, holdouts and props line up with the painting (image models paint sets at their own scale). Look at "
+     "render_frame of the plate, then give base = [[x, y], [x, y]]: frame pixels of the object's front-bottom left and "
+     "right ends where it meets the floor, and top = [x, y]: its top edge straight above the left end. The block keeps "
+     "its depth unless `depth` is given; `floor` is the floor height there (meters).",
+     {"shot_id": SHOT, "object_id": STR("Object id (obj_…)"), "frame": FRAME,
+      "base": ARR("[[x, y], [x, y]] frame pixels", ARR(items=NUM())), "top": VEC("[x, y] frame pixels", 2),
+      "depth": NUM("Meters"), "floor": NUM("Meters")}, ["shot_id", "object_id", "base"],
+     http=("POST", "/api/shots/{shot_id}/objects/{object_id}/fit"))
 tool("object_delete", "Remove a layout block.", {"shot_id": SHOT, "object_id": STR("Object id (obj_…)")},
      http=("DELETE", "/api/shots/{shot_id}/objects/{object_id}"))
 
@@ -468,6 +488,11 @@ tool("layer_add", "Add a layer (bottom to top; `index` inserts). kinds: backgrou
 tool("layer_update", "Change layer fields (same as layer_add) or reorder with `index`.",
      {"shot_id": SHOT, "layer_id": LAYER, "index": INT(), **LAYER_BARE},
      http=("PATCH", "/api/shots/{shot_id}/layers/{layer_id}"))
+tool("layer_reregister", "Conform every approved drawing on a cast member's cel layer to the rig again from its raw image. "
+     "After moving the character or the staging camera, refit=true re-frames each drawing around where the mannequin is "
+     "now, so modest re-staging needs no redraws (the poses themselves do not change).",
+     {"shot_id": SHOT, "layer_id": LAYER, "refit": BOOL()}, ["shot_id", "layer_id"],
+     http=("POST", "/api/shots/{shot_id}/layers/{layer_id}/reregister"))
 tool("layer_delete", "Delete a non-cel layer (remove the cast member to drop a cel layer).", {"shot_id": SHOT, "layer_id": LAYER},
      http=("DELETE", "/api/shots/{shot_id}/layers/{layer_id}"))
 tool("layer_key", "Key a layer transform property at a frame (pixels for x/y, factor for scale, degrees for rotation/skew, "
@@ -511,15 +536,27 @@ tool("paint_background", "Queue a background plate from the layout guide (stagin
       "depth": NUM("Mapped plates: meters from the plate's camera to its card (parallax for a travelling camera); "
                    "default infinitely far"),
       "name": STR("Paint onto a new background layer with this name"),
+      "blocks": ARR("Layout block ids the guide shows (default all; [] for none: e.g. the view outside a vehicle)", STR()),
+      "context": BOOL("Include the shot's action text (default true; false for plates the action does not describe)"),
       "view": OBJ("Mapped plates: {pos, target, fov} to paint through instead of the staging camera at `frame` "
                   "(e.g. target straight above pos for a sky plate)")},
      http=("POST", "/api/shots/{shot_id}/background"), post=lambda r, a: _job(r))
 
+tool("paint_plates", "Cover a camera move with camera-mapped plates automatically: plans the fewest plates that cover "
+     "frames first..last at min_res canvas px per frame px (0.4 default; 0.25 is fine for blurred whip pans), and "
+     "queues them as a chain starting at `start` (first/last/middle) so each continues the approved ones. Each goes on "
+     "its own background layer. plan_only=true just returns the plan. Use one `direction` describing the place; the "
+     "studio adds where each plate's camera looks.",
+     {"shot_id": SHOT, "first": FRAME, "last": FRAME, "name": STR("Layer name prefix"), "direction": DIRECTION,
+      "min_res": NUM(), "depth": NUM("Meters (for a travelling camera)"), "start": STR(enum=["first", "last", "middle"]),
+      "plan_only": BOOL(), "after": STR("Background layer whose approved plate the first one continues")},
+     ["shot_id", "first", "last"], http=("POST", "/api/shots/{shot_id}/plates"))
 tool("draw_prop", "Queue a layout block's linked library item (furniture, prop, architecture; set object asset_id) as "
      "its own cut-out layer of the shot, drawn from the camera exactly where the block stands. Use it for set pieces a "
      "character passes behind or in front of; front=true (default) stacks it above the characters, false just above "
      "the background. Everything else in the set belongs in the background plate.",
-     {"shot_id": SHOT, "object_id": STR("Layout block id"), "direction": DIRECTION, "front": BOOL()},
+     {"shot_id": SHOT, "object_id": STR("Layout block id"), "direction": DIRECTION, "front": BOOL(),
+      "frame": FRAME, "mapped": BOOL("Pin the cut-out in the 3D world (a card at the block's depth) for a moving camera")},
      ["shot_id", "object_id"], http=("POST", "/api/shots/{shot_id}/objects/{object_id}/draw"), post=lambda r, a: _job(r))
 
 # Tools: jobs and review ---------------------------------------------------------------------------------------------
@@ -546,6 +583,8 @@ tool("job_redraw", "Queue another attempt of a job with correction notes (the ea
 tool("job_cancel", "Cancel a job that has not finished (stops it if running).", JOBID, http=("POST", "/api/jobs/{job_id}/cancel"),
      post=lambda r, a: _job(r))
 tool("job_retry", "Retry a failed or cancelled job.", JOBID, http=("POST", "/api/jobs/{job_id}/retry"), post=lambda r, a: _job(r))
+tool("job_bump", "Move a waiting or queued job to the front of the queue (e.g. a background plate other drawings or plates "
+     "depend on).", JOBID, http=("POST", "/api/jobs/{job_id}/bump"), post=lambda r, a: _job(r))
 
 # Tools: notes -------------------------------------------------------------------------------------------------------
 NOTE_ID = {"note_id": STR("Note id (note_…)")}

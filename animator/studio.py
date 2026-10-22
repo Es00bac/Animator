@@ -122,7 +122,9 @@ class Studio:
 
     def create_asset(self, kind: str, name: str, description: str = "", by: str = "user", request_sheet=False,
                      **extra) -> dict:
-        extra = {k: v for k, v in extra.items() if k in ("tags", "parents", "style_id", "key_color", "body")}
+        extra = {k: v for k, v in extra.items() if k in ("tags", "parents", "style_id", "key_color", "body", "base")}
+        if extra.get("base") not in (None, "skivvies", "dressed"):
+            raise StudioError("base is 'skivvies' (a neutral base body for outfits) or 'dressed' (drawn as described)")
         asset = model.new_asset(kind, name, description, created_by=by, **extra)
         self.store.put("assets", asset)
         self.bus.publish("asset.created", f"Added {kind} “{asset['name']}” to the library", by, asset_id=asset["id"])
@@ -131,7 +133,7 @@ class Studio:
         return self.asset(asset["id"])
 
     def update_asset(self, id: str, changes: dict, by: str = "user") -> dict:
-        allowed = {"name", "description", "tags", "style_id", "key_color", "body"}
+        allowed = {"name", "description", "tags", "style_id", "key_color", "body", "base"}
         with self.lock:
             asset = self.asset(id)
             for k, v in changes.items():
@@ -534,6 +536,44 @@ class Studio:
             self._save_shot(shot, by, f"Moved layout block “{obj['name']}”")
         return obj
 
+    def fit_object(self, shot_id: str, obj_id: str, frame: int, base, top=None, depth: float | None = None,
+                   floor: float = 0.0, by="user") -> dict:
+        """Match a layout block to where a painted plate shows its object (a match-move by eye): base = [[x, y], [x, y]]
+        frame pixels of the object's front-bottom left and right ends on the floor, as seen through the staging camera
+        at `frame`; top = [x, y] of its top straight above the left end (sets the height); depth keeps the block's
+        depth unless given. Characters posed against the block then line up with the painting."""
+        shot = self.shot(shot_id)
+        obj = self._find(shot["objects"], obj_id, "object")
+        cam = rig.camera_at(shot, int(frame))
+        W, H = shot["width"], shot["height"]
+        a = rig.floor_point(cam, base[0][0], base[0][1], W, H, floor)
+        b = rig.floor_point(cam, base[1][0], base[1][1], W, H, floor)
+        if not a or not b:
+            raise StudioError("those base points do not reach the floor (they are at or above the horizon)")
+        dx, dz = b[0] - a[0], b[2] - a[2]
+        wide = math.hypot(dx, dz)
+        if wide < 1e-3:
+            raise StudioError("the two base points are the same place")
+        ang = math.degrees(math.atan2(-dz, dx))
+        size = list(obj["size"])
+        if obj["shape"] == "box":
+            size[0] = wide
+        else:  # cylinders and spheres: the base points span the diameter
+            size[0] = size[2] = wide
+        if depth is not None:
+            size[2] = float(depth)
+        if top is not None:
+            size[1] = max(0.01, rig.height_above(cam, a, top[0], top[1], W, H))
+        # The front face is the measured line; the block extends away from the camera behind it.
+        nx, nz = -dz / wide, dx / wide
+        mid = [(a[0] + b[0]) / 2, (a[2] + b[2]) / 2]
+        if (mid[0] - cam["pos"][0]) * nx + (mid[1] - cam["pos"][2]) * nz < 0:
+            nx, nz = -nx, -nz
+        back = size[2] / 2
+        pos = [mid[0] + nx * back, floor, mid[1] + nz * back]
+        return self.update_object(shot_id, obj_id, {"pos": [round(c, 4) for c in pos], "size": [round(c, 4) for c in size],
+                                                    "rot_y": round(ang, 3)}, by)
+
     def delete_object(self, shot_id: str, obj_id: str, by="user") -> dict:
         with self.lock:
             shot = self.shot(shot_id)
@@ -558,7 +598,7 @@ class Studio:
 
     LAYER_FIELDS = {"name", "visible", "opacity", "blend", "parallax", "step", "fit", "anchor", "effects",
                     "cycle", "blob", "shapes", "transform", "register", "register_k", "placement", "carry",
-                    "projection", "motion_blur"}
+                    "projection", "motion_blur", "matte"}
 
     def _apply_layer_props(self, layer: dict, props: dict):
         for k, v in props.items():
@@ -570,6 +610,9 @@ class Studio:
                 raise StudioError("unknown image blob")
             if k == "motion_blur" and not 0 <= float(v or 0) <= 2:
                 raise StudioError("motion_blur is the shutter as a fraction of a frame, 0 to 2")
+            if k == "matte" and v and not (isinstance(v, dict) and v.get("layer_id") and isinstance(v.get("objects"), list)):
+                raise StudioError("matte is {layer_id: a background layer, objects: [layout block ids], grow: meters, "
+                                  "invert: bool}")
             if k == "projection" and v and not (isinstance(v, dict) and isinstance(v.get("camera"), dict)
                                                 and {"pos", "target", "fov"} <= set(v["camera"])):
                 raise StudioError("projection is {camera: {pos, target, fov, roll}, depth} or null")
@@ -664,6 +707,11 @@ class Studio:
         subject = self.asset(member["asset_id"])
         deps = [{"view": [subject["id"], v]} for v in model.view_keys(subject["kind"])
                 if not subject["views"][v].get("approved")]
+        # Wait for background plates still being painted, so the drawing sees the scene's light and scale.
+        painting = {j.get("layer_id") for j in self.store.list("jobs", shot_id=shot_id)
+                    if j["type"] == "background" and j["status"] in ("waiting", "queued", "running", "review")}
+        deps += [{"plate": [shot_id, l["id"]]} for l in shot["layers"]
+                 if l["kind"] == "background" and l["id"] in painting and not l.get("blob")]
         with self.lock:
             d = self._drawing_at(shot_id, layer_id, int(f)) or self._new_drawing(shot, layer, f, "key")
         job = self._new_job("key", by, shot_id=shot_id, layer_id=layer_id, drawing_id=d["id"], frame=int(f),
@@ -730,7 +778,8 @@ class Studio:
     def request_background(self, shot_id: str, layer_id: str | None = None, environment_id: str | None = None,
                            direction: str = "", by: str = "user", extend=None, frame: int | None = None,
                            mapped: bool = False, cover=None, depth: float | None = None, name: str | None = None,
-                           view: dict | None = None) -> dict:
+                           view: dict | None = None, after: str | None = None, blocks=None,
+                           context: bool = True) -> dict:
         """Paint a background plate through the staging camera at `frame` (default 0).
 
         extend = [left, top, right, bottom] fractions of the frame to paint beyond it, so a 2D camera move can pan
@@ -740,7 +789,10 @@ class Studio:
         everything the camera sees over those frames. depth (meters) places a mapped plate on a card that far from
         its camera (parallax for a camera that travels); without it the plate is at infinity. view = {pos, target,
         fov} paints a mapped plate through that camera instead (e.g. straight up for a sky). name: paint onto a new
-        background layer with this name (stacked above the other backgrounds) instead of the first one."""
+        background layer with this name (stacked above the other backgrounds) instead of the first one. blocks: the
+        layout block ids the guide shows (default all; [] for none), e.g. to paint the view outside a vehicle without
+        its windshield and console blocks. context=False leaves the shot's action text out of the prompt (for plates
+        that are not what the action describes, e.g. the world outside a vehicle the action happens in)."""
         if extend is not None and (len(extend) != 4 or any(float(x) < 0 or float(x) > 3 for x in extend)):
             raise StudioError("extend is [left, top, right, bottom], each between 0 and 3 frame widths/heights")
         if cover is not None:
@@ -767,7 +819,8 @@ class Studio:
         if not 0 <= f <= shot["duration"]:
             raise StudioError(f"frame must be within 0..{shot['duration']}")
         if cover is not None:  # fail early when the frames sweep too far for one plate
-            self.plate_window(shot, view or {**rig.camera_at(shot, f), "roll": 0.0}, [int(cover[0]), int(cover[1])])
+            self.plate_window(shot, view or {**rig.camera_at(shot, f), "roll": 0.0}, [int(cover[0]), int(cover[1])],
+                              float(depth) if depth else None)
         if layer_id:
             layer = self._layer(shot, layer_id)
         elif name:
@@ -782,26 +835,102 @@ class Studio:
         if env_id:
             env = self.asset(env_id)
             deps = [{"view": [env_id, v]} for v in model.view_keys(env["kind"]) if not env["views"][v].get("approved")]
+        if after:  # paint after that layer's plate is approved, so this one continues it
+            self._layer(self.shot(shot_id), after)
+            deps.append({"plate": [shot_id, after], "required": True})
         return self._new_job("background", by, shot_id=shot_id, layer_id=layer["id"], frame=f, deps=deps,
                              request={"direction": direction, "environment_id": env_id,
                                       "extend": [float(x) for x in extend] if extend else None,
                                       "mapped": bool(mapped), "cover": [int(c) for c in cover] if cover else None,
-                                      "depth": float(depth) if depth else None, "view": view},
+                                      "depth": float(depth) if depth else None, "view": view,
+                                      "blocks": list(blocks) if blocks is not None else None,
+                                      "context": bool(context)},
                              review_class="background",
                              title=f"{shot['name']} · {layer['name']}" + (f" (mapped, f{f})" if mapped else ""))
 
+    def plan_plates(self, shot_id: str, first: int, last: int, min_res: float = 0.4, depth: float | None = None) -> list:
+        """Split frames [first, last] into the fewest camera-mapped plates the staging camera can be covered with: each
+        plate is painted through the camera at the middle of its frames (roll removed) and must keep at least `min_res`
+        canvas pixels per frame pixel. Returns [{frame, cover, canvas, res}] in frame order."""
+        shot = self.shot(shot_id)
+        first, last = int(first), int(last)
+        if not 0 <= first < last <= shot["duration"] - 1:
+            raise StudioError(f"frames must be within 0..{shot['duration'] - 1}, first before last")
+
+        def fit(a, b):
+            m = (a + b) // 2
+            try:
+                win, size = self.plate_window(shot, {**rig.camera_at(shot, m), "roll": 0.0}, [a, b], depth)
+            except StudioError:
+                return None
+            res = float(size[0] / win[2])
+            return {"frame": m, "cover": [a, b], "canvas": [int(c) for c in size], "res": round(res, 3)} \
+                if res >= min_res else None
+
+        plan, a = [], first
+        while a < last:
+            best, b = None, a + 1
+            while b <= last:
+                got = fit(a, b)
+                if not got:
+                    break
+                best, b = got, b + 1
+            if not best:  # even one frame step is too much (a whip): give it its own plate anyway
+                best = fit(a, a + 1) or {"frame": a, "cover": [a, a + 1], "canvas": None, "res": 0.0}
+            plan.append(best)
+            a = best["cover"][1]
+        return plan
+
+    def paint_plates(self, shot_id: str, first: int, last: int, name: str = "BG", direction: str = "",
+                     min_res: float = 0.4, depth: float | None = None, start: str = "first", by: str = "user",
+                     after: str | None = None) -> dict:
+        """Plan the plates for frames [first, last] (plan_plates) and queue them as a chain: the `start` plate ("first",
+        "last" or "middle") is painted first and each neighbor waits for the one before it, so every plate continues
+        the approved ones and the seams match. Each goes on its own new background layer, the plates nearer the start
+        stacked higher. after: a background layer whose plate the start plate waits for (and continues)."""
+        plan = self.plan_plates(shot_id, first, last, min_res, depth)
+        if any(p["canvas"] is None for p in plan):
+            raise StudioError("the camera turns too fast somewhere for any plate; slow the move or add a cut")
+        n = len(plan)
+        i0 = {"first": 0, "last": n - 1, "middle": n // 2}.get(start, 0)
+        order = [i0] + [j for d in range(1, n) for j in (i0 - d, i0 + d) if 0 <= j < n]
+        jobs, layer_of = [], {}
+        for rank, i in enumerate(order):
+            p = plan[i]
+            label = f"{name} {i + 1}/{n}" if n > 1 else name
+            prev = after
+            if rank:
+                nb = [j for j in (i - 1, i + 1) if j in layer_of]
+                prev = layer_of[nb[0]] if nb else None
+            job = self.request_background(shot_id, direction=direction, by=by, frame=p["frame"], mapped=True,
+                                          cover=p["cover"], depth=depth, name=label, after=prev)
+            layer_of[i] = job["layer_id"]
+            jobs.append({**p, "job": job["id"], "layer_id": job["layer_id"], "name": label})
+        # Stack: the start plate (painted first, the reference the others continue) on top of its neighbors.
+        shot = self.shot(shot_id)
+        ids = [layer_of[i] for i in order]
+        others = [l for l in shot["layers"] if l["id"] not in ids]
+        bg_end = max((k + 1 for k, l in enumerate(others) if l["kind"] == "background"), default=0)
+        mine = [next(l for l in shot["layers"] if l["id"] == lid) for lid in reversed(ids)]
+        with self.lock:
+            shot = self.shot(shot_id)
+            others = [l for l in shot["layers"] if l["id"] not in ids]
+            shot["layers"] = others[:bg_end] + mine + others[bg_end:]
+            self._save_shot(shot, by, f"Planned {n} camera-mapped plates for frames {first}–{last}")
+        return {"plates": jobs}
+
     PLATE_FEATHER = 0.04  # mapped plates fade out over this fraction of their shorter side
 
-    def plate_window(self, shot: dict, cam: dict, cover) -> tuple:
-        """(window, canvas) of a mapped plate painted through `cam` that covers what the staging camera sees on
-        every frame of cover = [first, last]."""
+    def plate_window(self, shot: dict, cam: dict, cover, depth: float | None = None) -> tuple:
+        """(window, canvas) of a mapped plate painted through `cam` (a card `depth` meters away, or at infinity) that
+        covers what the staging camera sees on every frame of cover = [first, last]."""
         from . import compose, framing
 
         W, H = shot["width"], shot["height"]
         pts = np.array([[0, W / 2, W, W, W, W / 2, 0, 0], [0, 0, 0, H / 2, H, H, H, H / 2], [1] * 8], float)
         xs, ys = [], []
         for g in range(int(cover[0]), int(cover[1]) + 1):
-            Hm = compose.plate_homography({"camera": cam}, [0, 0, W, H], W, H, rig.camera_at(shot, g), W, H)
+            Hm = compose.plate_homography({"camera": cam, "depth": depth}, [0, 0, W, H], W, H, rig.camera_at(shot, g), W, H)
             q = Hm @ pts if Hm is not None else None
             if q is None or (q[2] <= 1e-6).any():
                 raise StudioError(f"at frame {g} the camera looks too far from the plate's view for one plate; "
@@ -814,9 +943,11 @@ class Studio:
         return framing.fit_window(box, margin=0.06)  # the feathered border (PLATE_FEATHER) stays outside the cover
 
     def request_prop(self, shot_id: str, object_id: str, direction: str = "", front: bool = True,
-                     by: str = "user") -> dict:
+                     by: str = "user", frame: int = 0, mapped: bool = False) -> dict:
         """Draw a layout block's library item (furniture, prop, architecture) as its own cut-out layer, so characters
-        can pass behind or in front of it. front=True stacks the new layer above the characters."""
+        can pass behind or in front of it. front=True stacks the new layer above the characters. It is drawn through the
+        staging camera at `frame`; mapped=True pins the cut-out in the 3D world as a card at the block's depth, so it
+        keeps its place (with parallax) while the staging camera moves."""
         shot = self.shot(shot_id)
         obj = self._find(shot["objects"], object_id, "layout block")
         if not obj.get("asset_id"):
@@ -824,9 +955,9 @@ class Studio:
         item = self.asset(obj["asset_id"])
         deps = [{"view": [item["id"], v]} for v in model.view_keys(item["kind"])[:1]
                 if not item["views"][v].get("approved")]
-        return self._new_job("prop", by, shot_id=shot_id, object_id=object_id, frame=0, deps=deps,
-                             request={"direction": direction, "front": bool(front)}, review_class="background",
-                             title=f"{shot['name']} · {obj['name']} cut-out")
+        return self._new_job("prop", by, shot_id=shot_id, object_id=object_id, frame=int(frame), deps=deps,
+                             request={"direction": direction, "front": bool(front), "mapped": bool(mapped)},
+                             review_class="background", title=f"{shot['name']} · {obj['name']} cut-out")
 
     def redraw(self, job_id: str, note: str, by: str = "user") -> dict:
         """Queue a new attempt of a job with correction notes."""
@@ -877,6 +1008,17 @@ class Studio:
                     return "blocked"
                 if not d.get("blob"):  # approved pixels exist (a pending redraw does not block)
                     state = "blocked" if d["status"] in ("rejected", "failed", "cancelled") else "waiting"
+            elif "plate" in dep:  # another background layer must have an approved picture first
+                sid, lid = dep["plate"]
+                shot = self.store.get("shots", sid)
+                layer = next((l for l in (shot or {}).get("layers", []) if l["id"] == lid), None)
+                if not layer:
+                    return "blocked"
+                if not layer.get("blob"):
+                    painting = any(j.get("layer_id") == lid and j["status"] in ("waiting", "queued", "running", "review")
+                                   for j in self.store.list("jobs", shot_id=sid) if j["type"] == "background")
+                    if painting or dep.get("required"):
+                        state = "waiting"
             elif "view" in dep:
                 aid, view = dep["view"]
                 a = self.store.get("assets", aid)
@@ -960,6 +1102,7 @@ class Studio:
                     layer.setdefault("history", []).append(layer["blob"])
                 layer["blob"] = blob
                 layer["placement"] = (job.get("frozen") or {}).get("placement")
+                layer["projection"] = (job.get("frozen") or {}).get("projection")
                 self._save_shot(shot, by, f"“{obj['name']}” drawn as its own layer", layer_id=layer["id"])
             self.set_job(job, "approved", by, f"Approved: {job['title']}" + (f" — {note}" if note else ""))
         if self.engine:
@@ -988,6 +1131,21 @@ class Studio:
         if job["status"] == "running" and self.engine:
             self.engine.cancel(job_id)
         return self.set_job(job, "cancelled", by, f"Cancelled: {job['title']}")
+
+    def bump(self, job_id: str, by: str = "user") -> dict:
+        """Move a waiting or queued job to the front of the queue."""
+        with self.lock:
+            job = self._get("jobs", job_id)
+            if job["status"] not in ("waiting", "queued"):
+                raise StudioError(f"only waiting or queued jobs can be moved up (this one is {job['status']})")
+            pending = [j.get("priority", 0) for j in self.store.list("jobs") if j["status"] in ("waiting", "queued")]
+            job["priority"] = min(pending + [0]) - 1
+            self.store.put("jobs", job)
+        self.bus.publish("job.bumped", f"Moved to the front of the queue: {job['title']}", by, job_id=job_id,
+                         shot_id=job.get("shot_id"))
+        if self.engine:
+            self.engine.wake()
+        return job
 
     def retry(self, job_id: str, by: str = "user") -> dict:
         job = self._get("jobs", job_id)
@@ -1073,7 +1231,8 @@ class Studio:
             for v in model.view_keys(subject["kind"]):
                 add((subject["views"][v].get("approved") or {}).get("blob"),
                     f"Model sheet of {subject['name']}, {v.replace('_', ' ')} view — exact design to follow")
-            guide_img = guide.render_pose_guide(shot, f, size=size, cast_ids=[member["id"]], onion=onion, window=window)
+            guide_img = guide.render_pose_guide(shot, f, size=size, cast_ids=[member["id"]], onion=onion, window=window,
+                                                occlude=False)  # drawn whole; holdouts put set pieces in front
             gblob = self.store.put_blob_image(guide_img)
             add(gblob, "POSE GUIDE for this exact frame, camera and canvas" +
                 (" (faint ghosts show the start and end poses)" if onion else ""))
@@ -1093,6 +1252,12 @@ class Studio:
             frozen = {"prompt": prompt, "images": images, "size": list(size), "cutout": True,
                       "key_color": subject.get("key_color", "#00ff00"), "fit": "contain", "guide": gblob,
                       "placement": window}
+            if job["request"].get("mapped"):
+                cam = rig.camera_at(shot, job.get("frame") or 0)
+                r, u, fw = rig.camera_basis(cam)
+                c = guide._Block(obj).center()
+                depth = sum((c[i] - cam["pos"][i]) * fw[i] for i in range(3))
+                frozen["projection"] = {"camera": cam, "depth": round(max(0.1, depth), 3)}
             if layer.get("register", True):
                 frozen["register"] = {**self.register_target(shot, member, f, window, size),
                                       "k": float(layer.get("register_k", 1.0))}
@@ -1114,12 +1279,15 @@ class Studio:
             window = framing.frame_window(W, H, size)
             ext = req.get("extend")  # [left, top, right, bottom] as fractions of the frame, for pans
             if req.get("cover"):
-                window, size = self.plate_window(shot, cam, req["cover"])
+                window, size = self.plate_window(shot, cam, req["cover"], req.get("depth"))
             elif ext:
                 box = framing.union(framing.rect_box(window),
                                     [-ext[0] * W, -ext[1] * H, W + ext[2] * W, H + ext[3] * H])
                 window, size = framing.fit_window(box, margin=0.0)
-            layout = guide.render_layout(shot, f, size=size, window=window, camera=cam)
+            shown = req.get("blocks")
+            seen_shot = shot if shown is None else {**shot, "objects": [o for o in shot.get("objects") or []
+                                                                       if o["id"] in shown]}
+            layout = guide.render_layout(seen_shot, f, size=size, window=window, camera=cam)
             lblob = self.store.put_blob_image(layout)
             add(lblob, "LAYOUT GUIDE: the exact camera, horizon and block placement")
             if req.get("mapped"):  # neighboring mapped plates seen through this plate's camera: paint a continuation
@@ -1137,7 +1305,7 @@ class Studio:
                     add((vv.get("approved") or {}).get("blob"), f"Location reference “{env['name']}”, {v} view")
             # Layout blocks linked to library items (furniture, props, architecture) are painted as those designs.
             furnished = []
-            for obj in shot.get("objects") or []:
+            for obj in seen_shot.get("objects") or []:
                 item = self.store.get("assets", obj.get("asset_id")) if obj.get("asset_id") else None
                 if not item:
                     continue
@@ -1149,12 +1317,14 @@ class Studio:
                     furnished.append(obj["name"])
             if style:
                 add((style["views"]["sample"].get("approved") or {}).get("blob"), "Art style reference (style only)")
-            prompt = prompts.background(shot, images, env, project, style, req.get("direction", ""),
+            prompt = prompts.background(shot if req.get("context", True) else {**shot, "action": ""}, images, env,
+                                        project, style, req.get("direction", ""),
                                         req.get("note", ""), size, furnished,
                                         camera=prompts.camera_words(cam, window, (W, H)))
             frozen = {"prompt": prompt, "images": images, "size": list(size), "cutout": False,
                       "key_color": "#00ff00", "fit": "cover", "guide": lblob, "placement": window,
-                      "projection": {"camera": cam, "depth": req.get("depth"), "feather": self.PLATE_FEATHER}
+                      "projection": {"camera": cam, "depth": req.get("depth"), "feather": self.PLATE_FEATHER,
+                                     "cover": req.get("cover")}
                       if req.get("mapped") else None}
         elif job["type"] == "prop":
             from . import framing, guide
@@ -1197,12 +1367,32 @@ class Studio:
             low = min(min(b["a"][1], b["b"][1]) - b["radius"] if b["kind"] == "bone" else b["center"][1] - max(b["radii"])
                       for b in rig.bones(world, member["body"]))
             target["grounded"] = low <= 0.08
-        return {"target": target, "mask": self.store.put_blob_image(rig_alpha)}
+        out = {"target": target, "mask": self.store.put_blob_image(rig_alpha)}
+        # What the pose guide shows when set pieces hide part of the figure: the model often draws only that part.
+        if shot.get("objects") and target:
+            seen = guide.render_mannequins(shot, f, size, [member["id"]], window=window, occlude=True).getchannel("A")
+            vis = imaging.silhouette(seen)
+            if vis and vis["height"] < 0.97 * target["height"]:
+                vis["grounded"] = target["grounded"] and vis["bottom"] >= target["bottom"] - 0.02 * target["height"]
+                out["visible"] = {"target": vis, "mask": self.store.put_blob_image(seen)}
+        return out
 
-    def reregister(self, shot_id: str, layer_id: str, by: str = "user") -> dict:
+    def _register_candidates(self, reg: dict) -> list:
+        """(target, mask) pairs of a frozen registration: the whole rig and, when set pieces hide part of it, the
+        visible part."""
+        out = []
+        for part in (reg, reg.get("visible")):
+            if part and part.get("target") and part.get("mask") and self.store.has_blob(part["mask"]):
+                with Image.open(self.store.blob_path(part["mask"])) as m:
+                    out.append((part["target"], m.convert("L")))
+        return out
+
+    def reregister(self, shot_id: str, layer_id: str, by: str = "user", refit: bool = False) -> dict:
         """Conform every approved drawing on a cel layer to the rig again, from its raw (unregistered) image: after
-        the registration method or the rig changed. The previous pixels stay in the drawing's history."""
-        from . import imaging
+        the registration method or the rig changed. refit=True also re-frames each drawing for where the rig is now
+        (after moving the character or the camera): its canvas is mapped onto a fresh window around the mannequin
+        and registered there, so modest re-staging needs no redraws. The previous pixels stay in the history."""
+        from . import framing, imaging
 
         shot = self.shot(shot_id)
         layer = self._layer(shot, layer_id)
@@ -1214,16 +1404,22 @@ class Studio:
             frozen = (job or {}).get("frozen") or {}
             if not raw or not self.store.has_blob(raw) or not frozen.get("placement"):
                 continue
-            reg = self.register_target(shot, member, d["frame"], frozen["placement"], frozen["size"])
-            with Image.open(self.store.blob_path(reg["mask"])) as m:
-                mask = m.convert("L")
             with Image.open(self.store.blob_path(raw)) as r:
                 img = r.convert("RGBA")
-            out, info = imaging.register(img, reg["target"], float(layer.get("register_k", 1.0)), mask=mask)
-            x, y, w, h = frozen["placement"]
+            window, size = frozen["placement"], tuple(frozen["size"])
+            if refit:
+                window, size = self.cel_window(shot, member, d["frame"])
+                k = min(size[0] / img.width, size[1] / img.height)  # the old canvas, uniformly into the new one
+                fitted = Image.new("RGBA", tuple(size), (0, 0, 0, 0))
+                piece = img.resize((max(1, round(img.width * k)), max(1, round(img.height * k))), Image.LANCZOS)
+                fitted.paste(piece, ((size[0] - piece.width) // 2, (size[1] - piece.height) // 2))
+                img = fitted
+            reg = self.register_target(shot, member, d["frame"], window, size)
+            out, info = imaging.register_best(img, self._register_candidates(reg), float(layer.get("register_k", 1.0)))
+            x, y, w, h = window
             if info and info.get("pad"):
                 l, t, r_, b = info["pad"]
-                sx, sy = w / img.width, h / img.height
+                sx, sy = w / size[0], h / size[1]
                 x, y, w, h = x - l * sx, y - t * sy, w + (l + r_) * sx, h + (t + b) * sy
             with self.lock:
                 d = self._get("drawings", d["id"])
@@ -1245,9 +1441,15 @@ class Studio:
         boxes = [rig.screen_bounds(shot, member, x, shot["width"], shot["height"]) for x in [f, *onion]]
         if not any(boxes):
             raise StudioError(f"{member['name']} is not in front of the staging camera at frame {f}")
+        # Only what the frame can show is drawn: a close-up gets the whole canvas for the face, not for an unseen body.
+        W, H = shot["width"], shot["height"]
+        x0, y0, x1, y1 = framing.union(*boxes)
+        box = [max(x0, -0.12 * W), max(y0, -0.12 * H), min(x1, 1.12 * W), min(y1, 1.12 * H)]
+        if box[2] <= box[0] or box[3] <= box[1]:
+            raise StudioError(f"{member['name']} is outside the frame at frame {f}")
         # A generous margin: the image model tends to draw a little large, and registration needs the whole
         # figure on the canvas to measure it.
-        return framing.fit_window(framing.union(*boxes), margin=0.16)
+        return framing.fit_window(box, margin=0.16)
 
     # Notes ----------------------------------------------------------------------------------------
     def list_notes(self, shot_id: str | None = None, status: str | None = None) -> list:
