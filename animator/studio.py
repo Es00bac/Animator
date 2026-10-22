@@ -1388,13 +1388,16 @@ class Studio:
                 t = (f - lo) / max(1, hi - lo)
                 onion = [lo, hi]
             window, size = self.cel_window(shot, member, f, onion, [d for _, d, _, _ in ends], crop=bool(layer.get("crop")), part=layer.get("part"))
+            neighbours = []  # (frame, image placed on this canvas) of the drawings around this one
             for x, d, word, when in ends:
                 if d and d.get("blob"):
                     src = Image.open(self.store.blob_path(d["blob"]))
                     rect = d.get("placement") or framing.cover_placement(W, H, src.width, src.height)
-                    aligned = self.store.put_blob_image(framing.place_into(src, rect, window, size))
+                    placed = framing.place_into(src, rect, window, size)
+                    aligned = self.store.put_blob_image(placed)
                     add(aligned, f"{word} drawing (frame {x}) — same character, {when} in the motion, already "
                                  "positioned exactly where it belongs on this canvas")
+                    neighbours.append((x, placed, word))
             if not ends:  # a key: the nearest approved drawings before and after it keep design, line and color
                 have = [d for d in self.drawings(shot["id"], layer["id"]) if d.get("blob") and d["frame"] != f]
                 prev = max((d for d in have if d["frame"] < f), key=lambda d: d["frame"], default=None)
@@ -1403,7 +1406,9 @@ class Studio:
                     if d:
                         src = Image.open(self.store.blob_path(d["blob"]))
                         rect = d.get("placement") or framing.cover_placement(W, H, src.width, src.height)
-                        add(self.store.put_blob_image(framing.place_into(src, rect, window, size)),
+                        placed = framing.place_into(src, rect, window, size)
+                        neighbours.append((d["frame"], placed, when.upper()))
+                        add(self.store.put_blob_image(placed),
                             f"Approved drawing of this character at frame {d['frame']} ({when} in this shot), positioned "
                             "on this canvas where it was: the same character model; this frame's pose follows the "
                             "pose guide and must flow naturally from and into the neighbouring drawings")
@@ -1415,6 +1420,14 @@ class Studio:
             gblob = self.store.put_blob_image(guide_img)
             add(gblob, "POSE GUIDE for this exact frame, camera and canvas" +
                 (" (faint ghosts show the start and end poses)" if onion else ""))
+            for x, placed, word in neighbours:  # how the mannequin maps onto her body in the drawings around this one
+                add(self.store.put_blob_image(guide.render_overlay(shot, member, x, placed, size, window)),
+                    f"The {word.lower()} drawing (frame {x}) with ITS mannequin drawn over it: the same mannequin parts "
+                    "on the same body parts. Move every part from there exactly as the mannequin moves to this frame")
+            labeled = guide.render_pose_labeled(shot, f, member, size, window, [x for x, _p, _w in neighbours])
+            add(self.store.put_blob_image(labeled), "LABELED copy of the pose guide, for reading only (never draw text, "
+                "arrows or the legend): which hand and foot is which, where the face points, and arrows from where each "
+                "hand and foot was in the neighbouring drawings to where it is now")
             side = guide.render_pose_side(shot, f, member)
             add(self.store.put_blob_image(side), "The SAME POSE seen from the side (the camera swung 90 degrees to the "
                 "right around the figure), only to show depth: which arm and leg are nearer the shot camera and how far "

@@ -232,7 +232,7 @@ class GuideTest(StudioCase):
         free = guide.render_pose_guide(sc.shot, 0, size=self.SIZE)
         ax, ay = self.along(sc, "l_knee", "l_ankle", 0.45)
         shin = self.patch(free, ax, ay)
-        self.assertGreater(shin[2] - shin[0], 45)  # a blue shin without the table
+        self.assertGreater(shin[1] - shin[0], 45)  # a green (left leg) shin without the table
         self.studio.add_object(sc.shot_id, "table", "box", pos=[0, 0, 1.6], size=[2, 0.8, 0.7], color="#b08968")
         covered = guide.render_pose_guide(sc.shot, 0, size=self.SIZE)
         self.assertGreater(px(covered, ax, ay)[0] - px(covered, ax, ay)[2], 20)  # the table in front hides the leg
@@ -296,8 +296,8 @@ class GuideTest(StudioCase):
             img = guide.render_pose_guide(sc.shot, 0, size=self.SIZE)
             upper = sum(self.patch(img, *self.along(sc, "l_shoulder", "l_elbow")))
             ratio[name] = sum(self.patch(img, *self.along(sc, "l_elbow", "l_wrist"))) / upper
-        self.assertGreater(ratio["toward"], 1.06)  # the hand end is nearer: brighter
-        self.assertLess(ratio["away"], 0.94)       # the hand end is farther: darker
+        # The forearm is a lighter shade than the upper arm by design; the depth shading still separates them.
+        self.assertGreater(ratio["toward"], ratio["away"] * 1.15)
 
     def test_facets_have_edges(self):
         """Thin darker lines outline every facet: the ridge between a thigh's two visible faces, and its outline."""

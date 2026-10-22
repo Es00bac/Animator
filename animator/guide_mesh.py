@@ -95,6 +95,13 @@ SEGMENTS = {
     "toe": ((0.030, 0.026), (0.028, 0.018)),        # foot
 }
 FRONT = (236, 226, 204)   # the torso's front panel and the pelvis buckle
+# Body-style limb colors: each limb its own hue (arms blue / red as in the interface, legs green / orange), the upper
+# segment darkest and the hand or foot lightest, so crossing limbs and bent elbows and knees read without doubt.
+LIMB = {("left", "arm"): (40, 100, 215), ("right", "arm"): (215, 55, 45),
+        ("left", "leg"): (40, 160, 80), ("right", "leg"): (235, 140, 25)}
+SEGMENT_SHADE = {"shoulder": 0.85, "elbow": 0.85, "wrist": 1.0, "hand": 1.18,  # bone named by its child joint:
+                 "knee": 0.85, "ankle": 1.0, "toe": 1.18}                       # knee = thigh, ankle = shin, toe = foot
+ARM_PARTS = {"shoulder", "elbow", "wrist", "hand"}
 SOLE = (52, 54, 60)
 HAIR = (58, 60, 68)
 SIDES = 8
@@ -254,7 +261,10 @@ class Figure:
             return []
         tris, normals, facet, dirs = m
         base = self._tone(item["side"] if part not in ("spine", "chest", "neck", "head") else "center")
-        if part == "hip":
+        if part in SEGMENT_SHADE and item["side"] in ("left", "right") and self.ghost is None:
+            limb = "arm" if part in ARM_PARTS else "leg"
+            base = np.minimum(255, np.array(LIMB[(item["side"], limb)], np.float32) * SEGMENT_SHADE[part])
+        if part == "hip":  # the pelvis block stays neutral
             base = self._tone("center")
         cols = np.repeat(base[None], SIDES + 2, axis=0)
         if self.ghost != "gray":

@@ -446,6 +446,83 @@ def render_pose_guide(shot: dict, f: float, size=(1536, 1024), cast_ids=None, on
     return _render(shot, f, size, figures, floor=True, blocks=True, cam=cam, occlude=occlude)
 
 
+LABEL_JOINTS = (("l_hand", "LEFT HAND", (40, 100, 215)), ("r_hand", "RIGHT HAND", (215, 55, 45)),
+                ("l_toe", "LEFT FOOT", (40, 160, 80)), ("r_toe", "RIGHT FOOT", (235, 140, 25)))
+
+
+def render_pose_labeled(shot: dict, f: float, member: dict, size, window=None, motion_from=()) -> Image.Image:
+    """The pose guide with words on it, for reading only: each hand and foot named (the character's own left and
+    right), an arrow from the head along where the face points, a legend of the limb colors, and, for each frame in
+    `motion_from` (the neighbouring drawings), arrows from where each hand and foot was then to where it is now."""
+    from PIL import ImageDraw
+    from . import vector
+
+    img = render_pose_guide(shot, f, size=size, cast_ids=[member["id"]], window=window, occlude=False).convert("RGB")
+    cam = _camera(shot, f, size, window)
+    body = member.get("body")
+    W, H = img.size
+    d = ImageDraw.Draw(img)
+    fs = max(14, round(W / 48))
+    font = vector._font(fs)
+    small = vector._font(max(12, round(fs * 0.8)))
+    world = rig.solve(rig.evaluate(member.get("keys") or [], f), body)
+
+    def at(p):
+        x, y, z = cam.project(p)
+        return None if x is None else (x, y)
+
+    for other in motion_from or ():
+        ow = rig.solve(rig.evaluate(member.get("keys") or [], other), body)
+        for j, _name, col in LABEL_JOINTS:
+            a, b = at(ow[j]["pos"]), at(world[j]["pos"])
+            if a and b and math.dist(a, b) > 6:
+                d.line([a, b], fill=col, width=max(2, fs // 6))
+                d.ellipse([a[0] - 5, a[1] - 5, a[0] + 5, a[1] + 5], outline=col, width=2)
+                ang = math.atan2(b[1] - a[1], b[0] - a[0])
+                for da in (2.6, -2.6):
+                    d.line([b, (b[0] + 14 * math.cos(ang + da), b[1] + 14 * math.sin(ang + da))], fill=col,
+                           width=max(2, fs // 6))
+    used = []
+    for j, name, col in LABEL_JOINTS:
+        q = at(world[j]["pos"])
+        if not q:
+            continue
+        tx, ty = q[0] + fs, q[1] - fs * 0.6
+        while any(abs(ty - u) < fs * 1.1 and abs(tx - v) < fs * 6 for v, u in used):
+            ty += fs * 1.2
+        used.append((tx, ty))
+        d.line([q, (tx, ty + fs * 0.5)], fill=(30, 30, 30), width=2)
+        tw = d.textlength(name, font=font)
+        d.rectangle([tx - 3, ty - 2, tx + tw + 3, ty + fs + 3], fill=(255, 255, 255), outline=col, width=2)
+        d.text((tx, ty), name, fill=col, font=font)
+    face = at(rig.face_point(rig.evaluate(member.get("keys") or [], f), body, "nose", out=0.0))
+    tip = at(rig.face_point(rig.evaluate(member.get("keys") or [], f), body, "nose", out=0.25))
+    if face and tip:
+        d.line([face, tip], fill=(20, 20, 20), width=max(3, fs // 5))
+        d.text((tip[0] + 4, tip[1] - fs / 2), "FACE", fill=(20, 20, 20), font=font)
+    legend = [("LEFT arm", LABEL_JOINTS[0][2]), ("RIGHT arm", LABEL_JOINTS[1][2]), ("LEFT leg", LABEL_JOINTS[2][2]),
+              ("RIGHT leg", LABEL_JOINTS[3][2]), ("light panel = FRONT of body", (150, 140, 110)),
+              ("dark cap = hair / BACK of head", (60, 60, 68))]
+    y = 6
+    for text, col in legend:
+        d.rectangle([6, y, 6 + fs, y + fs], fill=col)
+        d.text((12 + fs, y - 1), text, fill=(20, 20, 20), font=small)
+        y += fs + 6
+    return img
+
+
+def render_overlay(shot: dict, member: dict, frame: int, drawing_img, size, window=None) -> Image.Image:
+    """A neighbouring drawing (already placed on this canvas) with its own frame's mannequin over it at 45%: shows the
+    image model exactly how the mannequin's parts map onto the character's body."""
+    base = Image.new("RGBA", tuple(size), (128, 128, 128, 255))
+    base.alpha_composite(drawing_img.convert("RGBA"))
+    man = render_mannequins(shot, frame, size, [member["id"]], window=window)
+    a = man.getchannel("A").point(lambda v: int(v * 0.45))
+    man.putalpha(a)
+    base.alpha_composite(man)
+    return base.convert("RGB")
+
+
 def render_pose_side(shot: dict, f: float, member: dict, size=(768, 768), turn: float = 90.0) -> Image.Image:
     """The same pose seen from the side: the camera swung `turn` degrees around the figure (positive: to the shot
     camera's right) at the figure's height, framing the whole body on a plain floor. Shows the image model which

@@ -103,8 +103,10 @@ def reference_view(asset: dict, view: str, images: list, parents: list, project=
 
 
 GUIDE_EXPLAINER = (
-    "The pose guide is a jointed mannequin rendered from the exact shot camera. Its limbs on the character's own left "
-    "side are blue, on the right side red; the torso is gray with a light panel on the FRONT of the chest and belly and "
+    "The pose guide is a jointed mannequin rendered from the exact shot camera. Each limb has its own color (the "
+    "character's own left and right): LEFT arm blue, RIGHT arm red, LEFT leg green, RIGHT leg orange, each limb "
+    "darkest at the shoulder or hip and lightest at the hand or foot; the torso is gray with a light panel on the FRONT "
+    "of the chest and belly and "
     "a light buckle on the front of the pelvis (the back is darker). The head has a light face (two dark eyes and a "
     "small nose cone where the face points) and dark hair on the back and top. Feet point the way the toes go, with "
     "dark soles underneath; hands are flat with a thumb. Where the mannequin's eyes are, the character's eyes go; where "
