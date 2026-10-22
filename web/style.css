@@ -818,3 +818,69 @@ button.p-link:hover { text-decoration: underline; }
 /* The reason sent with the person's edits */
 .why-chip { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px;
   border: 1px dashed var(--accent, #5b5bd6); color: var(--accent, #5b5bd6); }
+
+/* === layers palette + transform gizmo (Composite tab) === */
+.stg-body { flex: 1; min-height: 0; min-width: 0; display: flex; position: relative; }
+.stg-body > .stg-view { min-width: 0; }
+/* a little tighter, so the two new toggles still leave the toolbar on one row */
+.stg-toolbar { gap: 6px 5px; }
+.stg-btn { padding: 3px 9px; }
+.stg-sep { margin: 0 2px; }
+.stg-rig { gap: 4px; }
+.stg-rig-op { width: 56px; }
+.stg-zoom { min-width: 30px; }
+
+.stg-lp { flex: none; width: 204px; min-height: 0; display: flex; flex-direction: column; background: var(--panel); border-right: 1px solid var(--line); font-size: 12px; }
+.stg-lp.float { position: absolute; z-index: 6; max-height: calc(100% - 8px); border: 1px solid var(--line-2); border-radius: 10px; box-shadow: 0 8px 30px rgba(0,0,0,.28); overflow: hidden; }
+.lp-head { flex: none; display: flex; align-items: center; gap: 2px; padding: 5px 5px 5px 10px; background: var(--panel-2); border-bottom: 1px solid var(--line); user-select: none; }
+.stg-lp.float .lp-head { cursor: grab; }
+.lp-head.moving { cursor: grabbing; }
+.lp-title { flex: 1; min-width: 0; display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
+.lp-count { font-style: normal; font-weight: 400; font-size: 11px; color: var(--muted); }
+.lp-hb { border: 1px solid transparent; background: transparent; padding: 3px; line-height: 0; border-radius: 5px; color: var(--muted); flex: none; }
+.lp-hb:hover { color: var(--text); background: var(--line); border-color: transparent; }
+.lp-list { position: relative; flex: 1; min-height: 0; overflow-y: auto; padding: 6px; display: grid; gap: 4px; align-content: start; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
+.lp-row { display: flex; align-items: center; gap: 6px; padding: 4px 3px 4px 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); cursor: pointer; min-width: 0; user-select: none; touch-action: none; }
+.lp-row:hover { border-color: var(--line-2); }
+.lp-row.sel { border-color: var(--accent); background: var(--accent-weak); }
+.lp-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.lp-row.off .lp-name { color: var(--faint); text-decoration: line-through; }
+.lp-row.off .lp-thumb { opacity: .45; }
+.lp-row.dragging { opacity: .55; box-shadow: 0 4px 14px rgba(0,0,0,.3); }
+.lp-list.reordering, .lp-list.reordering .lp-row { cursor: grabbing; }
+.lp-drop { position: absolute; left: 6px; right: 6px; height: 2px; margin-top: -1px; border-radius: 2px; background: var(--accent); pointer-events: none; z-index: 2; }
+.lp-thumb { flex: none; width: 40px; height: 28px; border-radius: 5px; border: 1px solid var(--line); overflow: hidden; display: grid; place-items: center; color: var(--muted); }
+.lp-thumb img { width: 100%; height: 100%; object-fit: contain; display: block; pointer-events: none; }
+.lp-text { flex: 1; min-width: 0; display: grid; line-height: 1.25; }
+.lp-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lp-sub { font-style: normal; font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lp-btn { flex: none; width: 24px; height: 24px; padding: 0; display: grid; place-items: center; border: none; border-radius: 5px; background: transparent; color: var(--muted); }
+.lp-btn:hover { background: var(--line); color: var(--text); }
+.lp-lock:not(.on) { opacity: .5; }
+.lp-lock:not(.on):hover { opacity: 1; }
+.lp-lock.on { color: var(--warn); }
+.lp-eye.on { color: var(--faint); }
+.lp-row.locked .lp-name::after { content: "  locked"; font-weight: 400; font-size: 10.5px; color: var(--warn); }
+.lp-empty { padding: 14px 8px; color: var(--muted); text-align: center; }
+.lp-foot { flex: none; padding: 6px 10px 8px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; line-height: 1.35; }
+
+.stg-gz { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.gz-quad, .gz-stem { fill: none; stroke: var(--accent); stroke-width: 1.5; stroke-linejoin: round; }
+.gz-quad.under, .gz-stem.under { stroke: rgba(0,0,0,.55); stroke-width: 3.5; }
+.stg-gz.locked .gz-quad:not(.under) { stroke: var(--warn); stroke-dasharray: 6 4; }
+.stg-gz-h { pointer-events: all; }
+.gz-hit { fill: transparent; }
+.gz-dot { fill: #fff; stroke: var(--accent); stroke-width: 1.6; filter: drop-shadow(0 1px 1.5px rgba(0,0,0,.55)); }
+.stg-gz-h:hover .gz-dot { fill: var(--accent); }
+.stg-gz-h.rot { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='22' height='22' viewBox='0 0 22 22'%3E%3Cg fill='none' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M16.4 8.4A6.4 6.4 0 1 0 17.2 12.4' stroke='white' stroke-width='4.2'/%3E%3Cpath d='M16.4 8.4A6.4 6.4 0 1 0 17.2 12.4' stroke='black' stroke-width='2'/%3E%3Cpath d='M12.8 7.4l3.8 1.1.6-4' stroke='white' stroke-width='4.2'/%3E%3Cpath d='M12.8 7.4l3.8 1.1.6-4' stroke='black' stroke-width='2'/%3E%3C/g%3E%3C/svg%3E") 11 11, grab; }
+.stg-view.gz-over { cursor: move; }
+.stg-view.gz-drag { cursor: grabbing; }
+.stg-gz-read { position: absolute; z-index: 4; left: 50%; top: 8px; transform: translateX(-50%); display: inline-flex; align-items: baseline; flex-wrap: wrap; justify-content: center; gap: 0 10px; width: max-content; max-width: calc(100% - 12px); padding: 3px 11px; border-radius: 999px;
+  background: rgba(20,20,24,.86); color: #f2f2f4; box-shadow: 0 0 0 1px rgba(255,255,255,.16); font-size: 11.5px; line-height: 1.55; font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none; }
+.gz-name { max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
+.gz-cell { display: inline-flex; gap: 4px; align-items: baseline; }
+.gz-cell i { font-style: normal; font-size: 10.5px; color: #b9bac4; }
+.gz-cell.chg { color: #ffd479; font-weight: 600; }
+.gz-cell.chg i { color: #e8bf6a; }
+.gz-note { color: #ffd479; }
+@media (max-width: 1100px) { .stg-lp { width: 184px; } }

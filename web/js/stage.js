@@ -1,9 +1,14 @@
 // "Composite" tab: live preview of the current shot (browser compositor), annotation tool and overlays.
 // Playback is driven by ctx (app.js tick emits 'frame'); this module only draws what it is told to.
+// Direct manipulation lives in two modules: stage-layers.js (the layers palette) and stage-gizmo.js (click a layer on the picture to
+// select it; move, scale, rotate and skew the selected one, keyed at the playhead on release).
 import { el } from './ui.js';
 import { createCompositor, GEN_SIZE } from './compositor.js';
 import { loadRig } from './rig3d.js';
 import { createNotes } from './stage-notes.js';
+import { createGizmo } from './stage-gizmo.js';
+import { createPalette } from './stage-layers.js';
+import { onLockChange } from './layer-lock.js';
 
 const PAD = 18;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -42,11 +47,12 @@ export async function mount(container, ctx) {
   const S = {
     mode: store.get('mode', 'animatic'), onion: store.get('onion', false), safe: store.get('safe', false), outline: store.get('outline', false),
     rigAnimatic: store.get('rigAnimatic', true), rigFinal: store.get('rigFinal', false), rigOpacity: clamp(Number(store.get('rigOpacity', 0.6)) || 0.6, 0.35, 1), tool: 'view',
+    transform: store.get('transform', true) !== false,
   };
   const rigOn = () => (S.mode === 'final' ? S.rigFinal : S.rigAnimatic);
   const V = { fit: true, scale: 1, dx: 0, dy: 0 };
   let frame = { x: 0, y: 0, w: 0, h: 0, W: 1920, H: 1080 };
-  let raf = 0, hudSig = '', lastShotId = null;
+  let raf = 0, hudSig = '', lastShotId = null, lastRep = null;
 
   // ---- DOM -------------------------------------------------------------------------------------------
   const btn = (label, title, onclick, cls = '') => el('button', { type: 'button', class: `stg-btn ${cls}`, title, onclick }, label);
@@ -61,6 +67,11 @@ export async function mount(container, ctx) {
   const rigOp = el('input', { type: 'range', class: 'stg-rig-op', min: '35', max: '100', step: '5', title: 'Rig overlay opacity', 'aria-label': 'Rig overlay opacity',
     oninput: () => { S.rigOpacity = clamp(Number(rigOp.value) / 100, 0.35, 1); store.set('rigOpacity', S.rigOpacity); paintToolbar(); draw(); } });
   const rigVal = el('span', { class: 'stg-rig-val muted' });
+  const palette = createPalette(ctx);
+  const layersBtn = btn('Layers', 'Show or hide the layers palette: every layer front to back with a thumbnail, visibility, a lock and drag to reorder.', () => palette.toggle(), 'tog');
+  const xformBtn = btn('Transform', 'Select layers on the picture and move them. Click a layer to select it (Ctrl-click: the one underneath); then drag inside its box to move it, '
+    + 'a corner to scale, an edge to stretch, the dot above to rotate. Shift: straight line, each axis on its own, 15° steps · Alt: about the center · Ctrl on an edge: skew · Esc: cancel. '
+    + 'Letting go keys the change at the playhead. Off: dragging the picture only pans the view.', () => toggle('transform'), 'tog');
   const fitBtn = btn('Fit', 'Fit the whole frame in view (double-click the picture too)', () => zoomFit());
   const oneBtn = btn('100%', 'Show at actual size (scroll to zoom, drag to move)', () => zoom100());
   const zoomLabel = el('span', { class: 'stg-zoom muted' });
@@ -68,7 +79,8 @@ export async function mount(container, ctx) {
   const hint = el('span', { class: 'stg-hint muted', hidden: true }, 'Click the picture where you want to leave a note · Esc to stop');
   const toolbar = el('div', { class: 'stg-toolbar' },
     el('div', { class: 'stg-seg', role: 'group', 'aria-label': 'Preview mode' }, modeBtns.animatic, modeBtns.final),
-    onionBtn, safeBtn, outlineBtn, el('span', { class: 'stg-rig' }, rigBtn, rigOp, rigVal), el('span', { class: 'stg-sep' }), fitBtn, oneBtn, zoomLabel,
+    onionBtn, safeBtn, outlineBtn, el('span', { class: 'stg-rig' }, rigBtn, rigOp, rigVal), el('span', { class: 'stg-sep' }), layersBtn, xformBtn,
+    el('span', { class: 'stg-sep' }), fitBtn, oneBtn, zoomLabel,
     el('span', { class: 'stg-sep' }), noteBtn, hint);
 
   const canvas = el('canvas', { class: 'stg-canvas', 'aria-label': 'Composite preview' });
@@ -85,14 +97,16 @@ export async function mount(container, ctx) {
   const pop = el('div', { class: 'stg-pop', hidden: true });
   const emptyTitle = el('b'), emptyText = el('span', { class: 'muted' });
   const empty = el('div', { class: 'stg-empty' }, el('div', { class: 'stg-empty-box' }, emptyTitle, emptyText));
-  const view = el('div', { class: 'stg-view checker', tabindex: '0' }, shadow, canvas, frameEl, pop, empty);
-  container.replaceChildren(el('div', { class: 'stg-root' }, toolbar, view));
+  const gizmo = createGizmo(ctx, { view: () => view, enabled: () => S.transform && S.tool === 'view', geo: () => ({ x: frame.x, y: frame.y, s: V.scale }), redraw: () => invalidate() });
+  const view = el('div', { class: 'stg-view checker', tabindex: '0' }, shadow, canvas, frameEl, gizmo.svg, gizmo.readout, pop, empty);
+  container.replaceChildren(el('div', { class: 'stg-root' }, toolbar, el('div', { class: 'stg-body' }, palette.root, view)));
   const notes = createNotes(ctx, { view, pins, pop });
 
   // ---- State helpers ---------------------------------------------------------------------------------
   function paintToolbar() {
     for (const [k, b] of Object.entries(modeBtns)) { b.classList.toggle('on', S.mode === k); b.setAttribute('aria-pressed', String(S.mode === k)); }
     for (const [b, k] of [[onionBtn, 'onion'], [safeBtn, 'safe'], [outlineBtn, 'outline']]) { b.classList.toggle('on', !!S[k]); b.setAttribute('aria-pressed', String(!!S[k])); }
+    for (const [b, on] of [[layersBtn, palette.shown], [xformBtn, S.transform]]) { b.classList.toggle('on', !!on); b.setAttribute('aria-pressed', String(!!on)); }
     rigBtn.classList.toggle('on', rigOn()); rigBtn.setAttribute('aria-pressed', String(rigOn()));
     rigOp.disabled = !rigOn(); rigOp.value = String(Math.round(S.rigOpacity * 100)); rigVal.textContent = `${Math.round(S.rigOpacity * 100)}%`;
     rigVal.classList.toggle('off', !rigOn());
@@ -140,6 +154,7 @@ export async function mount(container, ctx) {
     g.setTransform(1, 0, 0, 1, 0, 0);
     g.clearRect(0, 0, canvas.width, canvas.height);
     frameEl.hidden = shadow.hidden = true;
+    gizmo.update(null);
     empty.hidden = false;
     zoomLabel.textContent = '';
     noteBtn.disabled = fitBtn.disabled = oneBtn.disabled = true;
@@ -161,14 +176,16 @@ export async function mount(container, ctx) {
     g.clearRect(0, 0, canvas.width, canvas.height);
     g.setTransform(dpr * V.scale, 0, 0, dpr * V.scale, dpr * frame.x, dpr * frame.y);
     const cel = selectedCel(shot);
-    const rep = comp.render(g, shot, f, {
+    const rep = comp.render(g, gizmo.preview(shot, f), f, {
       W: frame.W, H: frame.H, mode: S.mode, drawings: ctx.state.drawings, rig, playing: ctx.state.playing,
       genSize: ctx.state.overview?.settings?.gen_size || GEN_SIZE,
       onion: S.onion && cel ? { layerId: cel.id, opacity: 0.25 } : null,
       selectedLayerId: S.outline ? ctx.state.selection.layerId : null,
       rigOverlay: rigOn() && rig ? { opacity: S.rigOpacity } : null,
     });
-    if (rep.outline) outline(g, rep.outline);
+    lastRep = rep;
+    gizmo.update(rep);
+    if (rep.outline && !gizmo.shown()) outline(g, rep.outline);   // the gizmo's box is the outline when it is up
     g.setTransform(1, 0, 0, 1, 0, 0);
     const z = `${Math.round(V.scale * 100)}%`;
     if (zoomLabel.textContent !== z) zoomLabel.textContent = z;
@@ -206,11 +223,13 @@ export async function mount(container, ctx) {
     hudBL.replaceChildren(...chips.map(([kind, text, tip]) => el('span', { class: `stg-chip ${kind}`, title: tip }, el('i'), text)));
   }
 
-  // ---- Pointer: pan, wheel zoom, note tool ----------------------------------------------------------------
+  // ---- Pointer: select and move layers, pan, wheel zoom, note tool ---------------------------------------------------
+  // A left press on a layer selects it (the gizmo may then move it); a press on nothing, or any middle-button press, pans the view,
+  // and a plain click on nothing clears the selection. With Transform off the picture only pans.
   let drag = null;
   view.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 && e.button !== 1) return;
-    if (e.target.closest('.stg-pop, .stg-pin')) return;
+    if (e.target.closest('.stg-pop, .stg-pin, .stg-gz-read')) return;
     view.focus({ preventScroll: true });
     const r = view.getBoundingClientRect();
     const nx = (e.clientX - r.left - frame.x) / frame.w, ny = (e.clientY - r.top - frame.y) / frame.h;
@@ -220,20 +239,28 @@ export async function mount(container, ctx) {
       return;
     }
     if (!ctx.state.shot) return;
-    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, dx: V.dx, dy: V.dy, moved: false };
+    const pick = e.button === 0 && S.tool === 'view' && S.transform;
+    if (pick && gizmo.press(e)) return;
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, dx: V.dx, dy: V.dy, moved: false, clear: pick };
     view.setPointerCapture(e.pointerId);
   });
   view.addEventListener('pointermove', (e) => {
-    if (!drag || drag.id !== e.pointerId) return;
+    if (!drag) { gizmo.hover(e); return; }
+    if (drag.id !== e.pointerId) return;
     const mx = e.clientX - drag.x, my = e.clientY - drag.y;
     if (!drag.moved && Math.hypot(mx, my) < 3) return;
     drag.moved = true; V.fit = false; view.classList.add('panning');
     V.dx = drag.dx + mx; V.dy = drag.dy + my;
     invalidate();
   });
-  const endDrag = (e) => { if (drag && drag.id === e.pointerId) { drag = null; view.classList.remove('panning'); } };
+  const endDrag = (e) => {
+    if (!drag || drag.id !== e.pointerId) return;
+    if (drag.clear && !drag.moved && e.type === 'pointerup' && ctx.state.selection.layerId) ctx.select('layerId', null);   // clicked on nothing
+    drag = null; view.classList.remove('panning');
+  };
   view.addEventListener('pointerup', endDrag);
   view.addEventListener('pointercancel', endDrag);
+  view.addEventListener('pointerleave', () => view.classList.remove('gz-over'));
   view.addEventListener('dblclick', (e) => { if (S.tool === 'view' && !e.target.closest('.stg-pop, .stg-pin')) zoomFit(); });
   view.addEventListener('wheel', (e) => {
     if (!ctx.state.shot || e.target.closest('.stg-pop')) return;
@@ -257,27 +284,32 @@ export async function mount(container, ctx) {
   ro.observe(view);
   comp.onLoad(invalidate);
   loadRig(ctx.api).then((r) => { rig = r; invalidate(); }).catch((e) => console.error('rig', e));
-  ctx.on('frame', () => { draw(); notes.sync(); });
-  ctx.on('playing', () => invalidate());   // a still frame is drawn at full density
+  ctx.on('frame', () => { draw(); notes.sync(); if (!ctx.state.playing) palette.sync(); });
+  ctx.on('playing', () => { invalidate(); palette.sync(); });   // a still frame is drawn at full density
   ctx.on('shot', (shot) => {
     if ((shot?.id || null) !== lastShotId) { lastShotId = shot?.id || null; V.fit = true; notes.close(); hudSig = ''; comp.clear(); }
     comp.preload(shot, ctx.state.drawings);
-    draw(); notes.sync();
+    draw(); notes.sync(); palette.sync();
   });
-  ctx.on('project', () => { if (!ctx.state.shot) draw(); });
-  ctx.on('drawings', (d) => { comp.preload(ctx.state.shot, d); draw(); });
+  ctx.on('project', () => { if (!ctx.state.shot) { draw(); palette.sync(); } });
+  ctx.on('drawings', (d) => { comp.preload(ctx.state.shot, d); draw(); palette.sync(); });
   ctx.on('notes', () => notes.sync());
   ctx.on('jobs', () => invalidate());
-  ctx.on('select', ({ kind }) => { if (kind === 'noteId') notes.sync(); else invalidate(); });
-  ctx.on('tab', ({ area, tab }) => { if (area === 'center' && tab === 'stage') invalidate(); });
-  ctx.stage = { comp, state: S, view: V, draw, ro };
+  ctx.on('select', ({ kind }) => { if (kind === 'noteId') notes.sync(); else { invalidate(); if (kind === 'layerId') palette.sync(); } });
+  ctx.on('tab', ({ area, tab }) => { if (area === 'center' && tab === 'stage') { invalidate(); palette.place(); } });
+  palette.onChange(() => { paintToolbar(); invalidate(); });
+  onLockChange(() => invalidate());   // a locked layer loses its handles
+  ctx.stage = { comp, state: S, view: V, draw, ro, gizmo, palette, get report() { return lastRep; } };
 
-  // Dev hook for screenshots: #final #onion #safe #outline #zoom100 #frame=24 #note=<n> (open the nth pin)
+  // Dev hook for screenshots: #final #onion #safe #outline #zoom100 #frame=24 #note=<n> (open the nth pin) #lpfloat (palette floating)
+  // #notransform (transform tools off); with the Shot tab's &layer=<n> the nth layer from the top is selected and shows its box.
   const hp = new URLSearchParams(location.hash.slice(1));
   if (hp.has('final')) S.mode = 'final';
   if (hp.has('onion')) S.onion = true;
   if (hp.has('safe')) S.safe = true;
   if (hp.has('outline')) S.outline = true;
+  if (hp.has('lpfloat')) palette.setFloating(true);
+  if (hp.has('notransform')) S.transform = false;
   if (hp.has('stage')) ctx.showTab('center', 'stage');
   if (hp.has('zoom100')) zoom100();
   if (hp.has('frame') || hp.has('note')) {

@@ -782,6 +782,9 @@ class Handler(BaseHTTPRequestHandler):
         self.studio.set_why(why)
         try:
             if by == "user" and is_edit(method, path) and not why:
+                # Read the refused request's body: the browser retries on this keep-alive connection, and an unread body
+                # would be taken for the start of that retry (501).
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
                 raise NeedsReason("Say why you are making this change: the director reads every change you make, "
                                   "and the reason tells it what you are after.")
             if method == "GET" and path == "/api/events":

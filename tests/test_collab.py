@@ -1,8 +1,10 @@
 """Phase 1 collaboration: the person's edits carry a reason, are recorded and reach the director; production focus;
 per-frame states; notes on frame ranges."""
+import http.client
 import json
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.parse
@@ -60,9 +62,28 @@ class CollabTest(unittest.TestCase):
         self.assertTrue(server.is_edit("DELETE", f"/api/shots/{self.shot['id']}/objects/obj_1"))
         self.assertTrue(server.is_edit("PUT", f"/api/shots/{self.shot['id']}/layers/l/keys"))
 
+    def test_refused_edit_keeps_the_connection_usable(self):
+        # The browser retries on the same keep-alive connection once the person has given a reason: the refused request's body
+        # must have been read, or it is taken for the start of the next request (501).
+        conn = http.client.HTTPConnection("127.0.0.1", self.httpd.server_address[1], timeout=10)
+        try:
+            path = f"/api/shots/{self.shot['id']}/layers/{self.cast['layer_id']}/keys"
+            body = json.dumps({"prop": "x", "f": 0, "v": 12.5, "ease": "ease_in_out"})
+            hdr = {"Content-Type": "application/json", "X-Animator-Agent": "user"}
+            conn.request("PUT", path, body, hdr)
+            r = conn.getresponse()
+            r.read()
+            self.assertEqual(r.status, 428)
+            conn.request("PUT", path, body, {**hdr, "X-Animator-Why": urllib.parse.quote("the sign sits too high")})
+            r = conn.getresponse()
+            self.assertEqual((r.status, json.loads(r.read())["transform"]["keys"]["x"][0]["v"]), (200, 12.5))
+        finally:
+            conn.close()
+
     def test_director_sees_the_persons_changes_and_open_notes(self):
         mgr = DirectorManager(self.studio)
         d = mgr.create(project_id=self.project["id"], shot_id=self.shot["id"])
+        time.sleep(0.01)   # the person acts after the conversation began (timestamps are whole milliseconds)
         self.studio.set_why("tilt the head toward the window")
         self.studio.set_pose_key(self.shot["id"], self.cast["id"], 10, joints={"head": [0, 20, 0]}, by="user")
         self.studio.add_note(self.shot["id"], "the hand pops here", "user", frame=10, frame_end=14, primary=12,

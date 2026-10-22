@@ -22,7 +22,7 @@ import { track } from './rig3d.js';
 import { crc32, pyRandom } from './stage-random.js';
 
 const TAU = Math.PI * 2;
-const FONT = '"DejaVu Sans", "Liberation Sans", Arial, sans-serif';
+export const FONT = '"DejaVu Sans", "Liberation Sans", Arial, sans-serif';
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 
@@ -160,7 +160,7 @@ function rgbOf(color, fallback) {
   return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
 }
 
-function points(p) {
+export function points(p) {
   if (!Array.isArray(p) || !p.length) return [];
   if (typeof p[0] === 'number') {
     const out = [];
