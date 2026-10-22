@@ -190,6 +190,8 @@ class JobEngine:
             waiting = sorted(self.store.list("jobs", status="waiting"),
                              key=lambda j: (j.get("priority", 0), j["created"]))
             cache = {"drawings": {d["id"]: d for d in self.store.list("drawings")}}  # one read for every check
+            focus = {p["id"]: p.get("focus_shot_id") for p in self.store.list("projects")}
+            waiting = [j for j in waiting if st.focus_allows(j, focus)]
             ready = []
             for job in waiting:
                 state = st.deps_state(job, cache)
@@ -226,7 +228,9 @@ class JobEngine:
     def _start(self, limit: int, remotes: dict, floor: int):
         """Start queued jobs on free worker slots, highest priority first."""
         st = self.studio
-        queued = sorted(self.store.list("jobs", status="queued"), key=lambda j: (j.get("priority", 0), j["created"]))
+        focus = {p["id"]: p.get("focus_shot_id") for p in self.store.list("projects")}
+        queued = sorted((j for j in self.store.list("jobs", status="queued") if st.focus_allows(j, focus)),
+                        key=lambda j: (j.get("priority", 0), j["created"]))
         for job in queued:
             slot = self._free_slot(limit, remotes, floor)
             if not slot:

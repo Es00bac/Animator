@@ -14,6 +14,7 @@ import shlex
 import signal
 import subprocess
 import threading
+import time
 import uuid
 from collections import deque
 from pathlib import Path
@@ -281,6 +282,35 @@ class DirectorManager:
             bits.append("selected " + ", ".join(picked))
         return "[Studio context: " + ("; ".join(bits) or "nothing open") + "]"
 
+    def awareness(self, d: dict, ctx: dict | None) -> str:
+        """What the person did since this conversation's last turn (each change with their reason) and the open notes on
+        the shot in view: the director builds on these and never silently undoes them."""
+        ctx = ctx or {}
+        project = ctx.get("project_id") or d.get("project_id")
+        since = float(d.get("actions_seen") or d.get("created") or 0)
+        lines = []
+        for a in self.studio.recent_actions(since, project, limit=40):
+            shot = self.store.get("shots", a.get("shot_id") or "")
+            where = f'"{shot["name"]}"' if shot else (a.get("shot_id") or "")
+            lines.append(f"- {where}: {a['message']}" + (f" — why: {a['why']}" if a.get("why") else ""))
+        out = []
+        if lines:
+            out.append("[The person's own changes since your last message (build on them; never undo them without "
+                       "asking):\n" + "\n".join(lines) + "]")
+        shot_id = ctx.get("shot_id") or d.get("shot_id")
+        if shot_id:
+            notes = [n for n in self.store.list("notes", shot_id=shot_id) if n.get("status") == "open"]
+            if notes:
+                def rng(n):
+                    if n.get("frame") is None:
+                        return "whole shot"
+                    r = f"frames {n['frame']}-{n['frame_end']}" if n.get("frame_end") not in (None, n["frame"]) else f"frame {n['frame']}"
+                    return r + (f" (primary {n['primary']})" if n.get("primary") is not None else "")
+                out.append("[Open notes on this shot:\n" + "\n".join(
+                    f"- {n['id']} {rng(n)}" + (f" [{n['intent']}]" if n.get("intent") else "") + f": {n['text']}"
+                    for n in notes[-20:]) + "]")
+        return "\n".join(out)
+
     def send(self, did: str, text: str, context: dict | None = None) -> dict:
         text = (text or "").strip()
         if not text:
@@ -298,7 +328,8 @@ class DirectorManager:
             if d["title"] == "New conversation":
                 fields["title"] = " ".join(text.split())[:48]
             self._patch(did, **fields)
-            prompt = f"{self.context_line(d, ctx)}\n\n{text}"
+            prompt = f"{self.context_line(d, ctx)}\n{self.awareness(d, ctx)}\n\n{text}"
+            self._patch(did, actions_seen=time.time())
             self._add(did, "user", text)
             self._state(did, "working", "Working on: " + " ".join(text.split())[:60])
             snapshot = self.get(did)

@@ -778,3 +778,7 @@ button.p-link:hover { text-decoration: underline; }
 .stg-rig-op:disabled { opacity: .4; }
 .stg-rig-val { min-width: 30px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .stg-rig-val.off { opacity: .45; }
+
+/* The reason sent with the person's edits */
+.why-chip { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px;
+  border: 1px dashed var(--accent, #5b5bd6); color: var(--accent, #5b5bd6); }

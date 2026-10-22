@@ -14,13 +14,13 @@ import threading
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import unquote, parse_qs, urlparse
 
 from . import config, rig
 from .events import EventBus
 from .jobs import JobEngine
 from .store import Store, new_id
-from .studio import Studio, StudioError
+from .studio import NeedsReason, Studio, StudioError
 
 ROUTES = []
 
@@ -395,6 +395,21 @@ def _review(s, a, q, b, by):
 
 
 # Notes and agents -------------------------------------------------------------------------------
+@route("GET", "/api/actions")
+def _actions(s, a, q, b, by):
+    return s.recent_actions(float(q.get("since") or 0), q.get("project"), _int(q, "limit", 60))
+
+
+@route("GET", "/api/shots/{id}/frames")
+def _frames(s, a, q, b, by):
+    return s.frame_states(a["id"])
+
+
+@route("POST", "/api/projects/{id}/focus")
+def _focus(s, a, q, b, by):
+    return s.set_focus(a["id"], b.get("shot_id"), by)
+
+
 @route("GET", "/api/notes")
 def _notes(s, a, q, b, by):
     return s.list_notes(q.get("shot"), q.get("status"))
@@ -621,6 +636,21 @@ def _blob_upload(s, a, q, b, by):
     raise StudioError("send raw PNG bytes with Content-Type: image/png")
 
 
+# The person's edits of a shot's content (cast, poses, cameras, set, layers) need a reason (X-Animator-Why); requests for
+# drawings, plates and exports carry their own direction text and need none.
+EDIT_SUFFIX = re.compile(r"^/api/shots/[^/]+(/cast(/[^/]+(/keys(/[^/]+)?|/preset|/walk|/jump|/part-layer)?)?"
+                         r"|/(camera3d|camera)/keys(/[^/]+)?|/(?:[^/]+)/keys/[^/]+|/objects(/[^/]+(/fit)?)?"
+                         r"|/layers(/[^/]+(/keys(/[^/]+/[^/]+)?|/clear)?)?|/depth-order|/lights)?$")
+
+
+def is_edit(method: str, path: str) -> bool:
+    if method not in ("POST", "PUT", "PATCH", "DELETE") or not path.startswith("/api/shots/"):
+        return False
+    if method == "POST" and re.match(r"^/api/shots/[^/]+$", path):
+        return False
+    return bool(EDIT_SUFFIX.match(path))
+
+
 class _Png:
     def __init__(self, data: bytes):
         self.data = data
@@ -658,7 +688,12 @@ class Handler(BaseHTTPRequestHandler):
         path = url.path
         q = {k: v[-1] for k, v in parse_qs(url.query).items()}
         by = (self.headers.get("X-Animator-Agent") or "user").strip()[:40] or "user"
+        why = unquote(self.headers.get("X-Animator-Why") or "").strip()[:500]
+        self.studio.set_why(why)
         try:
+            if by == "user" and is_edit(method, path) and not why:
+                raise NeedsReason("Say why you are making this change: the director reads every change you make, "
+                                  "and the reason tells it what you are after.")
             if method == "GET" and path == "/api/events":
                 return self._sse(int(q.get("since", self.studio.bus.seq)))
             if method == "GET" and path.startswith("/blobs/"):

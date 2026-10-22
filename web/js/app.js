@@ -1,5 +1,5 @@
 // Studio shell: shared state (ctx), selection, live events, tabs and module mounting.
-import { api, listen } from './api.js';
+import { api, listen, onReason, askReason, currentReason } from './api.js';
 import { el, toast, modal, form } from './ui.js';
 
 const ctx = {
@@ -248,3 +248,14 @@ async function boot() {
 }
 
 boot();
+
+// The reason chip: shows the reason sent with the person's edits; click to change it.
+{
+  const chip = document.getElementById('why-chip');
+  if (chip) {
+    const show = (t) => { chip.hidden = !t; chip.textContent = t ? `Why: ${t}` : ''; };
+    onReason(show);
+    chip.addEventListener('click', () => askReason('Change the reason sent with your next edits.'));
+    setInterval(() => show(currentReason()), 30000);
+  }
+}

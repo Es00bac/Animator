@@ -24,6 +24,14 @@ class NotFound(StudioError):
     status = 404
 
 
+# What a note on a range of frames asks for.
+NOTE_INTENTS = ("conform", "replace", "add", "retime", "other")
+
+
+class NeedsReason(StudioError):
+    status = 428
+
+
 class Forbidden(StudioError):
     status = 403
 
@@ -37,6 +45,7 @@ class Studio:
         self.engine = None  # set by jobs.JobEngine
         self.directors = None  # set by director.DirectorManager
         self.exports = {}  # export task id -> status
+        self._why = threading.local()
         from . import meshes
         meshes.ROOT = store.root  # 3D models of library items live in <data>/models
 
@@ -81,10 +90,95 @@ class Studio:
     def project(self, id: str) -> dict:
         return self._get("projects", id)
 
+    def set_why(self, why: str):
+        """The reason the person gave for the request being handled on this thread (X-Animator-Why)."""
+        self._why.value = why or ""
+
     def _save_shot(self, shot: dict, by: str, message: str, **data) -> dict:
         self.store.put("shots", shot)
-        self.bus.publish("shot.updated", message, by, shot_id=shot["id"], **data)
+        why = getattr(self._why, "value", "") if by == "user" else ""
+        self.bus.publish("shot.updated", message, by, shot_id=shot["id"], **({"why": why} if why else {}), **data)
+        if by == "user":  # the person's own change: the director reads these at the start of its next turn
+            self.store.put("actions", {"id": new_id("act"), "ts": now(), "by": by, "shot_id": shot["id"],
+                                       "project_id": shot.get("project_id"), "message": message, "why": why,
+                                       **{k: v for k, v in data.items() if k in ("layer_id", "cast_id", "f")}})
         return shot
+
+    def set_focus(self, project_id: str, shot_id: str | None, by: str = "user") -> dict:
+        """The one shot of a project in production: the image queue only runs that shot's drawings and plates (library
+        work runs regardless). None lifts the focus. Only the person sets it."""
+        if by != "user":
+            raise Forbidden("only the person chooses which shot is in production")
+        with self.lock:
+            p = self.project(project_id)
+            if shot_id and shot_id not in p["shots"]:
+                raise StudioError("that shot is not in this project")
+            p["focus_shot_id"] = shot_id or None
+            self.store.put("projects", p)
+        name = self.store.get("shots", shot_id)["name"] if shot_id else None
+        self.bus.publish("project.focus", f"In production: {name}" if name else "No shot in focus: every shot runs",
+                         by, project_id=project_id, shot_id=shot_id)
+        if self.engine:
+            self.engine.wake()
+        return p
+
+    def focus_allows(self, job: dict, focus: dict | None = None) -> bool:
+        """Whether the production focus lets this job run (library jobs always may)."""
+        sid = job.get("shot_id")
+        if not sid:
+            return True
+        if focus is None:
+            focus = {p["id"]: p.get("focus_shot_id") for p in self.store.list("projects")}
+        shot = self.store.get("shots", sid)
+        f = focus.get((shot or {}).get("project_id"))
+        return not f or f == sid
+
+    def frame_states(self, shot_id: str) -> dict:
+        """Per cel layer and frame what the frame shows and where its drawing is: "drawn" (an approved drawing made for
+        this frame), "held" (an earlier drawing still stands for the rig), "stale" (an earlier drawing held far from
+        the rig's pose), "review" / "running" / "queued" / "waiting" / "failed" (a drawing for this frame in that
+        state), "empty" (nothing yet). {layer_id: {"name", "states": [...], "jobs": {frame: job_id}}}."""
+        from . import compose
+        shot = self.shot(shot_id)
+        out = {}
+        jobs = [j for j in self.store.list("jobs", shot_id=shot_id) if j.get("layer_id")
+                and j["status"] in ("review", "running", "queued", "waiting", "failed")]
+        cache = {}
+        for layer in shot["layers"]:
+            if layer["kind"] != "cel":
+                continue
+            frames, _blobs = compose._drawings(self.store, shot_id, layer["id"], None)
+            states, ids = [], {}
+            pending = {}
+            for j in jobs:
+                if j["layer_id"] == layer["id"] and j.get("frame") is not None:
+                    rank = ("failed", "waiting", "queued", "review", "running")
+                    cur = pending.get(j["frame"])
+                    if cur is None or rank.index(j["status"]) > rank.index(cur["status"]):
+                        pending[j["frame"]] = j
+            have = set(frames)
+            for f in range(int(shot["duration"])):
+                if f in pending:
+                    states.append(pending[f]["status"])
+                    ids[f] = pending[f]["id"]
+                elif f in have:
+                    states.append("drawn")
+                else:
+                    shown = timing.exposure(frames, f, layer.get("cycle"))
+                    if shown is None:
+                        states.append("empty")
+                    elif layer.get("cast_id") and compose._stale(shot, layer, shown, f, cache):
+                        states.append("stale")
+                    else:
+                        states.append("held")
+            out[layer["id"]] = {"name": layer["name"], "states": states, "jobs": ids}
+        return out
+
+    def recent_actions(self, since: float = 0.0, project_id: str | None = None, limit: int = 60) -> list:
+        """The person's own changes (with their reasons) since `since`, oldest first."""
+        acts = [a for a in self.store.list("actions") if a["ts"] > since and
+                (project_id is None or a.get("project_id") == project_id)]
+        return acts[-limit:]
 
     @staticmethod
     def _find(items: list, id: str, what: str) -> dict:
@@ -1802,7 +1896,9 @@ class Studio:
     def add_note(self, shot_id: str, text: str, by: str = "user", **fields) -> dict:
         self.shot(shot_id)
         fields = {k: v for k, v in fields.items() if k in ("frame", "frame_end", "layer_id", "x", "y", "verdict",
-                                                             "job_id", "drawing_id")}
+                                                             "job_id", "drawing_id", "primary", "intent")}
+        if fields.get("intent") and fields["intent"] not in NOTE_INTENTS:
+            raise StudioError(f"intent is one of {', '.join(NOTE_INTENTS)}")
         note = model.new_note(shot_id, text, author=by, **fields)
         self.store.put("notes", note)
         where = f" at frame {note['frame']}" if note.get("frame") is not None else ""
