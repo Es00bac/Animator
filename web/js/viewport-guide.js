@@ -17,7 +17,7 @@ export async function showGuide(ctx, S, member) {
     const mine = ++serial;
     const frames = onion.checked && member ? onionFrames(member, f, S.onion.mode, S.onion.n, shot.duration).map((o) => o.f) : [];
     const q = new URLSearchParams({ f });
-    if (solo.checked && member) q.set('cast', member.id);
+    if (solo.checked && member) { q.set('cast', member.id); q.set('cutout', '1'); }
     if (frames.length) q.set('onion', frames.join(','));
     msg.className = 'rg-guide-msg'; msg.textContent = 'Rendering the pose guide on the server…'; msg.hidden = false; img.hidden = true;
     try {

@@ -13,7 +13,6 @@ import { buildToolbar } from './viewport-toolbar.js';
 import { store } from './viewport-ui.js';
 
 const ORBIT_FOV = 40;
-const GEN_DEFAULT = [1536, 1024];
 const PRESETS = { orbit34: [32, 16], front: [0, 3], side: [90, 3], top: [0, 84] };
 
 export async function mount(container, ctx) {
@@ -116,7 +115,11 @@ export async function mount(container, ctx) {
   const alpha = (T, a) => `rgba(${T.accentRgb[0]},${T.accentRgb[1]},${T.accentRgb[2]},${a})`;
 
   // Views --------------------------------------------------------------------------------------------
-  function genSize() { return ctx.state.overview?.settings?.gen_size || GEN_DEFAULT; }
+  // The shot frame: the staging camera's field of view describes it.
+  function frameSize() {
+    const shot = ctx.state.shot;
+    return shot ? [shot.width || 1920, shot.height || 1080] : [1920, 1080];
+  }
 
   function makeView(shot, f) {
     const { w, h } = size;
@@ -124,7 +127,7 @@ export async function mount(container, ctx) {
       const cam = orbitCamera(S.orbit, ORBIT_FOV);
       return { kind: 'orbit', cam, basis: cameraBasis(cam), W: w, H: h, tx: 0, ty: 0, s: 1, w, h };
     }
-    const [GW, GH] = genSize();
+    const [GW, GH] = frameSize();
     const pad = 20, cap = 22;
     const s = Math.max(0.05, Math.min((w - pad * 2) / GW, (h - pad * 2 - cap) / GH));
     const cam = cameraAt(shot, f);
@@ -169,7 +172,7 @@ export async function mount(container, ctx) {
     const world = drawWorld(V, T, shot, sel, f);
     g.restore();
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
-    if (V.kind === 'shot') drawFrameMask(V, T);
+    if (V.kind === 'shot') { drawFrameMask(V, T); drawCutout(V, world, sel); }
     if (!shot.cast.length && !(shot.objects || []).length) drawHint(V, T);
     drawOverlays(V, T, shot, sel, f, world);
     updateHud(shot, sel, f);
@@ -217,7 +220,7 @@ export async function mount(container, ctx) {
     let camPoint = null;
     if (!isShot) {
       const stag = cameraAt(shot, f);
-      camPoint = drawFrustum(g, V, stag, genSize()[0] / genSize()[1], { px, color: T.accent, fill: alpha(T, 0.07), depth: clamp(S.orbit.dist * 0.13, 0.5, 2.2) });
+      camPoint = drawFrustum(g, V, stag, frameSize()[0] / frameSize()[1], { px, color: T.accent, fill: alpha(T, 0.07), depth: clamp(S.orbit.dist * 0.13, 0.5, 2.2) });
     }
     return { blocks, drawn, ghosts, camPoint };
   }
@@ -230,18 +233,36 @@ export async function mount(container, ctx) {
     g.fillStyle = 'rgba(24,25,30,.5)'; g.fill('evenodd');
     g.strokeStyle = 'rgba(30,30,40,.7)'; g.lineWidth = 1; g.strokeRect(x - 0.5, y - 0.5, fw + 1, fh + 1);
     g.fillStyle = 'rgba(255,255,255,.78)'; g.font = `11px ${T.font}`; g.textAlign = 'left';
-    g.fillText(`Pose guide frame · ${V.W} × ${V.H} · what the drawing model sees`, x, y + fh + 15);
-    // The finished frame: the shot's aspect ratio cut from the middle of the drawing (cover fit).
-    const shot = ctx.state.shot;
-    const aspect = shot ? shot.width / shot.height : 16 / 9;
-    const iw = Math.min(V.W, V.H * aspect), ih = iw / aspect;
-    if (V.W - iw > 1 || V.H - ih > 1) {
-      const ix = x + ((V.W - iw) / 2) * V.s, iy = y + ((V.H - ih) / 2) * V.s;
-      g.setLineDash([6, 4]); g.strokeStyle = 'rgba(255,196,0,.85)'; g.lineWidth = 1.2;
-      g.strokeRect(ix, iy, iw * V.s, ih * V.s); g.setLineDash([]);
-      g.fillStyle = 'rgba(255,196,0,.95)'; g.textAlign = 'right';
-      g.fillText(`Final ${shot ? `${shot.width}×${shot.height}` : '16:9'} frame — outside the dashes is trimmed`, ix + iw * V.s - 4, iy - 4);
+    g.fillText(`Shot frame · ${V.W} × ${V.H} · what the audience sees`, x, y + fh + 15);
+    g.restore();
+  }
+
+  // The selected character's cut-out window: the canvas a drawing at this frame is generated on (same rule as
+  // animator/framing.py fit_window), drawn as a dashed box with its canvas size.
+  const CANVASES = [[1024, 1536], [1024, 1024], [1536, 1024]];
+  function drawCutout(V, world, sel) {
+    if (!sel || !world?.drawn) return;
+    const parts = world.drawn.filter((d) => d.cast.id === sel.id);
+    if (!parts.length) return;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const d of parts) {
+      const pts = d.pc ? [[d.pc[0], d.pc[1], Math.max(d.r, d.ry) * 1.3]] : [[d.pa[0], d.pa[1], d.r], [d.pb[0], d.pb[1], d.r]];
+      for (const [px, py, r] of pts) { x0 = Math.min(x0, px - r); y0 = Math.min(y0, py - r); x1 = Math.max(x1, px + r); y1 = Math.max(y1, py + r); }
     }
+    let bw = Math.max(x1 - x0, 48), bh = Math.max(y1 - y0, 48);
+    const pad = 0.08 * Math.max(bw, bh);
+    bw += 2 * pad; bh += 2 * pad;
+    const a = bw / bh;
+    const canvasWH = CANVASES.reduce((best, c) => (Math.abs(Math.log(c[0] / c[1] / a)) < Math.abs(Math.log(best[0] / best[1] / a)) ? c : best));
+    const ca = canvasWH[0] / canvasWH[1];
+    if (a > ca) bh = bw / ca; else bw = bh * ca;
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+    const [sx, sy] = toCanvas(V, [cx - bw / 2, cy - bh / 2]);
+    g.save();
+    g.setLineDash([5, 4]); g.strokeStyle = 'rgba(255,170,0,.9)'; g.lineWidth = 1.2;
+    g.strokeRect(sx, sy, bw * V.s, bh * V.s); g.setLineDash([]);
+    g.font = '600 11px system-ui, sans-serif'; g.fillStyle = 'rgba(200,120,0,.95)'; g.textAlign = 'left';
+    g.fillText(`Drawn as a ${canvasWH[0]}×${canvasWH[1]} cut-out`, sx + 4, sy - 5);
     g.restore();
   }
 

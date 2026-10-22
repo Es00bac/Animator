@@ -12,7 +12,7 @@ export function layoutHash(shot) {
 }
 
 // A still staging camera needs one picture (f=0); a moving one needs one per frame.
-export function layoutUrl(shot, f, size = [1536, 1024]) {
+export function layoutUrl(shot, f, size = [shot.width || 1920, shot.height || 1080]) {
   const moving = (shot.camera3d?.keys || []).length > 1;
   const fr = moving ? Math.round(f) : 0;
   return `/api/shots/${shot.id}/layout.png?f=${fr}&size=${size[0]}x${size[1]}&v=${layoutHash(shot)}`;

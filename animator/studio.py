@@ -863,15 +863,7 @@ class Studio:
                         (hi, self._drawing_at(shot["id"], layer["id"], hi), "END", "later")]
                 t = (f - lo) / max(1, hi - lo)
                 onion = [lo, hi]
-            # The character is drawn as a cut-out on its own canvas: a window around the mannequin (and, for an
-            # in-between, around both end drawings, so all three line up exactly inside it).
-            boxes = [rig.screen_bounds(shot, member, x, W, H) for x in [f, *onion]]
-            for _, d, _, _ in ends:
-                if d and d.get("placement"):
-                    boxes.append(framing.rect_box(d["placement"]))
-            if not any(boxes):
-                raise StudioError(f"{member['name']} is not in front of the staging camera at frame {f}")
-            window, size = framing.fit_window(framing.union(*boxes))
+            window, size = self.cel_window(shot, member, f, onion, [d for _, d, _, _ in ends])
             for x, d, word, when in ends:
                 if d and d.get("blob"):
                     src = Image.open(self.store.blob_path(d["blob"]))
@@ -941,6 +933,17 @@ class Studio:
         else:
             raise StudioError(f"unknown job type {job['type']}")
         return frozen
+
+    def cel_window(self, shot: dict, member: dict, f: int, onion=(), ends=()) -> tuple:
+        """(window, canvas size) a drawing of `member` at frame f is generated on: a cut-out fitted around the
+        mannequin and, for an in-between, around its end drawings too, so all of them line up inside it."""
+        from . import framing
+
+        boxes = [rig.screen_bounds(shot, member, x, shot["width"], shot["height"]) for x in [f, *onion]]
+        boxes += [framing.rect_box(d["placement"]) for d in ends if d and d.get("placement")]
+        if not any(boxes):
+            raise StudioError(f"{member['name']} is not in front of the staging camera at frame {f}")
+        return framing.fit_window(framing.union(*boxes))
 
     # Notes ----------------------------------------------------------------------------------------
     def list_notes(self, shot_id: str | None = None, status: str | None = None) -> list:

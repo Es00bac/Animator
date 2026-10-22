@@ -203,47 +203,56 @@ export function createCompositor() {
     if (!w || !h) return null;
     return { ready: true, tag, frame, w, h, fit: fitScale(layer.fit, env.W, env.H, w, h), paint: (c) => c.drawImage(img, 0, 0, w, h) };
   };
+  // A piece generated for a window of the shot frame (a character cut-out, a background plate): the layer acts as
+  // a full-frame picture with the piece drawn at its window rect [x, y, w, h] (frame pixels).
+  const placed = (env, img, rect, tag, frame = null) => {
+    const [w, h] = sizeOf(img);
+    if (!w || !h) return null;
+    return { ready: true, tag, frame, w: env.W, h: env.H, fit: 1, box: rect, paint: (c) => c.drawImage(img, rect[0], rect[1], rect[2], rect[3]) };
+  };
+  // Full-frame helper pictures (layout guide, mannequin stand-ins) drawn straight in frame coordinates.
+  const frameDrawn = (env, tag, paint) => ({ ready: true, tag, w: env.W, h: env.H, fit: 1, paint });
   const waiting = (e, frame = null) => ({ ready: false, tag: e.state === 'error' ? 'missing' : 'loading', pending: e.state === 'loading', frame });
 
-  function layoutSource(env, layer) {
-    const { shot, f, gen } = env;
-    const url = layoutUrl(shot, f, gen), e = load(url);
-    if (e.state === 'ready') { lastLayout.set(shot.id, e.img); return fromImage(env, layer, e.img, 'layout'); }
+  // The layout guide at the shot frame's own size (the staging camera describes the shot frame).
+  function layoutSource(env) {
+    const { shot, f, W, H } = env;
+    const size = [Math.round(W), Math.round(H)];
+    const url = layoutUrl(shot, f, size), e = load(url);
+    const full = (img, tag) => frameDrawn(env, tag, (c) => c.drawImage(img, 0, 0, W, H));
+    if (e.state === 'ready') { lastLayout.set(shot.id, e.img); return full(e.img, 'layout'); }
     if (e.state === 'loading') {
       const prev = lastLayout.get(shot.id);
-      return prev ? fromImage(env, layer, prev, 'layout') : waiting(e);
+      return prev ? full(prev, 'layout') : waiting(e);
     }
     let c = grids.get(url);
     if (!c) {
-      c = document.createElement('canvas'); c.width = gen[0]; c.height = gen[1];
-      drawGridFallback(c.getContext('2d'), shot, f, gen[0], gen[1]);
+      c = document.createElement('canvas'); c.width = size[0]; c.height = size[1];
+      drawGridFallback(c.getContext('2d'), shot, f, size[0], size[1]);
       grids.set(url, c);
       if (grids.size > 24) grids.delete(grids.keys().next().value);
     }
-    return fromImage(env, layer, c, 'grid');
+    return full(c, 'grid');
   }
 
-  // Mannequin in the generation framing, placed with the layer's fit/transform like the real drawing will be.
-  // Stored at half resolution (it is only a stand-in) but treated as a gen-sized picture.
-  const STANDIN_Q = 0.5;
-  function standIn(env, layer, castIds) {
-    const { f, gen, shot } = env;
-    const c = canvasOf('standin', Math.round(gen[0] * STANDIN_Q), Math.round(gen[1] * STANDIN_Q)), sg = c.getContext('2d');
-    sg.setTransform(1, 0, 0, 1, 0, 0);
-    sg.clearRect(0, 0, c.width, c.height);
-    sg.scale(c.width / gen[0], c.height / gen[1]);
-    drawMannequins(sg, env.rig, shot, f, castIds, gen[0], gen[1]);
-    return fromImage(env, layer, c, 'standin', null, gen);
+  // The mannequin where the drawing will go: drawn straight into the shot frame through the staging camera.
+  function standIn(env, castIds) {
+    const { f, shot, W, H } = env;
+    return frameDrawn(env, 'standin', (c) => drawMannequins(c, env.rig, shot, f, castIds, W, H));
+  }
+
+  // A drawing's source: placed at its window when it has one; legacy full-frame cels use the layer's fit.
+  function drawingSource(env, layer, d, tag = 'drawing') {
+    const e = load(blobUrl(d.blob));
+    if (e.state !== 'ready') return waiting(e, d.frame);
+    return d.placement ? placed(env, e.img, d.placement, tag, d.frame) : fromImage(env, layer, e.img, tag, d.frame);
   }
 
   function celSource(env, layer) {
     const entry = env.index.get(layer.id);
     const ef = entry ? exposure(entry.frames, env.f, layer.cycle) : null;
-    if (ef != null) {
-      const e = load(blobUrl(entry.byFrame.get(ef).blob));
-      return e.state === 'ready' ? fromImage(env, layer, e.img, 'drawing', ef) : waiting(e, ef);
-    }
-    return env.mode === 'animatic' && env.rig && layer.cast_id ? standIn(env, layer, [layer.cast_id]) : null;
+    if (ef != null) return drawingSource(env, layer, entry.byFrame.get(ef));
+    return env.mode === 'animatic' && env.rig && layer.cast_id ? standIn(env, [layer.cast_id]) : null;
   }
 
   function resolve(env, layer) {
@@ -255,11 +264,12 @@ export function createCompositor() {
         if (layer.kind === 'guide' && env.mode === 'final') return null;
         if (layer.blob) {
           const e = load(blobUrl(layer.blob));
-          return e.state === 'ready' ? fromImage(env, layer, e.img, 'image') : waiting(e);
+          if (e.state !== 'ready') return waiting(e);
+          return layer.placement ? placed(env, e.img, layer.placement, 'image') : fromImage(env, layer, e.img, 'image');
         }
         if (env.mode !== 'animatic') return null;
-        if (layer.kind === 'background') return layoutSource(env, layer);
-        return layer.kind === 'guide' && env.rig ? standIn(env, layer, null) : null; // guide: every mannequin
+        if (layer.kind === 'background') return layoutSource(env);
+        return layer.kind === 'guide' && env.rig ? standIn(env, null) : null; // guide: every mannequin
       }
       default: return null;
     }
@@ -276,12 +286,10 @@ export function createCompositor() {
     for (const x of entry.frames) { if (x < (cur ?? fe)) prev = x; else break; }
     for (const [fr, color] of [[prev, ONION_TINT.prev], [next, ONION_TINT.next]]) {
       if (fr == null) continue;
-      const e = load(blobUrl(entry.byFrame.get(fr).blob));
-      if (e.state !== 'ready') continue;
-      const [w, h] = sizeOf(e.img);
-      if (!w || !h) continue;
-      const M = finalMatrix(env.W, env.H, env.cam, layer, v, w, h, fitScale(layer.fit, env.W, env.H, w, h), shake);
-      const grp = group(env, 'ghost', M, (c) => c.drawImage(e.img, 0, 0, w, h));
+      const src = drawingSource(env, layer, entry.byFrame.get(fr), 'onion');
+      if (!src || !src.ready) continue;
+      const M = finalMatrix(env.W, env.H, env.cam, layer, v, src.w, src.h, src.fit, shake);
+      const grp = group(env, 'ghost', M, src.paint);
       tint(grp, color, 0.7);
       blit(env, grp, env.opts.onion.opacity ?? 0.25, 'source-over');
     }
@@ -300,7 +308,8 @@ export function createCompositor() {
     if (!src.ready) return;
     const M = finalMatrix(W, H, cam, layer, v, src.w, src.h, src.fit, shake);
     if (env.opts.selectedLayerId === layer.id) {
-      report.outline = [[0, 0], [src.w, 0], [src.w, src.h], [0, src.h]].map(([x, y]) => apply(M, x, y));
+      const [bx, by, bw, bh] = src.box || [0, 0, src.w, src.h];
+      report.outline = [[bx, by], [bx + bw, by], [bx + bw, by + bh], [bx, by + bh]].map(([x, y]) => apply(M, x, y));
     }
     if (alpha <= 0) return;
     const op = BLEND[layer.blend] || 'source-over';
@@ -329,7 +338,7 @@ export function createCompositor() {
     g.imageSmoothingEnabled = true; g.imageSmoothingQuality = opts.smoothing || 'high';
     g.fillStyle = '#000000'; g.fillRect(0, 0, W, H);
     const env = {
-      g, W, H, f, shot, fps: shot.fps || 24, sc, report, opts, rig: opts.rig, gen: opts.genSize || GEN_SIZE,
+      g, W, H, f, shot, fps: shot.fps || 24, sc, report, opts, rig: opts.rig,
       mode: opts.mode === 'final' ? 'final' : 'animatic', cam: cameraValues(shot, f), index: drawingIndex(opts.drawings),
       smoothing: opts.smoothing || 'high',
     };

@@ -400,9 +400,13 @@ def _guide_png(s, a, q, b, by):
     shot = s.shot(a["id"])
     size = tuple(int(x) for x in q.get("size", "x".join(map(str, s.settings()["gen_size"]))).split("x"))
     cast = q.get("cast")
+    f = _int(q, "f", 0)
     onion = [int(x) for x in q.get("onion", "").split(",") if x != ""]
-    img = guide.render_pose_guide(shot, _int(q, "f", 0), size=size, cast_ids=[cast] if cast else None, onion=onion)
-    if q.get("frame_lines") == "1":
+    window = None
+    if q.get("cutout") == "1" and cast:  # exactly the canvas a drawing of this character at f is generated on
+        window, size = s.cel_window(shot, s._cast(shot, cast), f, onion)
+    img = guide.render_pose_guide(shot, f, size=size, cast_ids=[cast] if cast else None, onion=onion, window=window)
+    if q.get("frame_lines") == "1" and window is None:
         _frame_lines(img, shot)
     return _png(img)
 

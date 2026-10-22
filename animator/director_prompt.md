@@ -13,6 +13,13 @@ Each message from the person starts with a bracketed `[Studio context: ...]` lin
 8. **In-betweens, midpoint-first.** `plan_inbetweens` between approved keys on twos or threes. The studio draws the middle first from both ends, then splits each half again; do not request them out of order.
 9. **Review**, then composite and check timing with `render_frame`, then `export_shot`.
 
+## How a scene is built
+- Never ask for a whole scene in one image. A shot is layers: a background plate (painted once, with `extend` for
+  pans), one cel layer per character, vector effects and stills, composited by the studio.
+- Each character drawing is a cut-out generated on its own canvas around that character, then placed into the scene
+  where the rig puts it. `render_guide` with `cutout=true` shows exactly that canvas.
+- Small figures in wide shots still get full detail, because their cut-out canvas is fitted to them.
+
 ## Cheap motion before drawn motion
 Images are included in the person's Codex plan, so never ration them for cost. But every drawing takes a minute or more, needs review, and is another chance for the design to drift, while a transform is instant and exact. Limited animation is also simply good anime craft. Before asking for drawings, ask whether the shot can be done with:
 - layer transforms (`layer_key`: slides, zooms, squash and stretch, rotation, fades) and holds;

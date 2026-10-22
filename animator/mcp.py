@@ -247,6 +247,11 @@ def _render_guide(api, a):
         return _png(api, f"/api/shots/{sid}/layout.png", {"f": f}, f"Layout guide (floor and blocks only), frame {f}.",
                     a.get("width"))
     onion = ",".join(str(int(x)) for x in a.get("onion") or [])
+    if a.get("cutout") and a.get("cast_id"):
+        return _png(api, f"/api/shots/{sid}/guide.png", {"f": f, "cast": a["cast_id"], "onion": onion or None,
+                                                           "cutout": "1"},
+                    f"Pose guide for the cut-out canvas a drawing of this character at frame {f} is generated on "
+                    "(exactly what the image model receives).", a.get("width"))
     return _png(api, f"/api/shots/{sid}/guide.png", {"f": f, "cast": a.get("cast_id"), "onion": onion or None,
                                                        "frame_lines": "1"},
                 f"Pose guide, frame {f}. Blue = character-left limbs, red = character-right, gray = torso/head, nose "
@@ -513,12 +518,16 @@ tool("note_resolve", "Mark a note resolved once the issue is handled.", NOTE_ID,
      fn=lambda api, a: api.request("PATCH", f"/api/notes/{a['note_id']}", {"status": "resolved"}))
 
 # Tools: seeing and exporting ----------------------------------------------------------------------------------------
-tool("render_guide", "SEE the pose guide for a frame: the exact reference the image worker will receive (floor grid, layout "
-     "blocks, mannequin with character-left limbs blue, right limbs red, torso/head gray, nose cone = facing; faint ghosts = "
-     "onion frames). ALWAYS check it before draw_key / plan_inbetweens: readable silhouette, no confusing limb overlaps, "
-     "feet on the floor, camera framing right. layout=true shows only floor and blocks.",
+tool("render_guide", "SEE the pose guide for a frame (floor grid, layout blocks, mannequin with character-left limbs blue, "
+     "right limbs red, torso/head gray, nose cone = facing; faint ghosts = onion frames). By default it shows the whole "
+     "shot frame (dashed box) plus overscan, for staging. Characters are never drawn full-frame: each drawing is a "
+     "cut-out generated on its own canvas around the character and placed into the scene by the studio; cutout=true "
+     "(with cast_id) shows exactly that canvas, as the image worker receives it. ALWAYS check before draw_key / "
+     "plan_inbetweens: readable silhouette, no confusing limb overlaps, feet on the floor, framing right. layout=true "
+     "shows only floor and blocks.",
      {"shot_id": SHOT, "frame": FRAME, "cast_id": STR("Show only this cast member"),
-      "onion": ARR("Frames to ghost, e.g. neighboring keys", INT()), "layout": BOOL(), "width": WIDTH}, ["shot_id"],
+      "onion": ARR("Frames to ghost, e.g. neighboring keys", INT()), "layout": BOOL(),
+      "cutout": BOOL("Show the cut-out canvas a drawing of cast_id is generated on"), "width": WIDTH}, ["shot_id"],
      fn=_render_guide, ro=True)
 tool("render_frame", "SEE the composite of all layers at a frame (animatic = fast preview, final = approved pixels only): judge "
      "timing, layering, parallax and camera moves.",

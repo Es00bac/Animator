@@ -38,12 +38,17 @@ references, so characters, clothes, props and places stay consistent across fram
 2. **Stage.** Place layout blocks, the staging camera and cast. The director poses the
    mannequin at key frames (presets, walk/run generator, per-joint rotations) and renders
    the guide to check it from the camera.
-3. **Keys.** For each cel layer, draw key drawings at the extremes. Inputs: model sheet,
-   previous drawing, pose guide, background plate.
+3. **Keys.** For each cel layer, draw key drawings at the extremes. A drawing is never a whole
+   frame: it is a cut-out of one character on its own canvas, fitted around the mannequin (tall for
+   a standing figure, wide for a lying one) so the character gets the full resolution of the
+   canvas. Inputs: model sheet, previous drawing, the pose guide rendered for that canvas, and the
+   background behind the character cropped to it. The approved drawing stores its window and the
+   compositor puts it back exactly there.
 4. **Midpoint-first in-betweens.** Between two drawings the breakdown (middle slot on the
    layer's cadence) is drawn from both ends plus the onion-skinned pose guide; then each half
-   is split again until every slot is filled. A drawing runs only when both of its endpoint
-   drawings have approved pixels.
+   is split again until every slot is filled. The in-between's canvas covers the mannequin and
+   both end drawings, which are re-projected into it, so start, guide and end line up exactly.
+   A drawing runs only when both of its endpoint drawings have approved pixels.
 5. **Cheap motion before drawn motion.** Prefer layer transforms (slide, pan, zoom, skew,
    squash), camera moves with parallax, holds, cycles (blinks, walk loops), vector effects
    (speed lines, flashes, shakes) and limited animation on twos/threes. Generate drawings only
@@ -69,7 +74,21 @@ yaw, shaped by the ease of the earlier key (`timing.ease`). Expression switches 
 ### Staging camera projection
 `rig.project(cam, p, W, H)`: basis `fwd = normalize(target − pos)`, `right = normalize(fwd × up0)`
 with `up0 = (0,1,0)`, `up = right × fwd`; `focal = (H/2)/tan(fov/2)` (vertical fov);
-`sx = W/2 + x/z·focal`, `sy = H/2 − y/z·focal`.
+`sx = W/2 + x/z·focal`, `sy = H/2 − y/z·focal`. The field of view describes the **shot frame**
+(`shot.width × shot.height`): project with the shot's W and H to get frame pixels.
+
+### Windows (`framing.py`)
+Every generated piece is drawn for a *window* `[x, y, w, h]` of the shot frame (frame pixels,
+may reach outside it) on a canvas of the same aspect. Rendering a window of size `w` onto a
+canvas `cw` wide uses `k = cw / w`, `focal = (H/2)/tan(fov/2) · k`, principal point
+`((W/2 − x)·k, (H/2 − y)·k)`.
+- Character drawings: `fit_window(bounds)` around the mannequin's screen bounds (for in-betweens,
+  also the end drawings' windows), plus an 8 % margin, shaped like the closest canvas of
+  1024×1536, 1024×1024 or 1536×1024.
+- Backgrounds: the frame expanded to the canvas aspect (overscan), or extended by
+  `[left, top, right, bottom]` fractions of the frame for camera moves.
+- Approved pieces keep their window as `placement` (drawings) or `layer.placement`
+  (background/image layers). Pieces without one (imports) use the layer's `fit`.
 
 ### Layer placement (composition W×H, image w×h)
 ```
@@ -79,7 +98,9 @@ R(a) = [[cos a, −sin a], [sin a, cos a]]  (degrees; positive = clockwise on sc
 K(kx, ky) = [[1, tan kx], [tan ky, 1]]
 ```
 `x, y` are pixel offsets from the frame center. `anchor = [ax, ay]` in 0..1 of the image.
-Vector layers have an implicit image the size of the frame with fit `none`.
+Vector layers, placed pieces and full-frame helpers (layout, mannequin stand-ins) have an implicit
+image the size of the frame with fit `none`; a placed piece is drawn at its window inside it, so
+layer transforms and camera moves apply to it exactly as to any full-frame layer.
 
 ### Camera move (2D, multiplane)
 For a layer with parallax `p`:
