@@ -49,11 +49,12 @@ def _outward(tris, inside):
     return n
 
 
-def bone_mesh(p, c, rot, radius):
+def bone_mesh(p, c, rot, radius, girth=1.0):
     """The eight triangles of the octahedral bone from joint p to joint c with their outward unit normals.
 
     The square cross-section is centered 0.22 L from p and spanned by the parent's world x axis (made perpendicular
-    to the bone), so it follows the parent's twist. Returns None for a zero-length bone.
+    to the bone), so it follows the parent's twist. Its half-width is min(radius, 0.35 L), plus radius (1 - 1/girth)
+    on the cap for a thick reshaped body (as rig3d.js diamond). Returns None for a zero-length bone.
     """
     p, c, rot = np.asarray(p, float), np.asarray(c, float), np.asarray(rot, float)
     v = c - p
@@ -68,7 +69,7 @@ def bone_mesh(p, c, rot, radius):
             a = t / np.linalg.norm(t)
             break
     b = np.cross(d, a)
-    w = min(float(radius), SQUARE_MAX * length)
+    w = min(float(radius), SQUARE_MAX * length + (radius * (1 - 1 / girth) if girth > 1 else 0.0))
     s = p + SQUARE_AT * length * d
     q = np.array([s + w * a, s + w * b, s - w * a, s - w * b])
     tris = np.array([t for i in range(4) for t in ((p, q[i], q[(i + 1) % 4]), (c, q[(i + 1) % 4], q[i]))])
@@ -211,7 +212,7 @@ class Figure:
             if item["kind"] != "bone":
                 self.head, nose = _Head(item, cam), self._nose(item)
                 self.base = self._tone("center")
-                if style == "body":
+                if style == "body" and rig.body_shape(body)["ears"]:
                     for tris, normals, facet, colors in self._ears(item):
                         verts.append(tris); nrms.append(normals)
                         first = np.unique(facet, return_index=True)[1]
@@ -220,7 +221,7 @@ class Figure:
                 continue
             prot = world[rig.JOINT_INDEX[item["joint"]][1]]["rot"]
             if style != "body":
-                m = bone_mesh(item["a"], item["b"], prot, item["radius"])
+                m = bone_mesh(item["a"], item["b"], prot, item["radius"], item.get("girth", 1.0))
                 if m:
                     verts.append(m[0])
                     nrms.append(m[1])
@@ -261,20 +262,23 @@ class Figure:
 
     def _body_parts(self, item, world, body, prot):
         """The body-style meshes for one rig bone: [(tris, normals, facet, facet colors)]."""
-        h = float(body.get("height_m", 1.7))
-        build = float(body.get("build", 1.0))
+        shape = rig.body_shape(body)
+        h, build = shape["h"], shape["build"]
         joint = item["joint"]
         part = joint[2:] if joint[:2] in ("l_", "r_") else joint
         size = SEGMENTS.get(part)
         if not size:
             return []
         (la, da), (lb, db) = size
-        ra, rb = (la * h * build, da * h), (lb * h * build, db * h)
+        ga, gb = rig.girth_ends(joint, shape)  # body.girth (docs/design.md "Character proportions"); 1 for the human
+        dk = shape["girth"]["depth"] if part in ("spine", "chest", "neck") else 1.0  # a rounder belly, front to back
+        ra, rb = (la * h * build * ga, da * h * ga * dk), (lb * h * build * gb, db * h * gb * dk)
         ext = (0.0, 0.0)
         if part == "toe":  # the foot runs from behind the ankle (the heel) to past the toe joint
-            ext = (0.045 * h, 0.02 * h)
+            foot = shape["length"]["foot"]
+            ext = (0.045 * h * foot, 0.02 * h * foot)
         if part == "hip":  # the pelvis: from the hip joint toward the center, drawn by both sides as one block
-            ext = (0.0, 0.03 * h)
+            ext = (0.0, 0.03 * h * shape["length"]["hip_width"])
         m = segment_mesh(item["a"], item["b"], prot, ra, rb, ext=ext)
         if m is None:
             return []
@@ -306,7 +310,9 @@ class Figure:
     def _hand(self, item, world, body, col):
         """Palm and five fingers (three segments each, the thumb on the front edge) shaped by the pose's hand curl and
         spread. Fingers run down the hand; the knuckle line runs front to back; the palm faces the body's midline."""
-        h = float(body.get("height_m", 1.7))
+        shape = rig.body_shape(body)
+        h = shape["h"] * shape["length"]["hand"]  # the whole hand scales with its length
+        thick = shape["girth"]["arm"]               # and its thickness with the arm's
         side = item["joint"][0]
         shape = rig.hand_shape((self.hands or {}).get(side))
         R = np.asarray(world[f"{side}_wrist"]["rot"], float)
@@ -325,7 +331,7 @@ class Figure:
         knuck = wrist + down * 0.068 * h
         pal = np.stack([front, medial, down], axis=1)
         m = segment_mesh(wrist + down * 0.005 * h, knuck, np.stack([front, medial, -down], axis=1),
-                         (0.026 * h, 0.010 * h), (0.030 * h, 0.009 * h))
+                         (0.026 * h * thick, 0.010 * h * thick), (0.030 * h * thick, 0.009 * h * thick))
         if m is not None:
             t, n, fc, _d = m
             parts.append((t, n, fc, np.repeat(np.asarray(col, np.float32)[None], SIDES + 2, axis=0)))
@@ -343,7 +349,7 @@ class Figure:
                 th = math.radians(bends[k] * curl)
                 d, n = d * math.cos(th) + n * math.sin(th), n * math.cos(th) - d * math.sin(th)
                 p1 = p0 + d * length * frac * h
-                puck(p0, p1, np.stack([np.cross(d, n), n, d], axis=1), 0.0060 * h, 0.0050 * h, c)
+                puck(p0, p1, np.stack([np.cross(d, n), n, d], axis=1), 0.0060 * h * thick, 0.0050 * h * thick, c)
                 p0 = p1
         # Thumb: from the base of the palm's front edge, pointing down and forward, curling across the palm.
         p0 = wrist + down * 0.022 * h + front * 0.024 * h + medial * 0.006 * h
@@ -356,7 +362,7 @@ class Figure:
             th = math.radians((35, 45, 50)[k] * shape["curl"][0])
             d, n = d * math.cos(th) + n * math.sin(th), n * math.cos(th) - d * math.sin(th)
             p1 = p0 + d * length * h
-            puck(p0, p1, np.stack([np.cross(d, n), n, d], axis=1), 0.0068 * h, 0.0058 * h, tc)
+            puck(p0, p1, np.stack([np.cross(d, n), n, d], axis=1), 0.0068 * h * thick, 0.0058 * h * thick, tc)
             p0 = p1
         return parts
 
@@ -364,8 +370,7 @@ class Figure:
         """Character markers (implants, accessories, identifying marks): small colored pucks fixed to a joint, facing
         out along the joint's front. marker: {name, joint, at: [x, y, z] meters in the joint's frame for a 1.7 m body,
         size (m), color}."""
-        h = float(body.get("height_m", 1.7))
-        k = h / 1.7
+        k = rig.body_shape(body)["h"] / 1.7  # markers are placed for a 1.7 m human; they follow the skeleton's scale
         out = []
         for mk in self.markers or []:
             j = world.get(mk.get("joint"))

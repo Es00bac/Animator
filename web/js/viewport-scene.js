@@ -276,7 +276,7 @@ export function drawHalo(g, V, rig, member, pose, o) {
   g.beginPath();
   for (const b of bones(rig, world, member.body)) {
     if (b.kind === 'bone') {
-      const D = diamond(b.a, b.b, b.radius, b.rot);
+      const D = diamond(b.a, b.b, b.radius, b.rot, b.girth);
       const pts = D && [D.P, D.C, ...D.Q].map((p) => project(V.cam, p, V.W, V.H, V.basis));
       if (!pts || !pts.every(Boolean)) continue;
       hull(pts.map((p) => [p[0], p[1]])).forEach((p, i) => (i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1])));

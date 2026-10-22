@@ -504,7 +504,7 @@ def render_pose_labeled(shot: dict, f: float, member: dict, size, window=None, m
         tw = d.textlength(name, font=font)
         d.rectangle([tx - 3, ty - 2, tx + tw + 3, ty + fs + 3], fill=(255, 255, 255), outline=col, width=2)
         d.text((tx, ty), name, fill=col, font=font)
-    k = float((body or {}).get("height_m", 1.7)) / 1.7
+    k = rig.body_shape(body)["h"] / 1.7  # markers are placed for a 1.7 m human (as guide_mesh._markers)
     for mk in member.get("markers") or []:  # named markers: implants, accessories, marks
         j = world.get(mk["joint"])
         if not j:
@@ -581,6 +581,9 @@ def render_pose_side(shot: dict, f: float, member: dict, size=(768, 768), turn: 
     fwd = [shot_cam["target"][i] - shot_cam["pos"][i] for i in range(3)] if shot_cam.get("target") else [0, 0, -1]
     yaw = math.atan2(fwd[0], fwd[2]) + math.radians(turn)
     pts = [w["pos"] for w in world.values()]
+    if not rig.body_shape(member.get("body"))["default"]:  # a reshaped head can stand far above its joint: frame it too
+        hd = next(b for b in rig.bones(world, member.get("body")) if b["kind"] == "head")
+        pts += [[hd["center"][0], hd["center"][1] + s * max(hd["radii"]), hd["center"][2]] for s in (1, -1)]
     cx = sum(p[0] for p in pts) / len(pts)
     cz = sum(p[2] for p in pts) / len(pts)
     ys = [p[1] for p in pts]

@@ -137,22 +137,104 @@ export function limit(rig, name, xyz) {
   return lim ? v.map((a, i) => Math.min(lim[i][1], Math.max(lim[i][0], a))) : v;
 }
 
+// Per-character skeleton (docs/design.md "Character proportions"): the same steps as animator/rig.py body_shape, from
+// the tables /api/rig serves (joint length/girth keys, body_presets, stand_top). The human default is bit-identical.
+const ONES = [1, 1, 1, 1];
+const partName = (n) => (n.startsWith('l_') || n.startsWith('r_') ? n.slice(2) : n);
+const girthValue = (v) => (Array.isArray(v) ? [0, 1, 2, 3].map((i) => +(v[i] ?? v[v.length - 1])) : [+v, +v, +v, +v]);
+const jointMap = (rig) => rig._byName || (rig._byName = Object.fromEntries(rig.joints.map((j) => [j.name, j])));
+
+export function offsetScale(rig, name, shape) {
+  const keys = jointMap(rig)[name]?.length;
+  return keys ? keys.map((k) => (k ? shape.length[k] : 1)) : [1, 1, 1];
+}
+
+// Girth multipliers (at the parent end, at the joint end) of the bone named by its child joint.
+export function girthEnds(rig, name, shape) {
+  const g = jointMap(rig)[name]?.girth;
+  if (g == null) return [1, 1];
+  if (typeof g === 'string') return [shape.girth[g], shape.girth[g]];
+  return [shape.girth.torso[g[0]], shape.girth.torso[g[1]]];
+}
+export const girthOf = (rig, name, shape) => { const [a, b] = girthEnds(rig, name, shape); return (a + b) / 2; };
+
+// Lowest point of the leg bones below the pelvis at rest (units of h): the pelvis puts it at rig.rest_lowest.
+function legLow(rig, shape) {
+  const byName = jointMap(rig), y = { pelvis: 0 };
+  let low = Infinity;
+  for (const name of ['l_hip', 'l_knee', 'l_ankle', 'l_toe']) {
+    const j = byName[name];
+    y[name] = y[j.parent] + j.offset[1] * offsetScale(rig, name, shape)[1];
+    if (name !== 'l_hip') low = Math.min(low, Math.min(y[j.parent], y[name]) - j.radius * girthOf(rig, name, shape));
+  }
+  return low;
+}
+
+function restTop(rig, shape) {
+  const byName = jointMap(rig);
+  let y = shape.pelvis, name = 'head';
+  while (name !== 'pelvis') {
+    const j = byName[name];
+    y += j.offset[1] * offsetScale(rig, name, shape)[1];
+    name = j.parent;
+  }
+  const gy = shape.head[1];
+  return y + rig.head.center[1] + (gy - 1) * rig.head.radii[1] + rig.head.radii[1] * gy;
+}
+
+// {h, build, head_scale, length, girth: {torso: [4 levels], arm, leg, foot, depth}, head: [x, y, z], pelvis, default}.
+// depth (front-to-back torso) and ears only shape the guide mannequin (guide_mesh.py), not the interface diamonds.
+export function bodyShape(rig, body) {
+  body = body || {};
+  const preset = (rig.body_presets || {})[body.preset || ''] || {};
+  const length = Object.fromEntries((rig.body_keys?.proportions || []).map((k) => [k, 1]));
+  const girth = { torso: ONES, arm: 1, leg: 1, foot: null, depth: 1 };
+  let head = [1, 1, 1];
+  for (const src of [preset, body]) {
+    for (const [k, v] of Object.entries(src.proportions || {})) if (k in length) length[k] = +v;
+    for (const [k, v] of Object.entries(src.girth || {})) {
+      if (k === 'torso') girth.torso = girthValue(v);
+      else if (k === 'head_radii') head = [0, 1, 2].map((i) => +(v[i] ?? 1));
+      else if (k in girth) girth[k] = +(Array.isArray(v) ? v[0] : v);
+    }
+  }
+  if (girth.foot == null) girth.foot = girth.leg;
+  const h = +(body.height_m ?? 1.7);
+  const isDefault = Object.values(length).every((v) => v === 1) && girth.torso.every((v) => v === 1)
+    && head.every((v) => v === 1) && girth.arm === 1 && girth.leg === 1 && girth.foot === 1 && girth.depth === 1;
+  const out = { h, build: +(body.build ?? 1), head_scale: +(body.head_scale ?? 1), length, girth, head, pelvis: rig.pelvis_height, default: isDefault };
+  if (!isDefault) {
+    out.pelvis = rig.rest_lowest - legLow(rig, out);
+    out.h = h * rig.stand_top / restTop(rig, out);
+  }
+  return out;
+}
+
+// The head ellipsoid in the head joint's frame: [center, radii] in meters (animator/rig.py head_local).
+export function headLocal(rig, shape) {
+  const { h, head_scale: hs, head: g } = shape;
+  const lift = (hs * g[1] - 1) * rig.head.radii[1] * h;
+  return [[rig.head.center[0] * h, rig.head.center[1] * h + lift, rig.head.center[2] * h], rig.head.radii.map((r, i) => r * h * hs * g[i])];
+}
+
 export function solve(rig, pose, body = {}) {
-  const h = body.height_m ?? 1.7, build = body.build ?? 1;
+  const shape = bodyShape(rig, body);
+  const { h, build } = shape;
   const root = pose.root || {};
   const rpos = root.pos || [0, 0, 0];
   let joints = pose.joints || {};
-  if (body.limits !== false) joints = Object.fromEntries(Object.entries(joints).map(([n, v]) => [n, limit(rig, n, v)]));
+  if ((body || {}).limits !== false) joints = Object.fromEntries(Object.entries(joints).map(([n, v]) => [n, limit(rig, n, v)]));
   const posable = new Set(rig.posable);
   const out = {};
   for (const { name, parent, offset } of rig.joints) {
     const local = posable.has(name) ? localRotation(name, joints[name]) : I3;
-    const off = [offset[0] * h * build, offset[1] * h, offset[2] * h];
+    const [sx, sy, sz] = offsetScale(rig, name, shape);   // multiplied last: x * 1 === x keeps the human bit-identical
+    const off = [offset[0] * h * build * sx, offset[1] * h * sy, offset[2] * h * sz];
     if (!parent) {
       // Whole-body orientation: yaw (facing), then pitch (+ = forward, 360 = a front flip) and roll (+ = tipping toward
       // the character's own left), all about the pelvis (same as animator/rig.py solve).
       const base = mul(mul(rotY(root.yaw || 0), rotX(root.pitch || 0)), rotZ(-(root.roll || 0)));
-      out[name] = { pos: [rpos[0], rpos[1] + rig.pelvis_height * h, rpos[2]], rot: mul(base, local) };
+      out[name] = { pos: [rpos[0], rpos[1] + shape.pelvis * h, rpos[2]], rot: mul(base, local) };
       continue;
     }
     const p = out[parent];
@@ -165,18 +247,20 @@ export function solve(rig, pose, body = {}) {
 export const sideOf = (n) => (n.startsWith('l_') ? 'left' : n.startsWith('r_') ? 'right' : 'center');
 
 export function bones(rig, world, body = {}) {
-  const h = body.height_m ?? 1.7, build = body.build ?? 1, hs = body.head_scale ?? 1;
+  const shape = bodyShape(rig, body);
+  const { h, build } = shape;
   const out = [];
   for (const { name, parent, radius } of rig.joints) {
     if (!parent || radius <= 0) continue;
-    out.push({ kind: 'bone', joint: name, a: world[parent].pos, b: world[name].pos, rot: world[parent].rot, radius: radius * h * build, side: sideOf(name) });
+    const g = girthOf(rig, name, shape);
+    out.push({ kind: 'bone', joint: name, a: world[parent].pos, b: world[name].pos, rot: world[parent].rot, radius: radius * h * build * g, side: sideOf(name), ...(shape.default ? {} : { girth: g }) });
   }
   const head = world.head;
-  const lift = (hs - 1) * rig.head.radii[1] * h;
-  const c = apply(head.rot, [rig.head.center[0] * h, rig.head.center[1] * h + lift, rig.head.center[2] * h]);
+  const [centerLocal, radii] = headLocal(rig, shape);
+  const c = apply(head.rot, centerLocal);
   out.push({
     kind: 'head', joint: 'head', center: head.pos.map((v, i) => v + c[i]), rot: head.rot,
-    radii: rig.head.radii.map((r) => r * h * hs), side: 'center',
+    radii, side: 'center',
     facing: apply(head.rot, [0, 0, 1]), up: apply(head.rot, [0, 1, 0]),
   });
   return out;
@@ -310,14 +394,15 @@ function silhouette(center, rot, radii, eye, basis, focal, W, H) {
 
 // The diamond (octahedron) of one bone, in world space. Tips at the parent joint P and the joint C; the square
 // cross-section is closer to the parent: center S = P + 0.22 L d (L = |C - P|, d = (C - P) / L), half-width
-// w = min(radius, 0.35 L). Axes: a = the parent joint's world x axis (rot . [1,0,0]) made perpendicular to d (rot . [0,0,1]
+// w = min(radius, 0.35 L + radius (1 - 1 / girth)) (a thick reshaped body keeps its girth beyond the cap; girth 1 for the
+// human). Axes: a = the parent joint's world x axis (rot . [1,0,0]) made perpendicular to d (rot . [0,0,1]
 // if that degenerates), b = d x a, so the square follows the parent's rotation and shows twist. Corners
 // Q = [S + w a, S + w b, S - w a, S - w b]. Its eight triangles are (P, Qi, Qi+1) and (C, Qi+1, Qi), i = 0..3.
-export function diamond(P, C, radius, rot = I3) {
+export function diamond(P, C, radius, rot = I3, girth = 1) {
   const L = Math.hypot(C[0] - P[0], C[1] - P[1], C[2] - P[2]);
   if (L < 1e-6) return null;
   const d = [(C[0] - P[0]) / L, (C[1] - P[1]) / L, (C[2] - P[2]) / L];
-  const w = Math.min(radius, SQUARE_MAX * L);
+  const w = Math.min(radius, SQUARE_MAX * L + (girth > 1 ? radius * (1 - 1 / girth) : 0));
   const a = perpTo([rot[0][0], rot[1][0], rot[2][0]], d) || perpTo([rot[0][2], rot[1][2], rot[2][2]], d)
     || perpTo(Math.abs(d[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0], d);
   const b = cross(d, a);
@@ -373,7 +458,7 @@ export function drawMannequins(g, rig, shot, f, castIds, W, H, opts = {}) {
     const world = solve(rig, evaluatePose(cast.keys, f), cast.body);
     for (const b of bones(rig, world, cast.body)) {
       if (b.kind === 'bone') {
-        const D = diamond(b.a, b.b, b.radius, b.rot);
+        const D = diamond(b.a, b.b, b.radius, b.rot, b.girth);
         if (!D) continue;
         const wv = [D.P, D.C, ...D.Q], sv = wv.map(view);
         if (sv.some((v) => v[2] < NEAR)) continue;

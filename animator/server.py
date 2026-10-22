@@ -70,7 +70,11 @@ def _codex(s, a, q, b, by):
 
 @route("GET", "/api/rig")
 def _rig(s, a, q, b, by):
-    return {"joints": [{"name": n, "parent": p, "offset": o, "radius": r} for n, p, o, r in rig.JOINTS],
+    return {"joints": [{"name": n, "parent": p, "offset": o, "radius": r,
+                        "length": rig.JOINT_LENGTH.get(rig.part_name(n)), "girth": rig.JOINT_GIRTH.get(rig.part_name(n))}
+                       for n, p, o, r in rig.JOINTS],
+            "body_presets": rig.BODY_PRESETS, "stand_top": rig.STAND_TOP, "rest_lowest": rig.REST_LOWEST,
+            "body_keys": {"proportions": rig.LENGTH_KEYS, "girth": rig.GIRTH_KEYS + ("head_radii",)},
             "posable": rig.POSABLE, "presets": {k: v.get("note", "") for k, v in rig.PRESETS.items()},
             "head": {"center": rig.HEAD_CENTER, "radii": rig.HEAD_RADII}, "pelvis_height": rig.PELVIS_HEIGHT,
             "limits": {k: [list(r) for r in v] for k, v in rig.LIMITS.items()}, "conventions": rig.__doc__}

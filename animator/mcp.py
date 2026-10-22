@@ -237,11 +237,26 @@ def _layer_keys(r, a):
     return {"layer_id": r["id"], "prop": a["prop"], "keys": r["transform"]["keys"].get(a["prop"])}
 
 
+# AGENT-CONTRACT: the body schema animator/rig.py body_shape and studio._check_body accept (docs/design.md "Character
+# proportions"); keep this text in step with them.
+BODY_DOC = ("Characters' mannequin: {height_m (standing height, default 1.7), head_scale (1), build (1), preset, "
+            "proportions, girth, ears}. Give a stylized or non-human character its own skeleton so the pose guides "
+            "match its shape: preset 'chibi' (big-headed human), 'penguin' (egg body, huge head, stubby legs in big "
+            "boots, short flippers) or 'duck' (small round body, round head, tiny legs, small wings), and/or "
+            "proportions {torso, neck, upper_arm, forearm, hand, thigh, shin, foot, shoulder_width, hip_width} (segment "
+            "length multipliers, 1 = human) and girth {torso (number or [pelvis, waist, chest, neck]), depth "
+            "(front-to-back torso), arm, leg, foot, head_radii [x, y, z]} (thickness multipliers); ears false drops the "
+            "ear pucks. Explicit keys override the preset. The feet always stand on the floor and height_m stays the "
+            "standing height.")
+
+
 # Tools that need more than one HTTP call ----------------------------------------------------------------------------
 def _rig_info(api, a):
     r = api.get("/api/rig")
     return {"conventions": r["conventions"], "posable": r["posable"], "presets": r["presets"],
-            "joint_parents": {j["name"]: j["parent"] for j in r["joints"]}, "pelvis_height": r["pelvis_height"]}
+            "joint_parents": {j["name"]: j["parent"] for j in r["joints"]}, "pelvis_height": r["pelvis_height"],
+            "body": BODY_DOC, "body_keys": r.get("body_keys"),
+            "body_presets": r.get("body_presets")}
 
 
 def _review_queue(api, a):
@@ -344,7 +359,7 @@ tool("library_create", "Add a library item. Conventions: character = the BASE bo
      "face, hair, colors, materials, marks). Views per kind: " + VIEWS + ". For 'Bob in uniform A' use create_composite. "
      "request_sheet=true queues the reference images now (one image per view; the hero view first).",
      {"kind": STR(enum=[k for k in model.KINDS if k != "composite"]), "name": STR(), "description": STR("The design brief"),
-      "body": OBJ("Characters: {height_m (default 1.7), head_scale (1), build (1)}"), "tags": ARR(items=STR()),
+      "body": OBJ(BODY_DOC), "tags": ARR(items=STR()),
       "style_id": STR("Style asset whose sample is a style reference"), "request_sheet": BOOL(),
       "base": STR("Characters: 'skivvies' (default) or 'dressed'", enum=["skivvies", "dressed"])}, ["kind", "name"],
      http=("POST", "/api/assets"))
@@ -356,7 +371,7 @@ tool("library_model", "Build a 3D reference model of a library item (prop, furni
 tool("library_update", "Change name, description, tags, style_id, key_color (chroma key, default #00ff00), body or markers. Approved "
      "images do not change; request_sheet again if the design changed.",
      {"asset_id": ASSET, "name": STR(), "description": STR(), "tags": ARR(items=STR()), "style_id": STR(),
-      "key_color": STR(), "body": OBJ(),
+      "key_color": STR(), "body": OBJ("Replaces the whole body (schema: library_create body)"),
       "markers": ARR("Markers drawn on the guide mannequin so implants, accessories and marks stay in place on every "
                      "frame: {name, joint, at: [x, y, z] meters in the joint's frame for a 1.7 m body (x = own left, "
                      "y = along the bone, z = front), size, color}", OBJ())}, http=("PATCH", "/api/assets/{asset_id}"))
@@ -411,9 +426,10 @@ tool("cast_add", "Put a character or composite in a shot; creates its mannequin 
      {"shot_id": SHOT, "asset_id": ASSET, "name": STR(), "pos": VEC(), "yaw": NUM(), "preset": STR(default="stand")},
      ["asset_id"], http=("POST", "/api/shots/{shot_id}/cast"))
 tool("cast_update", "Recast or rename a cast member, keeping all of its animation, its cel layer and drawings: e.g. stage "
-     "with the base character, then swap in the composite (character + outfit) before drawing. body {height_m, "
-     "head_scale, build} adjusts the mannequin.",
-     {"shot_id": SHOT, "cast_id": CAST, "asset_id": ASSET, "name": STR(), "body": OBJ()},
+     "with the base character, then swap in the composite (character + outfit) before drawing. body adjusts this "
+     "member's mannequin (merged into it).",
+     {"shot_id": SHOT, "cast_id": CAST, "asset_id": ASSET, "name": STR(),
+      "body": OBJ("Merged into the member's body; null removes a key (schema: library_create body)")},
      http=("PATCH", "/api/shots/{shot_id}/cast/{cast_id}"))
 tool("cast_remove", "Remove a cast member and its cel layer from a shot.", {"shot_id": SHOT, "cast_id": CAST},
      http=("DELETE", "/api/shots/{shot_id}/cast/{cast_id}"))
@@ -454,7 +470,8 @@ tool("pose_get", "The evaluated pose at a frame with joint world positions (mete
      "[0,0] top-left) from the staging camera: check where hands and feet land relative to props and each other.",
      {"shot_id": SHOT, "cast_id": CAST, "frame": FRAME}, http=("GET", "/api/shots/{shot_id}/cast/{cast_id}/pose"),
      ren={"frame": "f"})
-tool("rig_info", "Rig reference: full conventions text, posable joints, the joint tree and all presets with notes.",
+tool("rig_info", "Rig reference: full conventions text, posable joints, the joint tree, all pose presets with notes, "
+     "and the character body schema with its mannequin presets (chibi, penguin, duck).",
      fn=_rig_info, ro=True)
 
 # Tools: cameras and layout blocks -----------------------------------------------------------------------------------

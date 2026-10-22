@@ -128,12 +128,29 @@ class Studio:
         extra = {k: v for k, v in extra.items() if k in ("tags", "parents", "style_id", "key_color", "body", "base")}
         if extra.get("base") not in (None, "skivvies", "dressed"):
             raise StudioError("base is 'skivvies' (a neutral base body for outfits) or 'dressed' (drawn as described)")
+        if extra.get("body") is not None:
+            extra["body"] = {"height_m": 1.7, "head_scale": 1.0, "build": 1.0, **self._check_body(extra["body"])}
         asset = model.new_asset(kind, name, description, created_by=by, **extra)
         self.store.put("assets", asset)
         self.bus.publish("asset.created", f"Added {kind} “{asset['name']}” to the library", by, asset_id=asset["id"])
         if request_sheet:
             self.request_sheet(asset["id"], by=by)
         return self.asset(asset["id"])
+
+    BODY_KEYS = ("height_m", "head_scale", "build", "preset", "proportions", "girth", "ears", "limits")
+
+    @classmethod
+    def _check_body(cls, body) -> dict:
+        """A character body with its numbers parsed and its mannequin shape (preset, proportions, girth) checked."""
+        if not isinstance(body, dict):
+            raise StudioError("body is an object: {height_m, head_scale, build, preset, proportions, girth}")
+        bad = [k for k in body if k not in cls.BODY_KEYS]
+        if bad:
+            raise StudioError(f"unknown body keys {bad}; use {', '.join(cls.BODY_KEYS)}")
+        try:
+            return rig.check_body(body)
+        except (TypeError, ValueError) as e:
+            raise StudioError(str(e)) from None
 
     def update_asset(self, id: str, changes: dict, by: str = "user") -> dict:
         allowed = {"name", "description", "tags", "style_id", "key_color", "body", "base", "markers", "model"}
@@ -144,6 +161,8 @@ class Studio:
                     raise StudioError(f"cannot change {k}")
                 if k == "markers":
                     v = self._check_markers(v)
+                if k == "body":
+                    v = self._check_body(v)
                 asset[k] = v
             self.store.put("assets", asset)
             if "model" in changes:  # every layout block linked to this item shows the model
@@ -370,9 +389,8 @@ class Studio:
             layer = model.new_layer("cel", member["name"], cast_id=member["id"], fit="cover")
             member["layer_id"] = layer["id"]
             p = rig.preset(preset)
-            h = member["body"].get("height_m", 1.7)
             pos = list(pos or [0, 0, 0])
-            pos[1] = pos[1] + p["root_dy"] * h
+            pos[1] = pos[1] + rig.stand_y(p["joints"], member["body"], p["root_dy"], {"yaw": yaw})
             member["keys"] = [{"f": 0, "root": {"pos": pos, "yaw": yaw}, "joints": p["joints"], "expression": "",
                                "ease": "ease_in_out"}]
             shot["cast"].append(member)
@@ -397,9 +415,9 @@ class Studio:
                     layer = next((l for l in shot["layers"] if l["id"] == member.get("layer_id")), None)
                     if layer:
                         layer["name"] = member["name"]
-                elif k == "body":
-                    member["body"] = {**member["body"], **{b: float(x) for b, x in v.items()
-                                                            if b in ("height_m", "head_scale", "build")}}
+                elif k == "body":  # merged into the member's body; a key set to null is removed
+                    merged = {**member["body"], **self._check_body(v or {})}
+                    member["body"] = {b: x for b, x in merged.items() if x is not None}
                 else:
                     raise StudioError(f"cannot change {k}; use asset_id, name or body")
             names = self.asset(member["asset_id"])["name"]
@@ -466,9 +484,8 @@ class Studio:
         shot = self.shot(shot_id)
         member = self._cast(shot, cast_id)
         current = rig.evaluate(member["keys"], f)
-        h = member["body"].get("height_m", 1.7)
         root = dict(current["root"])
-        root["pos"] = [root["pos"][0], p["root_dy"] * h, root["pos"][2]]
+        root["pos"] = [root["pos"][0], rig.stand_y(p["joints"], member["body"], p["root_dy"], root), root["pos"][2]]
         return self.set_pose_key(shot_id, cast_id, f, joints=p["joints"], root=root, expression=expression,
                                  replace=True, by=by)
 
@@ -504,7 +521,8 @@ class Studio:
                 p = rig.evaluate(member["keys"], start)["root"]["pos"]
                 frm = [p[0], p[2]]
             pitch0 = rig.evaluate(member["keys"], start)["root"].get("pitch", 0.0)
-            new = rig.walk_keys(int(start), int(end), frm, to, member["body"].get("height_m", 1.7), stride, run, pitch0)
+            new = rig.walk_keys(int(start), int(end), frm, to, member["body"].get("height_m", 1.7), stride, run, pitch0,
+                                body=member["body"])
             new = self._continuous_yaw(rig.evaluate(member["keys"], start)["root"].get("yaw", 0.0), new)
             keys = [k for k in member["keys"] if not (start <= k["f"] <= end)]
             for k in new:
@@ -530,7 +548,8 @@ class Studio:
                 frm = [before["pos"][0], before["pos"][2]]
             pitch0 = before.get("pitch", 0.0)
             new = rig.jump_keys(int(start), int(end), frm, to, float(height), float(flips),
-                                member["body"].get("height_m", 1.7), land=land, twist=float(twist), pitch0=pitch0)
+                                member["body"].get("height_m", 1.7), land=land, twist=float(twist), pitch0=pitch0,
+                                body=member["body"])
             if not twist:
                 new = self._continuous_yaw(before.get("yaw", 0.0), new)
             keys = [k for k in member["keys"] if not (start <= k["f"] <= end)]

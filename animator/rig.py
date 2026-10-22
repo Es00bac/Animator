@@ -105,6 +105,202 @@ HEAD_CENTER = (0.0, 0.055, 0.008)
 HEAD_RADII = (0.062, 0.075, 0.068)
 PELVIS_HEIGHT = 0.53
 
+# Per-character skeleton (docs/design.md "Character proportions"). body.proportions multiplies segment lengths,
+# body.girth bone thickness, body.preset names a ready-made set (explicit keys override it). The default (no keys, or
+# all 1) is the human above, bit for bit.
+# AGENT-CONTRACT: web/js/rig3d.js bodyShape/solve/bones read JOINT_LENGTH, JOINT_GIRTH and BODY_PRESETS from /api/rig
+# and repeat body_shape() step for step; change both sides together.
+LENGTH_KEYS = ("torso", "neck", "upper_arm", "forearm", "hand", "thigh", "shin", "foot", "shoulder_width", "hip_width")
+GIRTH_KEYS = ("torso", "arm", "leg", "foot", "depth")  # + head_radii [x, y, z]; torso: number or 4 levels
+# Which proportion scales each joint's rest offset, per axis (None: 1). Bones are named by their child joint.
+JOINT_LENGTH = {
+    "spine": (None, "torso", None), "chest": (None, "torso", None), "neck": (None, "torso", None),
+    "head": (None, "neck", None), "shoulder": ("shoulder_width", "torso", None),
+    "elbow": ("upper_arm",) * 3, "wrist": ("forearm",) * 3, "hand": ("hand",) * 3,
+    "hip": ("hip_width", None, None), "knee": ("thigh",) * 3, "ankle": ("shin",) * 3, "toe": ("foot",) * 3,
+}
+# Which girth thickens each bone: an arm, leg or foot girth, or a level of the torso profile (0 pelvis, 1 waist,
+# 2 chest, 3 neck: a bone between two levels takes their mean).
+JOINT_GIRTH = {
+    "spine": (0, 1), "chest": (1, 2), "neck": (2, 3), "head": (3, 3), "hip": (0, 0),
+    "shoulder": "arm", "elbow": "arm", "wrist": "arm", "hand": "arm", "knee": "leg", "ankle": "leg", "toe": "foot",
+}
+BODY_PRESETS = {
+    # AGENT-NOTE: values were tuned by eye on pose-guide renders (GET /api/shots/{id}/guide.png); re-render after
+    # changing them. shoulder_width must clear the torso girth or the arms vanish inside the body.
+    "chibi": {"note": "big-headed chibi human, about three heads tall",
+              "proportions": {"torso": 0.8, "neck": 0.5, "upper_arm": 0.62, "forearm": 0.62, "hand": 0.8, "thigh": 0.55,
+                              "shin": 0.55, "foot": 0.9, "shoulder_width": 0.9, "hip_width": 0.9},
+              "girth": {"torso": 1.15, "arm": 1.2, "leg": 1.25, "head_radii": [1.9, 1.85, 1.9]}},
+    "penguin": {"note": "egg-bodied chibi penguin: huge round head and belly, stubby legs in big boots, short flippers",
+                "proportions": {"torso": 0.75, "neck": 0.3, "upper_arm": 0.45, "forearm": 0.45, "hand": 0.9,
+                                "thigh": 0.3, "shin": 0.3, "foot": 1.4, "shoulder_width": 2.1, "hip_width": 1.3},
+                "girth": {"torso": [1.3, 2.3, 2.2, 1.7], "depth": 1.45, "arm": 1.3, "leg": 1.5, "foot": 1.8,
+                          "head_radii": [2.35, 2.05, 2.25]}, "ears": False},
+    "duck": {"note": "small round rubber duck: big round body, round head, tiny legs, small wings",
+             "proportions": {"torso": 0.6, "neck": 0.5, "upper_arm": 0.4, "forearm": 0.4, "hand": 0.8, "thigh": 0.2,
+                             "shin": 0.2, "foot": 1.0, "shoulder_width": 2.1, "hip_width": 1.2},
+             "girth": {"torso": [1.4, 2.6, 2.3, 1.2], "depth": 1.7, "arm": 1.2, "leg": 1.15, "foot": 1.35,
+                       "head_radii": [1.75, 1.7, 1.75]}, "ears": False},
+}
+_ONES = (1.0, 1.0, 1.0, 1.0)
+
+
+def _girth_value(v):
+    if isinstance(v, (list, tuple)):
+        return tuple(float(x) for x in (list(v) + [v[-1]] * 4)[:4])
+    return (float(v),) * 4
+
+
+def body_shape(body: dict | None) -> dict:
+    """The resolved skeleton of a body: {"h", "build", "head_scale", "length": {key: k}, "girth": {"torso": (4 levels),
+    "arm", "leg", "foot", "depth"}, "head": [x, y, z], "pelvis": rest pelvis height in units of h, "default": bool,
+    "ears": bool (guide mannequin only)}.
+
+    h is the scale of every offset and radius in meters. For a reshaped body it is height_m times STAND_TOP / its own
+    rest top, so height_m stays the character's standing height (head top) whatever the proportions; head_scale is
+    left out of that, as before. The pelvis follows the leg chain so the feet stand on the floor at rest as the human's
+    do (_leg_low lands at REST_LOWEST)."""
+    body = body or {}
+    preset = BODY_PRESETS.get(body.get("preset") or "") or {}
+    length = {k: 1.0 for k in LENGTH_KEYS}
+    girth = {"torso": _ONES, "arm": 1.0, "leg": 1.0, "foot": None, "depth": 1.0}
+    head = [1.0, 1.0, 1.0]
+    for src in (preset, body):
+        for k, v in (src.get("proportions") or {}).items():
+            if k in length:
+                length[k] = float(v)
+        for k, v in (src.get("girth") or {}).items():
+            if k == "torso":
+                girth["torso"] = _girth_value(v)
+            elif k == "head_radii":
+                head = [float(x) for x in (list(v) + [1.0, 1.0, 1.0])[:3]]
+            elif k in girth:
+                girth[k] = float(v[0] if isinstance(v, (list, tuple)) else v)
+    if girth["foot"] is None:
+        girth["foot"] = girth["leg"]
+    h = float(body.get("height_m", 1.7))
+    default = (all(v == 1.0 for v in length.values()) and girth["torso"] == _ONES and head == [1.0, 1.0, 1.0]
+               and girth["arm"] == girth["leg"] == girth["foot"] == girth["depth"] == 1.0)
+    out = {"h": h, "build": float(body.get("build", 1.0)), "head_scale": float(body.get("head_scale", 1.0)),
+           "length": length, "girth": girth, "head": head, "pelvis": PELVIS_HEIGHT, "default": default,
+           "ears": bool(body.get("ears", preset.get("ears", True)))}
+    if not default:
+        out["pelvis"] = REST_LOWEST - _leg_low(out)
+        out["h"] = h * STAND_TOP / _rest_top(out)
+    return out
+
+
+def part_name(name: str) -> str:
+    """The joint name without its side: "l_knee" -> "knee"."""
+    return name[2:] if name[:2] in ("l_", "r_") else name
+
+
+def offset_scale(name: str, shape: dict):
+    """Multipliers (x, y, z) of a joint's rest offset."""
+    keys = JOINT_LENGTH.get(part_name(name))
+    return tuple(shape["length"][k] if k else 1.0 for k in keys) if keys else (1.0, 1.0, 1.0)
+
+
+def girth_ends(name: str, shape: dict):
+    """Girth multipliers (at the parent end, at the joint end) of the bone named by its child joint."""
+    g = JOINT_GIRTH.get(part_name(name))
+    if g is None:
+        return 1.0, 1.0
+    if isinstance(g, str):
+        return shape["girth"][g], shape["girth"][g]
+    t = shape["girth"]["torso"]
+    return t[g[0]], t[g[1]]
+
+
+def girth_of(name: str, shape: dict) -> float:
+    """One girth for the whole bone (the diamond rig and rig.bones radius): the mean of its ends."""
+    a, b = girth_ends(name, shape)
+    return (a + b) / 2
+
+
+def _leg_low(shape: dict) -> float:
+    """Lowest point of the leg bones (thigh, shin, foot: joint height minus bone radius) below the pelvis at rest, in
+    units of h (build left out). The pelvis is set so this lands at REST_LOWEST, where the human's toe bone is."""
+    y, low = {"pelvis": 0.0}, math.inf
+    for name in ("l_hip", "l_knee", "l_ankle", "l_toe"):
+        _n, parent, off, r = JOINT_INDEX[name]
+        y[name] = y[parent] + off[1] * offset_scale(name, shape)[1]
+        if name != "l_hip":  # the hip bone is the pelvis block, not a leg
+            low = min(low, min(y[parent], y[name]) - r * girth_of(name, shape))
+    return low
+
+
+def _rest_top(shape: dict) -> float:
+    """Height of the head's top at rest, in units of h (head_scale left out)."""
+    y, name = shape["pelvis"], "head"
+    while name != "pelvis":
+        _n, parent, off, _r = JOINT_INDEX[name]
+        y += off[1] * offset_scale(name, shape)[1]
+        name = parent
+    gy = shape["head"][1]
+    return y + HEAD_CENTER[1] + (gy - 1.0) * HEAD_RADII[1] + HEAD_RADII[1] * gy
+
+
+STAND_TOP = _rest_top(body_shape({}))  # the human's rest head top, units of height (1.01)
+REST_LOWEST = PELVIS_HEIGHT + _leg_low(body_shape({}))  # the human's lowest point at rest (-0.015: the toe bone)
+
+
+def check_body(body: dict | None) -> dict:
+    """A body dict with its numbers parsed and its shape keys checked; raises ValueError on unknown names."""
+    out = dict(body or {})
+    for k in ("height_m", "head_scale", "build"):
+        if k in out:
+            out[k] = float(out[k])
+    if "ears" in out and out["ears"] is not None:
+        out["ears"] = bool(out["ears"])
+    if out.get("preset") not in (None, "") and out["preset"] not in BODY_PRESETS:
+        raise ValueError(f"unknown body preset {out['preset']!r}; presets: {', '.join(BODY_PRESETS)}")
+    prop = out.get("proportions")
+    if prop is not None:
+        bad = [k for k in prop if k not in LENGTH_KEYS]
+        if bad:
+            raise ValueError(f"unknown proportions {bad}; use {', '.join(LENGTH_KEYS)}")
+        out["proportions"] = {k: max(0.05, min(5.0, float(v))) for k, v in prop.items()}
+    girth = out.get("girth")
+    if girth is not None:
+        bad = [k for k in girth if k not in GIRTH_KEYS + ("head_radii",)]
+        if bad:
+            raise ValueError(f"unknown girth keys {bad}; use {', '.join(GIRTH_KEYS + ('head_radii',))}")
+        clean = {}
+        for k, v in girth.items():
+            vals = [max(0.05, min(5.0, float(x))) for x in (v if isinstance(v, (list, tuple)) else [v])]
+            if k == "head_radii" and len(vals) != 3:
+                raise ValueError("girth.head_radii is [x, y, z]")
+            if k == "torso" and len(vals) not in (1, 4):
+                raise ValueError("girth.torso is a number or [pelvis, waist, chest, neck]")
+            clean[k] = vals if k == "head_radii" or len(vals) > 1 else vals[0]
+        out["girth"] = clean
+    return out
+
+
+def describe_body(body: dict | None) -> str:
+    """Words for a reshaped body (empty for the human default), for prompts."""
+    shape = body_shape(body)
+    if shape["default"]:
+        return ""
+    words = []
+    preset = (body or {}).get("preset")
+    if preset in BODY_PRESETS:
+        words.append(BODY_PRESETS[preset]["note"])
+    L = shape["length"]
+    legs = (L["thigh"] * 0.23 + L["shin"] * 0.225) / 0.455
+    if legs < 0.7:
+        words.append("very short legs" if legs < 0.4 else "short legs")
+    arms = (L["upper_arm"] * 0.17 + L["forearm"] * 0.15) / 0.32
+    if arms < 0.7:
+        words.append("very short arms" if arms < 0.45 else "short arms")
+    if shape["head"][1] > 1.3:
+        words.append("a very large head" if shape["head"][1] > 1.6 else "a large head")
+    if max(shape["girth"]["torso"]) > 1.5:
+        words.append("a round, wide body")
+    return ", ".join(dict.fromkeys(words))
+
 
 def _signs(name: str):
     side = name[:2] if name[:2] in ("l_", "r_") else ""
@@ -155,8 +351,8 @@ def local_rotation(name: str, xyz) -> list:
 def solve(pose: dict, body: dict | None = None) -> dict:
     """Forward kinematics. Returns {joint: {"pos": [x,y,z], "rot": 3x3}} in world space."""
     body = body or {}
-    h = float(body.get("height_m", 1.7))
-    build = float(body.get("build", 1.0))
+    shape = body_shape(body)
+    h, build = shape["h"], shape["build"]
     root = pose.get("root") or {}
     rpos = root.get("pos") or [0, 0, 0]
     joints = pose.get("joints") or {}
@@ -165,12 +361,14 @@ def solve(pose: dict, body: dict | None = None) -> dict:
     out = {}
     for name, parent, off, _r in JOINTS:
         local = local_rotation(name, joints.get(name)) if name in POSABLE else IDENTITY
-        offset = [off[0] * h * build, off[1] * h, off[2] * h]
+        # AGENT-GUARD: multiplying by the proportion last keeps default bodies bit-identical (x * 1.0 == x).
+        sx, sy, sz = offset_scale(name, shape)
+        offset = [off[0] * h * build * sx, off[1] * h * sy, off[2] * h * sz]
         if parent is None:
             # Whole-body orientation: yaw (facing), then pitch (positive = forward flip) and roll (positive = tip
             # toward the character's own left, as in a cartwheel), all about the pelvis.
             base = _mul(_mul(rot_y(root.get("yaw", 0)), rot_x(root.get("pitch", 0))), rot_z(-root.get("roll", 0)))
-            pos = [rpos[0], rpos[1] + PELVIS_HEIGHT * h, rpos[2]]
+            pos = [rpos[0], rpos[1] + shape["pelvis"] * h, rpos[2]]
             out[name] = {"pos": pos, "rot": _mul(base, local)}
             continue
         p = out[parent]
@@ -185,25 +383,34 @@ def side_of(name: str) -> str:
 
 def bones(world: dict, body: dict | None = None) -> list:
     """Drawable capsules: {joint, a, b, radius, side}. Plus the head ellipsoid as kind 'head'."""
-    body = body or {}
-    h = float(body.get("height_m", 1.7))
-    build = float(body.get("build", 1.0))
-    hs = float(body.get("head_scale", 1.0))
+    shape = body_shape(body)
+    h, build = shape["h"], shape["build"]
     out = []
     for name, parent, _off, r in JOINTS:
         if parent is None or r <= 0:
             continue
+        g = girth_of(name, shape)
         out.append({"kind": "bone", "joint": name, "a": world[parent]["pos"], "b": world[name]["pos"],
-                    "radius": r * h * build, "side": side_of(name)})
+                    "radius": r * h * build * g, "side": side_of(name)})
+        if not shape["default"]:
+            out[-1]["girth"] = g  # widens the diamond's cap (docs/design.md "Mannequin look")
     head = world["head"]
-    lift = (hs - 1.0) * HEAD_RADII[1] * h
-    center_local = [HEAD_CENTER[0] * h, HEAD_CENTER[1] * h + lift, HEAD_CENTER[2] * h]
+    center_local, radii = head_local(shape)
     c = _apply(head["rot"], center_local)
     center = [head["pos"][i] + c[i] for i in range(3)]
     out.append({"kind": "head", "joint": "head", "center": center, "rot": head["rot"],
-                "radii": [r * h * hs for r in HEAD_RADII], "side": "center",
+                "radii": radii, "side": "center",
                 "facing": _apply(head["rot"], [0, 0, 1]), "up": _apply(head["rot"], [0, 1, 0])})
     return out
+
+
+def head_local(shape: dict):
+    """(center in the head joint's frame, radii), meters. A bigger head (head_scale, head_radii y) grows upward from
+    where the human's chin is, so it never swallows the neck."""
+    h, hs, g = shape["h"], shape["head_scale"], shape["head"]
+    lift = (hs * g[1] - 1.0) * HEAD_RADII[1] * h
+    return ([HEAD_CENTER[0] * h, HEAD_CENTER[1] * h + lift, HEAD_CENTER[2] * h],
+            [r * h * hs * k for r, k in zip(HEAD_RADII, g)])
 
 
 # Poses ---------------------------------------------------------------------------
@@ -428,7 +635,9 @@ def reach(pose: dict, body: dict | None, side: str, target, joint: str = "wrist"
 def flat_feet(pose: dict, body: dict | None = None, sides=("l", "r")) -> dict:
     """Ankle bends that lay each foot flat (heel and toe at the same height), whatever the knee and hip are doing: a
     planted foot never tips its toes into the floor or lifts them off it. Returns {"<side>_ankle": [x, y, z]}."""
-    h = float((body or {}).get("height_m", 1.7))
+    shape = body_shape(body)
+    # How far the toe sits below the ankle on a level sole.
+    level = -JOINT_INDEX["l_toe"][2][1] * shape["h"] * offset_scale("l_toe", shape)[1]
     joints = {k: list(v) for k, v in (pose.get("joints") or {}).items()}
     out = {}
     for side in sides:
@@ -438,7 +647,7 @@ def flat_feet(pose: dict, body: dict | None = None, sides=("l", "r")) -> dict:
 
         def drop(x):
             w = solve({**pose, "joints": {**joints, name: [x, cur[1], cur[2]]}}, body)
-            return w[f"{side}_toe"]["pos"][1] - (w[name]["pos"][1] - 0.03 * h)  # 0 when the sole is level
+            return w[f"{side}_toe"]["pos"][1] - (w[name]["pos"][1] - level)  # 0 when the sole is level
 
         a, b = lo, hi
         for _ in range(30):  # the toe height rises monotonically with the bend over the ankle's range
@@ -516,11 +725,9 @@ def face_point(pose: dict, body: dict | None = None, where: str = "lips", out: f
     """A point on the front of the head in world space ("lips", "eyes", "chin", "nose"), `out` meters further along
     where the face points (e.g. a finger's length in front of the lips)."""
     w = solve(pose, body)
-    h = float((body or {}).get("height_m", 1.7))
-    hs = float((body or {}).get("head_scale", 1.0))
     R = w["head"]["rot"]
-    c = [HEAD_CENTER[0] * h, HEAD_CENTER[1] * h + (hs - 1.0) * HEAD_RADII[1] * h, HEAD_CENTER[2] * h]
-    ry, rz = HEAD_RADII[1] * h * hs, HEAD_RADII[2] * h * hs
+    c, radii = head_local(body_shape(body))
+    ry, rz = radii[1], radii[2]
     local = {"lips": (0.0, -0.45 * ry, 0.92 * rz), "eyes": (0.0, 0.1 * ry, 0.9 * rz), "chin": (0.0, -0.8 * ry, 0.6 * rz),
              "nose": (0.0, -0.15 * ry, 1.0 * rz)}[where]
     p = [c[i] + local[i] for i in range(3)]
@@ -533,7 +740,9 @@ def sit(pose: dict, body: dict | None = None, seat: float = 0.0, forward: float 
     """The pose seated on a surface `seat` meters high (0: the floor): the root moves so the hip joints rest just above
     the surface, and each foot is solved (reach) onto the floor `forward` meters in front of its hip and `apart` meters
     out to its side. Distances are for a 1.7 m figure and scale with the body. Returns {"root", "joints"}."""
-    k = float((body or {}).get("height_m", 1.7)) / 1.7
+    shape = body_shape(body)
+    k = shape["h"] / 1.7
+    legs, wide = leg_scale(body), shape["length"]["hip_width"]  # 1.0 for the human
     root = {**pose.get("root", {}), "pos": list((pose.get("root") or {}).get("pos", [0, 0, 0]))}
     joints = {j: list(v) for j, v in (pose.get("joints") or {}).items()}
     w = solve({"root": root, "joints": joints}, body)
@@ -543,8 +752,8 @@ def sit(pose: dict, body: dict | None = None, seat: float = 0.0, forward: float 
     w = solve({"root": root, "joints": joints}, body)
     for side, sign in (("l", 1), ("r", -1)):
         h = w[f"{side}_hip"]["pos"]
-        target = [h[0] + forward * k * fwd[0] + sign * apart * k * left[0], 0.075 * k,
-                  h[2] + forward * k * fwd[1] + sign * apart * k * left[1]]
+        target = [h[0] + forward * k * legs * fwd[0] + sign * apart * k * wide * left[0], 0.075 * k,
+                  h[2] + forward * k * legs * fwd[1] + sign * apart * k * wide * left[1]]
         joints.update(reach({"root": root, "joints": joints}, body, side, target, joint="ankle"))
     return {"root": root, "joints": joints}
 
@@ -556,10 +765,34 @@ def lowest_point(pose: dict, body: dict | None = None) -> float:
                for b in bones(world, body))
 
 
+def leg_scale(body: dict | None) -> float:
+    """Rest pelvis height of a body relative to a human of the same height_m (exactly 1.0 for the human): how much
+    shorter strides are on short legs."""
+    shape = body_shape(body)
+    return shape["pelvis"] * shape["h"] / (PELVIS_HEIGHT * float((body or {}).get("height_m", 1.7)))
+
+
+def stand_y(joints: dict, body: dict | None, root_dy: float = 0.0, root: dict | None = None) -> float:
+    """Root height (pos y) for a preset's joints: root_dy (units of height, the human's value) for the default body;
+    for a reshaped body the height that puts its lowest point where the human's would be with the same joints, so a
+    crouch, a kneel or a landing touches the floor on any legs."""
+    shape = body_shape(body)
+    if shape["default"]:
+        return root_dy * shape["h"]
+    root = {"yaw": 0, **(root or {}), "pos": [0.0, 0.0, 0.0]}
+    human = {k: (body or {})[k] for k in ("build", "head_scale", "limits") if k in (body or {})}
+    human["height_m"] = shape["h"]
+    pose = {"root": root, "joints": joints}
+    return root_dy * shape["h"] + lowest_point(pose, human) - lowest_point(pose, body)
+
+
 def walk_keys(start: int, end: int, a, b, height_m: float = 1.7, stride: float | None = None,
-              run: bool = False, pitch0: float = 0.0) -> list:
-    """Pose keys for walking (or running) along the floor from a=[x,z] to b=[x,z]."""
-    stride = stride or (0.42 if not run else 0.7) * height_m
+              run: bool = False, pitch0: float = 0.0, body: dict | None = None) -> list:
+    """Pose keys for walking (or running) along the floor from a=[x,z] to b=[x,z]. body (default {height_m}) shapes
+    the mannequin the feet are planted with; strides shrink with its legs."""
+    body = body if body is not None else {"height_m": height_m}
+    height_m = float(body.get("height_m", height_m))
+    stride = stride or (0.42 if not run else 0.7) * height_m * leg_scale(body)
     dx, dz = b[0] - a[0], b[1] - a[1]
     dist = math.hypot(dx, dz)
     yaw = math.degrees(math.atan2(dx, dz)) if dist > 1e-6 else 0.0
@@ -576,25 +809,27 @@ def walk_keys(start: int, end: int, a, b, height_m: float = 1.7, stride: float |
             mirror = i % 2 == 1
             name = contact if half == 0 or run else "walk_passing"
             p = preset(name, mirror=mirror)
-            pos = [a[0] + dx * u, p["root_dy"] * height_m, a[1] + dz * u]
+            pos = [a[0] + dx * u, p["root_dy"] * height_m * leg_scale(body), a[1] + dz * u]
             key = {"f": f, "root": {"pos": pos, "yaw": yaw, "pitch": pitch0, "roll": 0.0}, "joints": p["joints"],
                    "expression": "", "ease": "linear"}
             # Plant the lowest foot on the floor (presets only approximate it), so steps and strides make contact.
-            pos[1] -= lowest_point(key, {"height_m": height_m})
+            pos[1] -= lowest_point(key, body)
             keys = timing.upsert_key(keys, key)
     return keys
 
 
 def jump_keys(start: int, end: int, a, b, height: float = 1.0, flips: float = 0.0, height_m: float = 1.7,
               yaw: float | None = None, land: str = "superhero_landing", twist: float = 0.0,
-              pitch0: float = 0.0) -> list:
+              pitch0: float = 0.0, body: dict | None = None) -> list:
     """Pose keys for a jump from floor point a=[x,z] at `start` to b=[x,z] at `end`.
 
     The first sixth is the anticipation crouch and push-off, the last key is the landing pose; in between the pelvis
     follows a ballistic arc `height` meters above the floor. flips > 0 adds front flips (negative: back flips) and twist
     adds degrees of spin about the vertical, spread over the airborne frames. pitch0 is the body pitch already
-    accumulated (keep counting past 360 so later keys never spin back).
+    accumulated (keep counting past 360 so later keys never spin back). body (default {height_m}) is the
+    mannequin: the crouch, push-off and landing stand on the floor on any legs (stand_y).
     """
+    body = body if body is not None else {"height_m": height_m}
     span = max(6, end - start)
     dx, dz = b[0] - a[0], b[1] - a[1]
     if yaw is None:
@@ -604,7 +839,8 @@ def jump_keys(start: int, end: int, a, b, height: float = 1.0, flips: float = 0.
     air = t_land - t_off
 
     def key(f, u, joints, dy, pitch, spin, ease="linear", lift=0.0):
-        pos = [a[0] + dx * u, dy * height_m + lift, a[1] + dz * u]
+        pos = [a[0] + dx * u, stand_y(joints, body, dy, {"yaw": yaw + spin, "pitch": pitch0 + pitch}) + lift,
+               a[1] + dz * u]
         return {"f": int(f), "root": {"pos": pos, "yaw": yaw + spin, "pitch": pitch0 + pitch, "roll": 0.0},
                 "joints": joints, "expression": "", "ease": ease}
 

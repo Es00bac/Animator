@@ -63,13 +63,49 @@ references, so characters, clothes, props and places stay consistent across fram
 See `animator/rig.py` docstring: meters, +Y up, camera default at +Z looking −Z, screen right
 is +X. `rig.solve(pose, body)` is forward kinematics: for each joint in `JOINTS` order,
 `R_world = R_parent · R_local`, `P = P_parent + R_parent · (offset · scale)` where
-offset scale is `(height·build, height, height)`. The pelvis world rotation is
-`Ry(yaw) · R_local(pelvis)` and its position is `root.pos + (0, 0.53·height, 0)`.
+offset scale is `(h·build·sx, h·sy, h·sz)` with `(sx, sy, sz)` the joint's proportions (all 1 for the human, see
+"Character proportions") and `h` = height for the human. The pelvis world rotation is
+`Ry(yaw) · R_local(pelvis)` and its position is `root.pos + (0, pelvis·h, 0)`, pelvis = 0.53 for the human.
 `R_local = Ry(sy·y) · Rx(sx·x) · Rz(sz·z)` with sign table `_signs(name)`:
 center joints `(+1, +1, −1)`; left joints `(sx, +1, +1)`; right joints `(sx, −1, −1)`;
 `sx = −1` for shoulder, elbow, wrist, hip, otherwise `+1`.
 Pose interpolation: per-component linear interpolation of joint Euler angles, root position and
 yaw, shaped by the ease of the earlier key (`timing.ease`). Expression switches at t = 0.5.
+
+### Character proportions (`rig.body_shape`, `rig3d.js bodyShape`)
+A character's `body` may give it its own skeleton, so the guides the image model copies match a chibi, a penguin or a duck
+rather than a human. All keys are optional; without them (or with every multiplier 1) the rig is the human above, bit for
+bit (`tests/test_proportions.py` keeps a frozen copy of the old solve).
+```
+body = {height_m, head_scale, build, preset, proportions, girth, ears}
+proportions: torso (spine, chest and neck offsets; shoulder height), neck (head offset), upper_arm, forearm, hand,
+             thigh, shin, foot (whole toe offset), shoulder_width, hip_width (offset x)          — length multipliers
+girth:       torso (one number, or [pelvis, waist, chest, neck] levels; a bone takes its ends' levels), depth (torso
+             front-to-back, guide mannequin only), arm, leg, foot (default: leg), head_radii [x, y, z]
+preset:      "chibi" | "penguin" | "duck" (rig.BODY_PRESETS) expands first; explicit keys override it
+ears:        guide mannequin ear pucks (default true; the penguin and duck presets turn them off)
+```
+- Offsets: `rig.JOINT_LENGTH` names the proportion per axis of each joint; radii: `rig.JOINT_GIRTH` (an arm/leg/foot
+  girth, or a pair of torso levels: the diamond rig and `rig.bones` use their mean, the guide mannequin's segment ends use
+  each level). The proportion is multiplied last, so `x·1 = x` keeps the human exact.
+- **Feet on the floor**: with `y_j` the rest height of each leg joint below the pelvis (units of h, from the scaled
+  offsets) and `L = min over the thigh, shin and foot bones of (min(y_parent, y_joint) − radius·girth)`, the pelvis sits
+  at `pelvis = REST_LOWEST − L`, `REST_LOWEST = 0.53 + L_human = −0.015`: every body's legs reach exactly as low at rest
+  as the human's toe bone does (build left out).
+- **height_m stays the standing height**: `h = height_m · STAND_TOP / top`, where `top` is the rest head top in units of
+  h (pelvis + torso and neck offsets + head center y + (g_y − 1)·0.075 + 0.075·g_y) and `STAND_TOP` the human's (1.01).
+  head_scale is left out, as before.
+- Head: center `(0, 0.055·h + (head_scale·g_y − 1)·0.075·h, 0.008·h)`, radii `HEAD_RADII · h · head_scale · g`: a bigger
+  head grows upward from the human chin and never swallows the neck.
+- Poses: `rig.stand_y` puts a pose preset's root where the reshaped body's lowest point matches the human's (same joints,
+  human of the same h), so crouches, kneels and landings touch the floor on any legs; `walk_keys` (body=) plants the
+  lowest foot and shortens the default stride by `leg_scale` (rest pelvis height / the human's at the same height_m);
+  `jump_keys` (body=) grounds its crouch, push-off and landing the same way; `flat_feet` levels the sole at the body's
+  toe drop; `sit` scales its foot placement by the legs and hips.
+- `/api/rig` serves `JOINT_LENGTH`/`JOINT_GIRTH` per joint, `body_presets`, `stand_top` and `rest_lowest`; the browser
+  repeats `body_shape` step for step (`tests/test_proportions.py` BrowserRigParityTest runs it under node).
+- Reference sheets of a reshaped character say its proportions in words (`rig.describe_body`) and ask the image model
+  not to draw realistic human proportions.
 
 ### Staging camera projection
 `rig.project(cam, p, W, H)`: basis `fwd = normalize(target − pos)`, `right = normalize(fwd × up0)`
@@ -275,7 +311,9 @@ The mannequin is drawn with **octahedral ("diamond") bones** so the shape itself
 ellipsoid with its face disc and nose cone.
 - A bone runs from its parent joint P to its joint C (every entry of `rig.JOINTS` with a parent and radius > 0).
   `L = |C − P|`, `d = (C − P)/L`. The square cross-section sits **closer to the parent**: center `S = P + 0.22·L·d`.
-  Half-width `w = min(radius·height·build, 0.35·L)` (the bone radius in meters, as in `rig.bones`).
+  Half-width `w = min(r, 0.35·L + r·(1 − 1/g))` with `r = radius·h·build·g` the bone radius in meters (as in
+  `rig.bones`) and `g` the bone's girth ("Character proportions"; 1 for the human, and the extra term only for g > 1),
+  so a thick reshaped body stays thick in the interface too.
 - Square axes: `a` = the parent joint's world x axis (`R_parent·[1,0,0]`) made perpendicular to `d` and normalized
   (if that degenerates, use `R_parent·[0,0,1]`); `b = d × a`. Corners `Q0..Q3 = S + w·a, S + w·b, S − w·a, S − w·b`.
   Because `a` follows the parent's rotation, the square also shows twist.
@@ -300,13 +338,15 @@ its block's nearest corner. Use it when the camera turns around set pieces or ch
 The interface keeps the diamond bones above; the pose guides, layout figures and registration targets the image model
 sees use the **body** mannequin, which reads as a figure in 3D at a glance:
 - Every bone is a tapered 8-sided prism (`segment_mesh`) with an elliptical cross-section: lateral × front-to-back
-  half-widths per part in `SEGMENTS` (units of body height, lateral ones times build), from the parent's x axis.
+  half-widths per part in `SEGMENTS` (units of h, lateral ones times build, each end times its girth, the torso's
+  front-to-back also times `girth.depth`), from the parent's x axis. Feet lengthen with `proportions.foot`, hands scale
+  with `proportions.hand` (thickness with the arm girth).
 - Torso (abdomen, rib cage, upper chest) gray with a light **front panel** (`FRONT`) and a darker back facet; the hip
   segments form the pelvis with a light buckle on the front.
 - Feet run from behind the ankle (heel) past the toe joint with a dark **sole** and a lighter toe cap; hands are flat
   paddles.
 - The head keeps its face disc, eyes and nose and gets dark **hair** over the back and crown, so facing reads from any
-  angle.
+  angle; ear pucks on its sides unless `body.ears` is false.
 - Joints are clamped to the human range (`rig.LIMITS`) before anything is drawn.
 
 ## Pose guide image (`guide.py`, `guide_mesh.py`)

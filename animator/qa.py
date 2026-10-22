@@ -40,10 +40,11 @@ class _Rig:
         if f not in self.cache:
             cam = rig.camera_at(self.shot, f)
             world = rig.solve(rig.evaluate(self.member.get("keys") or [], f), self.member.get("body"))
-            h = float((self.member.get("body") or {}).get("height_m", 1.7))
+            shape = rig.body_shape(self.member.get("body"))
+            h, gy, gz = shape["h"], shape["head"][1], shape["head"][2]  # a bigger head puts the face further out
             hr = world["head"]["rot"]
-            world = {**world, "face": {"pos": [world["head"]["pos"][i] + 0.07 * h * hr[i][1] + 0.08 * h * hr[i][2]
-                                               for i in range(3)]}}
+            world = {**world, "face": {"pos": [world["head"]["pos"][i] + 0.07 * h * gy * hr[i][1]
+                                               + 0.08 * h * gz * hr[i][2] for i in range(3)]}}
             pts = {}
             for j in JOINTS:
                 x, y, z = rig.project(cam, world[j]["pos"], self.W, self.H)

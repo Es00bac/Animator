@@ -6,7 +6,7 @@ than reinterpret them. Cut-out drawings (characters, props) come back on a trans
 background, or a flat key color the studio removes, so they composite onto separate layers.
 """
 
-from . import model
+from . import model, rig
 
 HOUSE_STYLE = (
     "High-end Japanese animation production quality: confident clean line art with consistent line weight, "
@@ -80,8 +80,13 @@ def reference_view(asset: dict, view: str, images: list, parents: list, project=
     lines.append(f"Design description: {asset.get('description') or asset['name']}")
     if asset.get("body") and kind in ("character", "composite"):
         b = asset["body"]
-        lines.append(f"Body: about {b.get('height_m', 1.7):.2f} m tall; head size factor {b.get('head_scale', 1.0):.2f} "
-                     "relative to realistic proportions.")
+        shaped = rig.describe_body(b)
+        if shaped:  # a stylized or non-human mannequin (body.preset / proportions / girth)
+            lines.append(f"Body: about {b.get('height_m', 1.7):.2f} m tall, stylized proportions: {shaped}. Keep these "
+                         "proportions; do not draw realistic human proportions.")
+        else:
+            lines.append(f"Body: about {b.get('height_m', 1.7):.2f} m tall; head size factor "
+                         f"{b.get('head_scale', 1.0):.2f} relative to realistic proportions.")
     lines.append(f"View: {spec[2] if spec else view}.")
     if kind in model.CUTOUT_KINDS:
         lines.append("Even, neutral studio lighting. Center the subject with a small margin; show the whole subject "

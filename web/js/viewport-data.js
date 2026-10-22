@@ -1,6 +1,6 @@
 // Plain-language names and axis meanings for the rig (from the conventions in animator/rig.py),
 // pose-key helpers that mirror Studio.set_pose_key, and quick camera framings.
-import { cameraAt, evaluatePose, segment, solve } from './rig3d.js';
+import { bones, cameraAt, evaluatePose, segment, solve } from './rig3d.js';
 import { clamp, deg, rad, v3 } from './viewport-math.js';
 
 export const JOINT_LABEL = {
@@ -133,12 +133,14 @@ export function framing(rig, shot, member, f, kind) {
   const world = solve(rig, pose, member.body);
   const h = member.body?.height_m ?? 1.7;
   const head = world.head.pos, pelvis = world.pelvis.pos;
-  const headTop = head[1] + (rig.head.center[1] + rig.head.radii[1]) * h;
+  // The head as drawn (a reshaped body's head can be far bigger than the human's: docs/design.md "Character proportions").
+  const hd = bones(rig, world, member.body).find((b) => b.kind === 'head');
+  const headTop = hd.center[1] + hd.radii[1];
   const floorY = Math.min(pose.root.pos[1], ...['l_toe', 'r_toe', 'l_ankle', 'r_ankle'].map((n) => world[n].pos[1] - 0.02));
   let target, cover;
   if (kind === 'close') {
-    target = [head[0], head[1] + 0.05 * h, head[2]];
-    cover = 0.36 * h;
+    target = [head[0], Math.max(head[1] + 0.05 * h, hd.center[1]), head[2]];
+    cover = Math.max(0.36 * h, 4.8 * hd.radii[1]);
   } else if (kind === 'medium') {
     target = v3.lerp(pelvis, head, 0.75);
     cover = 0.8 * h;
