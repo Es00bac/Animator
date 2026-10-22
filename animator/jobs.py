@@ -3,6 +3,7 @@ and runs them on a small pool of Codex image workers."""
 
 import subprocess
 import threading
+from concurrent.futures import ThreadPoolExecutor
 import time
 import traceback
 
@@ -184,25 +185,41 @@ class JobEngine:
         # guides): workers are never kept waiting behind a long queue being prepared.
         queued = len(self.store.list("jobs", status="queued"))
         capacity = limit + sum(remotes.values())
-        if queued < capacity * 2 + 4:
-            deadline = time.time() + 4.0
+        want = capacity * 2 + 4 - queued
+        if want > 0:
             waiting = sorted(self.store.list("jobs", status="waiting"),
                              key=lambda j: (j.get("priority", 0), j["created"]))
+            cache = {"drawings": {d["id"]: d for d in self.store.list("drawings")}}  # one read for every check
+            ready = []
             for job in waiting:
-                if time.time() > deadline:
-                    self.wake()  # more to prepare: come straight back
-                    break
-                state = st.deps_state(job)
+                state = st.deps_state(job, cache)
                 if state == "ready":
-                    try:
-                        job["frozen"] = st.freeze(job)
-                    except Exception as e:  # noqa: BLE001
-                        st.set_job(job, "failed", "studio", f"Could not prepare {job['title']}: {e}", error=str(e))
-                        continue
-                    st.set_job(job, "queued", "studio", f"Ready to draw: {job['title']}")
+                    ready.append(job)
+                    if len(ready) >= want:
+                        break
                 elif state == "blocked" and not job.get("blocked"):
                     job["blocked"] = True
                     st.set_job(job, "waiting", "studio", f"Blocked: {job['title']} needs a dependency redrawn")
+            # Freezing renders guides and writes images: prepare a batch in parallel, starting workers as jobs come.
+            batch = ready[:8]
+
+            def prepare(job):
+                try:
+                    return job, st.freeze(job), None
+                except Exception as e:  # noqa: BLE001
+                    return job, None, e
+
+            with ThreadPoolExecutor(4) as pool:
+                for job, frozen, err in pool.map(prepare, batch):
+                    if err is not None:
+                        st.set_job(job, "failed", "studio", f"Could not prepare {job['title']}: {err}", error=str(err))
+                        continue
+                    job["frozen"] = frozen
+                    st.set_job(job, "queued", "studio", f"Ready to draw: {job['title']}")
+                    if not s["queue_paused"]:
+                        self._start(limit, remotes, floor)
+            if len(ready) > len(batch):
+                self.wake()  # more to prepare: come straight back
         if not s["queue_paused"]:
             self._start(limit, remotes, floor)
 

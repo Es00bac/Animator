@@ -97,7 +97,7 @@ class Store:
         import io
 
         buf = io.BytesIO()
-        image.save(buf, "PNG")
+        image.save(buf, "PNG", compress_level=1)  # fast: blobs are written often (guides, plates, every drawing)
         return self.put_blob(buf.getvalue())
 
     def work_dir(self, name: str) -> Path:

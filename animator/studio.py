@@ -1105,12 +1105,14 @@ class Studio:
             jobs = [j for j in jobs if j["status"] in wanted]
         return jobs[-limit:]
 
-    def deps_state(self, job: dict) -> str:
-        """'ready', 'waiting' or 'blocked' (a dependency was rejected or failed)."""
+    def deps_state(self, job: dict, cache: dict | None = None) -> str:
+        """'ready', 'waiting' or 'blocked' (a dependency was rejected or failed). cache: {"drawings": {id: drawing}}
+        read once for many jobs (the engine checks hundreds per tick)."""
         state = "ready"
+        drawings = (cache or {}).get("drawings")
         for dep in job.get("deps") or []:
             if "drawing" in dep:
-                d = self.store.get("drawings", dep["drawing"])
+                d = drawings.get(dep["drawing"]) if drawings is not None else self.store.get("drawings", dep["drawing"])
                 if not d:
                     return "blocked"
                 if not d.get("blob"):  # approved pixels exist (a pending redraw does not block)

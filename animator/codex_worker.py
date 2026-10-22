@@ -143,13 +143,14 @@ class CodexImageWorker:
         return self.proc is not None and self.proc.poll() is None
 
     def close(self):
-        if self.proc:
+        proc = self.proc  # another thread may close the worker at the same time
+        if proc:
             try:
-                self.proc.terminate()
-                self.proc.wait(2)
+                proc.terminate()
+                proc.wait(2)
             except Exception:
-                self.proc.kill()
-            for stream in (self.proc.stdin, self.proc.stdout):
+                proc.kill()
+            for stream in (proc.stdin, proc.stdout):
                 try:
                     stream.close()
                 except Exception:
