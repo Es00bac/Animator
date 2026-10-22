@@ -501,3 +501,22 @@ class PartLayerTest(unittest.TestCase):
             self.assertTrue(qa.needed_frames(s.store, sh, hl, member, 0.03, extra=[0], every=2))   # the turn is drawn
             self.assertFalse(qa.needed_frames(s.store, sh, body, member, 0.03, extra=[0], every=2))  # the body holds
             s.engine.stop()
+
+
+class FillChainTest(unittest.TestCase):
+    def test_runs_get_one_key_drawn_from_the_neighbour_then_midpoints(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = server.build(tmp, start_engine=False)
+            bob = s.create_asset("character", "Bob", "courier")
+            shot = _shot(s, seconds=2)
+            cast = s.add_cast(shot["id"], bob["id"], pos=[-1.5, 0, 0])
+            s.walk(shot["id"], cast["id"], 0, 47, [1.5, 0])
+            layer = next(l for l in s.shot(shot["id"])["layers"] if l["kind"] == "cel")
+            anchor = s.request_key(shot["id"], layer["id"], 20)
+            r = s.fill_motion(shot["id"], layer["id"], bound=0.03, every=2)
+            jobs = [s.store.get("jobs", j) for j in r["jobs"]]
+            keys = {j["frame"]: j for j in jobs if j["type"] == "key"}
+            self.assertEqual(sorted(keys), [min(r["frames"]), max(r["frames"])])  # only the runs' far ends
+            for k in keys.values():  # each waits for the planned drawing at 20 and is drawn from it
+                self.assertIn({"drawing": anchor["drawing_id"]}, k["deps"])
+            s.engine.stop()

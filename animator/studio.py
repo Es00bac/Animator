@@ -737,8 +737,11 @@ class Studio:
                          layer_id=layer_id, frames=removed)
         return {"removed": sorted(removed)}
 
-    def request_key(self, shot_id: str, layer_id: str, f: int, direction: str = "", by: str = "user") -> dict:
-        """Queue a key drawing for a cel layer at frame f (replaces any earlier drawing at f on approval)."""
+    def request_key(self, shot_id: str, layer_id: str, f: int, direction: str = "", by: str = "user",
+                    after=()) -> dict:
+        """Queue a key drawing for a cel layer at frame f (replaces any earlier drawing at f on approval). after:
+        frames of drawings on the layer this key waits for, so it is drawn from them (never from text alone when a
+        neighbouring drawing is on its way)."""
         shot = self.shot(shot_id)
         layer = self._layer(shot, layer_id)
         if layer["kind"] != "cel" or not layer.get("cast_id"):
@@ -754,6 +757,10 @@ class Studio:
                     if j["type"] == "background" and j["status"] in ("waiting", "queued", "running", "review")}
         deps += [{"plate": [shot_id, l["id"]]} for l in shot["layers"]
                  if l["kind"] == "background" and l["id"] in painting and not l.get("blob")]
+        for x in after:
+            nd = self._drawing_at(shot_id, layer_id, int(x))
+            if nd and not nd.get("blob"):
+                deps.append({"drawing": nd["id"]})
         with self.lock:
             d = self._drawing_at(shot_id, layer_id, int(f)) or self._new_drawing(shot, layer, f, "key")
         job = self._new_job("key", by, shot_id=shot_id, layer_id=layer_id, drawing_id=d["id"], frame=int(f),
@@ -822,12 +829,13 @@ class Studio:
                 "order": [{"frame": p[0], "between": [p[1], p[2]], "level": p[3]} for p in planned]}
 
     def fill_motion(self, shot_id: str, layer_id: str, bound: float = 0.03, direction: str = "",
-                    by: str = "user", every: int | None = 2, key_every: int = 8) -> dict:
+                    by: str = "user", every: int | None = 2, key_every: int = 0) -> dict:
         """Time a cast member's cel layer from its rig: find every frame where the shown drawing would stray more
         than `bound` (pose error, a fraction of the figure height) from the rig (qa.needed_frames), and plan
         in-betweens there between the approved or planned drawings around them. Fast motion gets ones, slow motion
         twos or threes, stillness holds. every=2 (default) keeps all motion at least on twos. Before the first or
-        after the last drawing, keys go about every `key_every` frames and the frames between become in-betweens."""
+        after the last drawing one key goes at the run's far end, drawn from that neighbouring drawing, and the frames
+        between are in-betweened midpoint first (key_every > 0 adds keys that often instead)."""
         from . import qa
 
         shot = self.shot(shot_id)
@@ -847,7 +855,9 @@ class Studio:
             raise StudioError("draw at least one key on this layer first")
         jobs, frames = [], []
 
-        def sparse(run, seed=None, last=False):  # keys every key_every frames; the frames between: in-betweens
+        def sparse(run, seed=None, last=False):  # with key_every: keys that often; without, only the run's end
+            if not key_every:
+                return [run[-1]] if last else [run[0]]
             keys = [] if seed is None else [seed]
             for f in run:
                 if not keys or f - keys[-1] >= key_every:
@@ -858,9 +868,10 @@ class Studio:
 
         before = [f for f in need if f < anchors[0]]
         after = [f for f in need if f > anchors[-1]]
-        new_keys = sparse(before) + sparse(after, seed=anchors[-1], last=True)
-        for f in new_keys:  # nothing to in-between from here: draw keys, in-between the rest once they exist
-            jobs.append(self.request_key(shot_id, layer_id, f, direction, by)["id"])
+        new_keys = (sparse(before) if before else []) + (sparse(after, seed=anchors[-1], last=True) if after else [])
+        for f in new_keys:  # nothing to in-between from here: a key drawn from its neighbour, in-betweens after
+            near = anchors[0] if f < anchors[0] else anchors[-1]
+            jobs.append(self.request_key(shot_id, layer_id, f, direction, by, after=[near])["id"])
         frames += new_keys
         anchors = sorted(set(anchors) | set(new_keys))
         for a, b in zip(anchors, anchors[1:]):
@@ -1317,13 +1328,18 @@ class Studio:
                     aligned = self.store.put_blob_image(framing.place_into(src, rect, window, size))
                     add(aligned, f"{word} drawing (frame {x}) — same character, {when} in the motion, already "
                                  "positioned exactly where it belongs on this canvas")
-            if not ends:  # a key: the nearest approved drawing on the layer keeps design, line and color continuous
-                near = sorted((d for d in self.drawings(shot["id"], layer["id"]) if d.get("blob") and d["frame"] != f),
-                              key=lambda d: (abs(d["frame"] - f), d["frame"] > f))
-                if near:
-                    add(near[0]["blob"], f"Approved drawing of this character from frame {near[0]['frame']} of this shot, "
-                                         "for continuity of design, line and color (its pose and framing differ: "
-                                         "follow the pose guide)")
+            if not ends:  # a key: the nearest approved drawings before and after it keep design, line and color
+                have = [d for d in self.drawings(shot["id"], layer["id"]) if d.get("blob") and d["frame"] != f]
+                prev = max((d for d in have if d["frame"] < f), key=lambda d: d["frame"], default=None)
+                nxt = min((d for d in have if d["frame"] > f), key=lambda d: d["frame"], default=None)
+                for d, when in ((prev, "earlier"), (nxt, "later")):
+                    if d:
+                        src = Image.open(self.store.blob_path(d["blob"]))
+                        rect = d.get("placement") or framing.cover_placement(W, H, src.width, src.height)
+                        add(self.store.put_blob_image(framing.place_into(src, rect, window, size)),
+                            f"Approved drawing of this character at frame {d['frame']} ({when} in this shot), positioned "
+                            "on this canvas where it was: the same character model; this frame's pose follows the "
+                            "pose guide and must flow naturally from and into the neighbouring drawings")
             for v in model.view_keys(subject["kind"]):
                 add((subject["views"][v].get("approved") or {}).get("blob"),
                     f"Model sheet of {subject['name']}, {v.replace('_', ' ')} view — exact design to follow")

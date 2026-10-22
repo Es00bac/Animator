@@ -524,12 +524,12 @@ tool("plan_inbetweens", "Plan in-betweens between two key drawings (`start`, `en
      http=("POST", "/api/shots/{shot_id}/layers/{layer_id}/inbetweens"))
 tool("fill_motion", "Time a cast member's cel layer from its rig, the way an animator times a sheet: wherever the "
      "shown drawing would stray more than `bound` (fraction of the figure height, default 0.03) from the rig's pose, "
-     "a drawing is planned (in-betweens between the drawings around it; before the first or after the last drawing, "
-     "a key about every `key_every` frames and in-betweens between). Fast motion gets ones, slow motion twos or "
+     "a drawing is planned (in-betweens between the drawings around it, midpoint first; before the first or after the "
+     "last drawing, one key at the run's end drawn from the neighbouring drawing, then in-betweens). Fast motion gets ones, slow motion twos or "
      "threes, stillness holds; `every` (default 2) keeps all motion at least on twos. Run it after the keys are "
      "approved, then shot_qa to confirm.",
      {"shot_id": SHOT, "layer_id": LAYER, "bound": NUM(), "direction": DIRECTION,
-      "every": INT("Longest hold while the rig moves (default 2)"), "key_every": INT("Key spacing (default 8)")},
+      "every": INT("Longest hold while the rig moves (default 2)"), "key_every": INT("Extra keys this often in a run (default 0: only the run's end, drawn from its neighbour)")},
      ["shot_id", "layer_id"], http=("POST", "/api/shots/{shot_id}/layers/{layer_id}/fill"))
 tool("part_layer", "Split a cast member into cels: a separately animated head layer (head, hair, face, neck) above "
      "their layer, which becomes the body. Animate hair in the wind, blinks, glances and talking with small head "
