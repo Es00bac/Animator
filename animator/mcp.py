@@ -279,7 +279,8 @@ def _export(api, a):
     if a.get("export_id"):
         st = api.get(f"/api/exports/{a['export_id']}")
     elif a.get("shot_id"):
-        st = api.post(f"/api/shots/{a['shot_id']}/export", {"format": a.get("format", "mp4"), "mode": a.get("mode", "final")})
+        st = api.post(f"/api/shots/{a['shot_id']}/export", {"format": a.get("format", "mp4"), "mode": a.get("mode", "final"),
+                                                             "rig": a.get("rig", 0)})
     elif a.get("project_id"):
         st = api.post(f"/api/projects/{a['project_id']}/export", {"mode": a.get("mode", "final")})
     else:
@@ -565,6 +566,7 @@ tool("export_shot", "Render a shot to video (mp4) or a PNG-sequence zip (png), o
      "mannequin stand-ins. Waits up to wait_s seconds (default 20, max 90); if still running, call again with export_id.",
      {"shot_id": SHOT, "project_id": STR("Export all shots of this project as one mp4"),
       "format": STR(enum=["mp4", "png"]), "mode": STR(enum=["final", "animatic"]), "wait_s": NUM(),
+      "rig": NUM("Opacity 0..1 of the animated rig drawn over the characters on every frame (0 = off)"),
       "export_id": STR("Check an earlier export")}, fn=_export)
 
 

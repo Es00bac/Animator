@@ -15,11 +15,11 @@ Each message from the person starts with a bracketed `[Studio context: ...]` lin
 
 ## Action and camera
 - Block big action with the generators first, then refine keys: `pose_walk` (run=true) for approaches, `pose_jump` for
-  leaps (height, flips, twist, landing preset), presets `sprint`, `takeoff_crouch`, `takeoff_extend`, `tuck`,
-  `superhero_landing`, `knee_slide`, then `pose_set` for accents. Whole-body `root.pitch` (flips) and `root.roll`
+  leaps (height, flips, twist, landing preset), presets "sprint", "takeoff_crouch", "takeoff_extend", "tuck",
+  "superhero_landing", "knee_slide", then `pose_set` for accents. Whole-body `root.pitch` (flips) and `root.roll`
   (cartwheels) accumulate past 360; never wrap them.
-- Frame action in 3D with the staging camera: wide lenses (fov 50-70) low to the ground for impact, `look_at` to track a
-  character, `follow` for a chase camera, `roll` for dutch angles that swing with the action. Keys blend, so a fixed
+- Frame action in 3D with the staging camera (`camera3d_key`): wide lenses (fov 50-70) low to the ground for impact,
+  look_at to track a character, follow for a chase camera, roll for dutch angles that swing with the action. Keys blend, so a fixed
   key, a tracking key and a chase key can make one continuous move. Check the move by scrubbing `render_frame`
   (animatic shows the rig on every frame) before drawing anything.
 - Anime action is drawn on ones for the fastest moments (the flip, the impact) and on twos or threes elsewhere; smears,

@@ -317,11 +317,14 @@ def _blend(out: np.ndarray, px: np.ndarray, opacity: float, mode: str, flashes):
         out += p
 
 
-def render_frame(store, shot: dict, f: float, mode: str = "animatic", size=None, cache: dict | None = None) -> Image.Image:
+def render_frame(store, shot: dict, f: float, mode: str = "animatic", size=None, cache: dict | None = None,
+                 rig: float = 0.0) -> Image.Image:
     """Composite frame f of a shot (RGB) at the shot's size or `size` (width, height).
 
     cache: optional dict reused across the frames of one render (the export passes one); decoded images
-    are cached process-wide regardless.
+    are cached process-wide regardless. rig: opacity (0..1) of the animated mannequins drawn over every visible
+    cel layer at this exact frame, following that layer's transform and camera move, so the rig moves on every
+    frame even while drawings are held.
     """
     if mode not in ("animatic", "final"):
         raise ValueError("mode must be 'animatic' or 'final'")
@@ -333,14 +336,25 @@ def render_frame(store, shot: dict, f: float, mode: str = "animatic", size=None,
     cam = timing.keyed((shot.get("camera") or {}).get("keys") or [], f, CAMERA2D_PROPS, CAMERA_DEFAULT)
     to_out = _S(ow / W, oh / H)
     out = np.zeros((oh, ow, 3), np.float32)
-    for layer in shot.get("layers") or []:
+    layers = [(layer, None) for layer in shot.get("layers") or []]
+    if rig > 0:  # the rig overlay: each cast member's mannequin, on top, through its cel layer's placement
+        for layer in shot.get("layers") or []:
+            if layer.get("kind") == "cel" and layer.get("cast_id") and layer.get("visible", True):
+                size_f = _frame_sized(shot, ow / W)
+                stand = _stand_in(shot, f, size_f, [layer["cast_id"]])
+                if stand is not None:
+                    layers.append(({**layer, "blend": "normal", "effects": []},
+                                   (stand, W, H, (0, 0, W / stand.width, H / stand.height), "none")))
+    for layer, given in layers:
         if not layer.get("visible", True):
             continue
         props = _props(layer, f)
         opacity = max(0.0, min(1.0, float(layer.get("opacity", 1.0)) * props["opacity"]))
+        if given is not None:
+            opacity = max(0.0, min(1.0, float(rig)))
         if opacity <= 0:
             continue
-        src = _source(store, shot, layer, f, mode, ow / W, cache)
+        src = given or _source(store, shot, layer, f, mode, ow / W, cache)
         if src is None:
             continue
         img, nw, nh, (ox, oy, sx, sy), *placed = src
@@ -369,19 +383,19 @@ def render_frame(store, shot: dict, f: float, mode: str = "animatic", size=None,
 
 
 # Export -------------------------------------------------------------------------------------------
-def _frames(store, shot, mode, size, workers):
+def _frames(store, shot, mode, size, workers, rig=0.0):
     """Rendered frames 0..duration-1 in order, a few rendered ahead on worker threads."""
     total, cache = int(shot["duration"]), {}
     if workers <= 1:
         for f in range(total):
-            yield render_frame(store, shot, f, mode, size, cache)
+            yield render_frame(store, shot, f, mode, size, cache, rig)
         return
     with ThreadPoolExecutor(workers) as pool:
         pending, nxt = deque(), 0
         try:
             while nxt < total or pending:
                 while nxt < total and len(pending) < workers * 2:
-                    pending.append(pool.submit(render_frame, store, shot, nxt, mode, size, cache))
+                    pending.append(pool.submit(render_frame, store, shot, nxt, mode, size, cache, rig))
                     nxt += 1
                 yield pending.popleft().result()
         finally:
@@ -395,7 +409,7 @@ def _ffmpeg_tail(log) -> str:
     return "\n".join(lines[-8:]) or "no output"
 
 
-def _export_mp4(store, shot, tmp: Path, mode, progress, workers):
+def _export_mp4(store, shot, tmp: Path, mode, progress, workers, rig=0.0):
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise ExportError("ffmpeg was not found; install it to export mp4 video")
@@ -410,7 +424,7 @@ def _export_mp4(store, shot, tmp: Path, mode, progress, workers):
     with tempfile.TemporaryFile() as log:
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log)
         try:
-            for i, img in enumerate(_frames(store, shot, mode, size if size != (W, H) else None, workers), 1):
+            for i, img in enumerate(_frames(store, shot, mode, size if size != (W, H) else None, workers, rig), 1):
                 proc.stdin.write(img.tobytes())
                 if progress:
                     progress(i, total)
@@ -430,11 +444,11 @@ def _export_mp4(store, shot, tmp: Path, mode, progress, workers):
             raise ExportError(f"ffmpeg failed (exit {code}): {_ffmpeg_tail(log)}")
 
 
-def _export_png(store, shot, tmp: Path, mode, progress, workers):
+def _export_png(store, shot, tmp: Path, mode, progress, workers, rig=0.0):
     total = int(shot["duration"])
     meta = {"fps": shot.get("fps") or 24, "duration": total, "width": int(shot["width"]), "height": int(shot["height"])}
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as zf:
-        for i, img in enumerate(_frames(store, shot, mode, None, workers)):
+        for i, img in enumerate(_frames(store, shot, mode, None, workers, rig)):
             buf = io.BytesIO()
             img.save(buf, "PNG")
             zf.writestr(f"frame_{i:04d}.png", buf.getvalue())
@@ -443,7 +457,7 @@ def _export_png(store, shot, tmp: Path, mode, progress, workers):
         zf.writestr("timing.json", json.dumps(meta, indent=2), compress_type=zipfile.ZIP_DEFLATED)
 
 
-def export(store, shot: dict, out_path, fmt: str = "mp4", mode: str = "final", progress=None) -> Path:
+def export(store, shot: dict, out_path, fmt: str = "mp4", mode: str = "final", progress=None, rig: float = 0.0) -> Path:
     """Render frames 0..duration-1 of a shot to `out_path`.
 
     fmt "mp4": H.264 yuv420p through ffmpeg (frames are piped as raw RGB). fmt "png": a zip of
@@ -460,7 +474,7 @@ def export(store, shot: dict, out_path, fmt: str = "mp4", mode: str = "final", p
     big = max(1, 16_000_000 // max(1, int(shot.get("width", 1920)) * int(shot.get("height", 1080))))  # memory per frame
     workers = max(1, min(4, big, (os.cpu_count() or 2) // 2))
     try:
-        (_export_mp4 if fmt == "mp4" else _export_png)(store, shot, tmp, mode, progress, workers)
+        (_export_mp4 if fmt == "mp4" else _export_png)(store, shot, tmp, mode, progress, workers, rig)
         os.replace(tmp, out_path)
     except BaseException:
         tmp.unlink(missing_ok=True)

@@ -457,7 +457,8 @@ def _frame_png(s, a, q, b, by):
     shot = s.shot(a["id"])
     w = _int(q, "w")
     img = compose.render_frame(s.store, shot, _int(q, "f", 0), mode=q.get("mode", "animatic"),
-                               size=(w, round(w * shot["height"] / shot["width"])) if w else None)
+                               size=(w, round(w * shot["height"] / shot["width"])) if w else None,
+                               rig=float(q.get("rig") or 0))
     return _png(img)
 
 
@@ -469,6 +470,7 @@ def _export(s, a, q, b, by):
     task = new_id("exp")
     fmt = b.get("format", "mp4")
     mode = b.get("mode", "final")
+    rig_overlay = max(0.0, min(1.0, float(b.get("rig") or 0)))
     name = f"{re.sub(r'[^A-Za-z0-9_-]+', '_', shot['name'])}_{task}.{'mp4' if fmt == 'mp4' else 'zip'}"
     out = s.store.root / "exports" / name
     s.exports[task] = {"id": task, "shot_id": shot["id"], "status": "running", "progress": 0, "file": name}
@@ -480,7 +482,7 @@ def _export(s, a, q, b, by):
                 if done % 12 == 0 or done == total:
                     s.bus.publish("export.progress", f"Exporting “{shot['name']}”: {done}/{total} frames", by,
                                   export_id=task, done=done, total=total)
-            compose.export(s.store, shot, out, fmt=fmt, mode=mode, progress=progress)
+            compose.export(s.store, shot, out, fmt=fmt, mode=mode, progress=progress, rig=rig_overlay)
             s.exports[task].update(status="done", progress=1.0, url=f"/exports/{name}")
             s.bus.publish("export.done", f"Exported “{shot['name']}” → {name}", by, export_id=task, url=f"/exports/{name}")
         except Exception as e:  # noqa: BLE001
