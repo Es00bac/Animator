@@ -68,5 +68,31 @@ workspace they came from.
   parts directly for small motions, and only frames that need real drawing are generated. Split head layers (done)
   generalize to any part.
 
+## Principles (the person, 2026-10-22)
+- **Text and assets drive everything.** A script, descriptions and library items are the source; the director turns them
+  into scenes, shots, staging, animation, sound and titles. Manual edits are optional, quick corrections that the
+  director learns from (every edit carries its reason).
+- **Lean heavily on AI.** Every tool has an "ask the director" path; the person approves rather than operates.
+- **Tools explain themselves.** The person is not an animator: every control says in plain words what it does and why
+  it matters, with sensible defaults, so nothing needs a manual.
+
+## Phase 7 — Sound (ElevenLabs)
+- Character voices designed from the character's description (Character workspace), dialogue lines from the script as
+  cues with delivery notes, sound effects for visible actions, music beds and ambience; takes reviewed like drawings.
+- Lip sync from the dialogue's timing: mouth shapes per frame reach the guide and the drawing prompts.
+- Mixed into exports; audio rows with waveforms on the timeline; the animatic plays with sound.
+- Requests run on qinda, where the key lives, never on the laptop.
+
+## Phase 8 — Script-driven production
+- A **Script workspace**: write or dictate a screenplay (scenes, action, dialogue, parentheticals); the director breaks
+  it down into scenes, shots and cameras, cast, sets, props, dialogue cues, effects and music, and keeps them linked to
+  the lines they came from, so changing the script updates the production.
+- Titles and credits from text: title cards, lower thirds, captions and end credits generated from the project.
+
+## Phase 9 — A desktop application
+- Animator as an Electron app installed through Portage (`media-gfx/animator`, `dev-util/electron-bin` in the qindaqt
+  overlay), its menus in QindaQt's global menu bar (XWayland, `com.canonical.dbusmenu`), the studio started or found
+  automatically.
+
 ## Order
-Phase 1 first (it changes how we work every day), then 2 and 3 (direct manipulation, scenes and cameras), 4 (character + environment workspaces first), 5, 6.
+Phase 1 first (it changes how we work every day), then 2 and 3 (direct manipulation, scenes and cameras), 4 (character + environment workspaces first), 5, 6. Phases 7-9 started 2026-10-22 alongside: sound, titles and the desktop app in parallel; the Script workspace next.
