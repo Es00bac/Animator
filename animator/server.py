@@ -424,8 +424,10 @@ def _pose_plant(s, a, q, b, by):
 @route("GET", "/api/assets/{id}/mannequin.png")
 def _mannequin(s, a, q, b, by):
     body = json.loads(q["body"]) if q.get("body") else None
+    markers = json.loads(q["markers"]) if q.get("markers") else None   # unsaved markers (an empty list shows none)
     w = max(64, min(1536, _int(q, "w", 512)))
-    return _png(s.mannequin_preview(a["id"], q.get("view", "front"), q.get("preset", "stand"), (w, round(w * 4 / 3)), body))
+    return _png(s.mannequin_preview(a["id"], q.get("view", "front"), q.get("preset", "stand"), (w, round(w * 4 / 3)), body,
+                                    markers))
 
 
 @route("POST", "/api/shots/{id}/stage-plan")

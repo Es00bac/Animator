@@ -245,6 +245,34 @@ class BodyApiTest(unittest.TestCase):
             with self.assertRaises(StudioError):
                 s.update_asset(pengu["id"], {"body": bad})
 
+    def test_mannequin_preview_shows_unsaved_body_and_markers(self):
+        s = self.s
+        bob = s.create_asset("character", "Bob", "a courier")
+        mark = [{"name": "implant", "joint": "head", "at": [0, 0.12, 0.13], "size": 0.04, "color": "#00ff00"}]
+        plain = s.mannequin_preview(bob["id"], "front", size=(120, 160))
+        marked = s.mannequin_preview(bob["id"], "front", size=(120, 160), markers=mark)
+        self.assertNotEqual(plain.tobytes(), marked.tobytes())
+        self.assertEqual(s.mannequin_preview(bob["id"], "front", size=(120, 160), markers=[]).tobytes(), plain.tobytes())
+        chibi = s.mannequin_preview(bob["id"], "front", size=(120, 160), body={"preset": "chibi"})
+        self.assertNotEqual(chibi.tobytes(), plain.tobytes())
+        # a huge head backs the camera off instead of running off the top of the picture
+        for view in ("front", "side"):
+            for head_scale in (1.0, 1.2, 1.5, 2.2, 3.0):
+                big = np.asarray(s.mannequin_preview(bob["id"], view, size=(240, 320), body={"preset": "chibi", "head_scale": head_scale}).convert("RGB"))
+                self.assertGreater(int(big[:3].min()), 200, (view, head_scale))        # the top rows are still background (no head cut off)
+                self.assertGreater(int(big[:200, :3].min()), 200, (view, head_scale))  # and so are the upper side columns (no floor there)
+        with self.assertRaises(StudioError):
+            s.mannequin_preview(bob["id"], "front", size=(120, 160), markers=[{"name": "tail", "joint": "tail"}])
+        saved = s.asset(bob["id"])
+        self.assertFalse(saved.get("markers"))                       # previews never store anything
+        self.assertNotIn("preset", saved["body"])
+        s.update_asset(bob["id"], {"markers": mark})
+        self.assertEqual(s.mannequin_preview(bob["id"], "front", size=(120, 160)).tobytes(), marked.tobytes())
+        png = server._mannequin(s, {"id": bob["id"]}, {"w": "96", "markers": json.dumps([])}, {}, "user")
+        self.assertTrue(png.data.startswith(b"\x89PNG"))             # the route reads ?markers= and ?body=
+        png2 = server._mannequin(s, {"id": bob["id"]}, {"w": "96", "body": json.dumps({"preset": "duck"})}, {}, "user")
+        self.assertNotEqual(png.data, png2.data)
+
     def test_rig_endpoint_and_prompt(self):
         r = server._rig(self.s, {}, {}, {}, "user")
         self.assertEqual(set(r["body_presets"]), {"chibi", "penguin", "duck"})

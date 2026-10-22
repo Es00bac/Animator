@@ -87,6 +87,12 @@ class DirectorTest(DirectorBase):
         with self.assertRaises(StudioError):
             self.mgr.create(backend="gpt")
         self.assertEqual(self.mgr.create(backend="codex")["session_ref"], None)
+        # the list rows say which workspace and item a conversation belongs to (the interface files them by it)
+        scoped = self.mgr.create(workspace="character", asset_id="ast_x1")
+        rows = {r["id"]: r for r in self.mgr.list()}
+        self.assertEqual((rows[scoped["id"]]["workspace"], rows[scoped["id"]]["asset_id"]), ("character", "ast_x1"))
+        self.assertEqual((rows[d["id"]]["workspace"], rows[d["id"]]["asset_id"]), (None, None))
+        self.assertEqual(rows[scoped["id"]]["agent"], scoped["agent"])
 
     def test_turn_streams_messages_events_and_state(self):
         d = self.mgr.create()

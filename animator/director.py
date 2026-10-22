@@ -224,6 +224,7 @@ class DirectorManager:
         for d in sorted(self.store.list("directors"), key=lambda x: x["updated"], reverse=True):
             last = d["messages"][-1] if d["messages"] else {}
             out.append({**{k: d[k] for k in ("id", "backend", "title", "project_id", "shot_id", "state", "created", "updated")},
+                        "workspace": d.get("workspace"), "asset_id": d.get("asset_id"),
                         "agent": self.agent_id(d), "message_count": len(d["messages"]),
                         "preview": " ".join(str(last.get("text", "")).split())[:120]})
         return out
