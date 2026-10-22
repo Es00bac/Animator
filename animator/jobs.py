@@ -13,6 +13,18 @@ from .codex_worker import CodexError, CodexImageWorker
 TRANSIENT = ("timed out", "timeout", "connection reset", "broken pipe", "temporarily unavailable", "rate limit")
 
 
+def available_memory_mb():
+    """MemAvailable from /proc/meminfo in MB, or None where it cannot be read (not Linux)."""
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) // 1024
+    except OSError:
+        return None
+    return None
+
+
 class JobEngine:
     def __init__(self, studio, worker_factory=None):
         self.studio = studio
@@ -24,6 +36,7 @@ class JobEngine:
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._lock = threading.Lock()
+        self._memory_note = False
         studio.engine = self
 
     def _codex_worker(self, slot: str):
@@ -44,6 +57,20 @@ class JobEngine:
 
     def wake(self):
         self._wake.set()
+
+    def memory(self):
+        """Available memory in MB (a method so tests can replace it)."""
+        return available_memory_mb()
+
+    def _trim_workers(self, limit: int):
+        """Close idle Codex workers in slots above the limit (after the person lowers image_workers)."""
+        busy = {v[0] for v in self.running.values()}
+        with self._lock:
+            extra = [slot for slot in self.workers
+                     if slot not in busy and int(slot.rsplit("-", 1)[-1]) > max(1, limit)]
+            closing = [self.workers.pop(slot) for slot in extra]
+        for w in closing:
+            w.close()
 
     def cancel(self, job_id: str):
         entry = self.running.get(job_id)
@@ -84,13 +111,23 @@ class JobEngine:
                 job["blocked"] = True
                 st.set_job(job, "waiting", "studio", f"Blocked: {job['title']} needs a dependency redrawn")
         s = st.settings()
+        limit = max(0, int(s["image_workers"]))
+        self._trim_workers(limit)
         if s["queue_paused"]:
             return
-        limit = max(0, int(s["image_workers"]))
         queued = sorted(self.store.list("jobs", status="queued"), key=lambda j: (j.get("priority", 0), j["created"]))
+        floor = int(s.get("min_free_memory_mb") or 0)
         for job in queued:
             if len(self.running) >= limit:
                 break
+            free = self.memory() if floor else None
+            if free is not None and free < floor and self.running:  # always allow one worker, never pile on more
+                if not self._memory_note:
+                    self._memory_note = True
+                    self.bus.publish("engine.memory", f"Waiting for memory: {free} MB available, {floor} MB needed to "
+                                     "start another Codex worker", "studio", available=free)
+                break
+            self._memory_note = False
             slot = next(f"codex-{i}" for i in range(1, limit + 2) if f"codex-{i}" not in
                         {v[0] for v in self.running.values()})
             cancel = threading.Event()

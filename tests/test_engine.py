@@ -212,3 +212,27 @@ class BackgroundFreezeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MemoryGuardTest(unittest.TestCase):
+    def test_no_new_worker_without_memory_and_idle_workers_close(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = server.build(tmp, start_engine=False)
+            s.update_settings({"codex_command": FAKE, "image_workers": 3, "min_free_memory_mb": 1000,
+                               "review_policy": {"reference": "auto", "key": "auto", "inbetween": "auto",
+                                                 "background": "auto"}})
+            eng = s.engine
+            eng.memory = lambda: 400   # a machine short of memory
+            for i in range(3):
+                s.request_sheet(s.create_asset("prop", f"Lamp {i}", "brass desk lamp")["id"], ["front"])
+            eng._tick()
+            self.assertEqual(len(eng.running), 1)  # one worker may always run; no more start
+            self.assertTrue(any(e["type"] == "engine.memory" for e in s.bus.since(0)))
+            drain(eng)
+            eng.memory = lambda: 50000
+            self.assertGreaterEqual(len(eng.workers), 1)
+            eng.workers["codex-3"] = eng.worker_factory("codex-3")  # an idle worker above a lowered limit
+            s.update_settings({"image_workers": 1})
+            eng._tick()
+            self.assertNotIn("codex-3", eng.workers)
+            eng.stop()

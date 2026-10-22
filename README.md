@@ -70,7 +70,10 @@ policy.
 
 - Image workers run `codex app-server` with your ChatGPT sign-in, the model `gpt-6.1-sol` at
   `max` effort (changeable in Settings) and no shell or sub-agents. API-key variables are removed
-  from every child process, so nothing is ever billed to an API account.
+  from every child process, so nothing is ever billed to an API account. Each worker is a process
+  of about 1 GB: set `image_workers` to what the machine can hold. No extra worker starts while
+  less than `min_free_memory_mb` (default 3000) is available, and idle workers above a lowered
+  limit are closed.
 - Directors run `claude -p` (or `codex exec`) on your subscription. They can use only the studio's
   MCP tools: no shell, no file access, no web.
 - See [docs/agents.md](docs/agents.md) to direct from Claude Code or Codex in a terminal, and

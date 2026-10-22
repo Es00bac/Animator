@@ -30,6 +30,9 @@ DEFAULT_SETTINGS = {
     # ANIMATOR_CODEX lets tests and demos point the workers at tests/fake_codex.py.
     "codex_command": os.environ.get("ANIMATOR_CODEX", "codex"),
     "image_workers": 1,          # parallel Codex image turns (each counts against plan limits)
+    # Each Codex worker is a codex app-server process of about 1 GB: no worker starts while the machine has less
+    # than this much memory available (MB), so a big queue never pushes the desktop into swap or the OOM killer.
+    "min_free_memory_mb": 3000,
     "queue_paused": False,
     # Director agents that operate the studio through MCP tools.
     "director_backend": "claude",  # "claude" or "codex"

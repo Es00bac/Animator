@@ -51,7 +51,7 @@ class Studio:
         if bad:
             raise StudioError(f"unknown settings: {', '.join(sorted(bad))}")
         if by != "user" and set(changes) & {"review_policy", "image_workers", "codex_model", "codex_effort",
-                                           "max_directors", "claude_command", "codex_command"}:
+                                           "max_directors", "claude_command", "codex_command", "min_free_memory_mb"}:
             raise Forbidden("Only the person running the studio can change limits, models and review policy.")
         with self.lock:
             doc = self.store.get("settings", "studio") or {"id": "studio"}
