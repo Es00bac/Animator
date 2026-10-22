@@ -770,3 +770,10 @@ button.p-link:hover { text-decoration: underline; }
 .tl-dia.move { background: var(--tl-xform); }
 .toast.tl-order { white-space: pre-line; max-width: 470px; }
 /* === end rig viewport + timeline === */
+
+/* Composite toolbar: the rig overlay toggle with its opacity slider */
+.stg-rig { display: inline-flex; align-items: center; gap: 6px; }
+.stg-rig-op { width: 72px; margin: 0; accent-color: var(--accent); }
+.stg-rig-op:disabled { opacity: .4; }
+.stg-rig-val { min-width: 30px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.stg-rig-val.off { opacity: .45; }

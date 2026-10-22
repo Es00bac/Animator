@@ -220,17 +220,20 @@ async function boot() {
   if (pick) await ctx.openProject(pick.id);
   listen(onEvent);
   // Playback clock shared by all modules.
+  // Frames fall on a fixed beat (lastT advances by one frame length), not on the display's refresh ticks: restarting the
+  // timer at every tick would round 24 fps up to 20 fps on a 60 Hz screen. A stall longer than a few frames restarts the beat.
   let lastT = 0;
   const tick = (t) => {
     if (ctx.state.playing && ctx.state.shot) {
-      const fps = ctx.state.shot.fps || 24;
-      if (t - lastT >= 1000 / fps) {
-        lastT = t;
+      const dt = 1000 / (ctx.state.shot.fps || 24);
+      if (!lastT || t - lastT > 4 * dt) lastT = t - dt;
+      if (t - lastT >= dt - 2) {   // 2 ms of slack for timestamp jitter
+        lastT += dt;
         const next = ctx.state.frame + 1 >= ctx.state.shot.duration ? 0 : ctx.state.frame + 1;
         ctx.state.frame = next;
         ctx.emit('frame', next);
       }
-    }
+    } else lastT = 0;
     requestAnimationFrame(tick);
   };
   requestAnimationFrame(tick);

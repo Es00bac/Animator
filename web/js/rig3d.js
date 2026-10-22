@@ -111,7 +111,10 @@ export function evaluatePose(keys, f) {
   const joints = {};
   for (const n of new Set([...Object.keys(j0), ...Object.keys(j1)])) joints[n] = lerp(j0[n] || [0, 0, 0], j1[n] || [0, 0, 0], t);
   return {
-    root: { pos: lerp(r0.pos || [0, 0, 0], r1.pos || [0, 0, 0], t), yaw: lerp(r0.yaw || 0, r1.yaw || 0, t) },
+    root: {
+      pos: lerp(r0.pos || [0, 0, 0], r1.pos || [0, 0, 0], t), yaw: lerp(r0.yaw || 0, r1.yaw || 0, t),
+      pitch: lerp(r0.pitch || 0, r1.pitch || 0, t), roll: lerp(r0.roll || 0, r1.roll || 0, t),
+    },
     joints,
     expression: t < 0.5 ? (k0.expression || '') : (k1.expression || ''),
   };
@@ -128,7 +131,10 @@ export function solve(rig, pose, body = {}) {
     const local = posable.has(name) ? localRotation(name, joints[name]) : I3;
     const off = [offset[0] * h * build, offset[1] * h, offset[2] * h];
     if (!parent) {
-      out[name] = { pos: [rpos[0], rpos[1] + rig.pelvis_height * h, rpos[2]], rot: mul(rotY(root.yaw || 0), local) };
+      // Whole-body orientation: yaw (facing), then pitch (+ = forward, 360 = a front flip) and roll (+ = tipping toward
+      // the character's own left), all about the pelvis (same as animator/rig.py solve).
+      const base = mul(mul(rotY(root.yaw || 0), rotX(root.pitch || 0)), rotZ(-(root.roll || 0)));
+      out[name] = { pos: [rpos[0], rpos[1] + rig.pelvis_height * h, rpos[2]], rot: mul(base, local) };
       continue;
     }
     const p = out[parent];
@@ -145,7 +151,7 @@ export function bones(rig, world, body = {}) {
   const out = [];
   for (const { name, parent, radius } of rig.joints) {
     if (!parent || radius <= 0) continue;
-    out.push({ kind: 'bone', joint: name, a: world[parent].pos, b: world[name].pos, radius: radius * h * build, side: sideOf(name) });
+    out.push({ kind: 'bone', joint: name, a: world[parent].pos, b: world[name].pos, rot: world[parent].rot, radius: radius * h * build, side: sideOf(name) });
   }
   const head = world.head;
   const lift = (hs - 1) * rig.head.radii[1] * h;
@@ -217,85 +223,264 @@ export function project(cam, p, W, H, basis = cameraBasis(cam)) {
 export const focalPx = (cam, H) => (H / 2) / Math.tan(rad(cam.fov ?? 35) / 2);
 
 // Drawing ---------------------------------------------------------------------------------------
+// The mannequin look is specified in docs/design.md ("Mannequin look") and shared with animator/guide_mesh.py: every bone
+// is an octahedron ("diamond") with a square cross-section close to its parent joint, the head is an ellipsoid with a
+// face disc and a nose cone. Canvas 2D cannot interpolate vertex colors, so each facet gets a linear gradient. The
+// color is (side color x face light) x depth factor, the face light is constant over a facet and the depth factor is
+// affine across a flat facet, so one gradient along the factor's steepest direction reproduces the per-vertex shading.
 export const COLORS = { center: [138, 143, 152], left: [59, 123, 217], right: [217, 72, 59] };
+const FACE_RGB = [238, 236, 229], NOSE_RGB = [70, 70, 75], EDGE_GOLD = 'rgba(255,200,0,0.95)';
+// The face: a disc (a 36-degree cap of the head around `facing`: its plane is cos 36 = 0.81 of the radius out and it is
+// sin 36 = 0.59 wide), two small eyes on it (local directions, radius 0.085 of the head) and a nose cone from just inside
+// the surface (0.93) out to 1.38 radii, 0.17 x the smaller head radius wide (guide_mesh.py draws the same).
+const DISC_AT = 0.81, DISC_R = 0.59, NOSE_BASE = 0.93, NOSE_TIP = 1.38, NOSE_WIDE = 0.17, EYE_R = 0.085;
+const SQUARE_AT = 0.22, SQUARE_MAX = 0.35;      // the square sits at 22 % of the bone; its half-width is at most 0.35 L
+const LIGHT_BASE = 0.55, LIGHT_GAIN = 0.45;     // face light = 0.55 + 0.45 * max(0, n . l)
+const K_NEAR = 1.18, K_SPAN = 0.5, K_MIN_RANGE = 0.6;   // k = 1.18 - 0.5 * clamp((z - zmin) / max(zmax - zmin, 0.6), 0, 1)
+const EDGE = 0.55;                              // facet edges are 0.55 x the face color
+const NEAR = 0.05;                              // meters: geometry closer to the camera plane than this is not drawn
+const TAU = Math.PI * 2;
 
-// Draw mannequins of the given cast ids (all when null) as seen from `cam` into a W×H area of a
-// 2D canvas context. opts: {alpha=1, ghost=false, highlight=castId, frame=f override per cast,
-// outline=edgeWidth (darker edge around every part, like the pose guide), interleave(sortedParts) ->
-// [{at, draw(g)}] (extra drawables, e.g. layout blocks, painted after `at` parts so they can hide a figure)}.
+// The key light in camera space (right, up, toward the viewer): l = normalize(-fwd + 0.6 up - 0.35 right) is the same
+// for every view. A ball lit by it is brightest up and to the left; HEAD_RAMP is its falloff along that diagonal.
+const LIGHT_CAM = norm([-0.35, 0.6, -1]);
+const LIGHT_SCREEN = Math.hypot(LIGHT_CAM[0], LIGHT_CAM[1]);
+const LIGHT_ANGLE = Math.atan2(LIGHT_SCREEN, -LIGHT_CAM[2]);
+const HEAD_REACH = LIGHT_SCREEN + Math.cos(LIGHT_ANGLE);   // radii from the highlight to where the light runs out
+const HEAD_RAMP = Array.from({ length: 8 }, (_, i) => {
+  const t = i / 7, s = Math.max(-1, Math.min(1, LIGHT_SCREEN - t * HEAD_REACH));
+  return [t, LIGHT_BASE + LIGHT_GAIN * Math.max(0, Math.cos(Math.asin(s) - LIGHT_ANGLE))];
+});
+
+const EYES = [[-0.33, 0.14, 0.93], [0.33, 0.14, 0.93]].map(norm);
+
+const rgb = (c, k) => `rgb(${Math.min(255, c[0] * k) | 0},${Math.min(255, c[1] * k) | 0},${Math.min(255, c[2] * k) | 0})`;
+
+// v made perpendicular to the unit vector d and normalized; null when v is (nearly) parallel to d.
+function perpTo(v, d) {
+  const t = v[0] * d[0] + v[1] * d[1] + v[2] * d[2];
+  const p = [v[0] - t * d[0], v[1] - t * d[1], v[2] - t * d[2]];
+  const n = Math.hypot(p[0], p[1], p[2]);
+  return n < 1e-4 ? null : [p[0] / n, p[1] / n, p[2] / n];
+}
+
+// Where an ellipsoid (center, orientation `rot`, radii in meters) shows on the screen: the tangent cone from the eye cut by
+// the image plane is an ellipse. Returns {x, y, r1, r2, rot} (view pixels; r1 lies along the canvas angle `rot`) or null.
+function silhouette(center, rot, radii, eye, basis, focal, W, H) {
+  const { right, up, fwd } = basis;
+  const d = [center[0] - eye[0], center[1] - eye[1], center[2] - eye[2]];
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const cc = [dot(d, right), dot(d, up), dot(d, fwd)];
+  const A = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];   // the shape matrix in camera space: sum over the local axes of axis axis^T / r^2
+  for (let j = 0; j < 3; j++) {
+    const col = [rot[0][j], rot[1][j], rot[2][j]], ax = [dot(col, right), dot(col, up), dot(col, fwd)], k = 1 / (radii[j] * radii[j]);
+    for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) A[r][c] += k * ax[r] * ax[c];
+  }
+  const Ac = [0, 1, 2].map((r) => A[r][0] * cc[0] + A[r][1] * cc[1] + A[r][2] * cc[2]);
+  const s = dot(cc, Ac) - 1;
+  if (s <= 0) return null;                                    // the eye is inside the ellipsoid
+  const M = (r, c) => Ac[r] * Ac[c] - s * A[r][c];            // rays (u, v, 1) that just graze it satisfy p^T M p = 0
+  const a = M(0, 0), b = M(0, 1), c = M(1, 1), dd = M(0, 2), e = M(1, 2), f0 = M(2, 2);
+  const det = a * c - b * b;
+  if (Math.abs(det) < 1e-18) return null;
+  const u0 = (e * b - dd * c) / det, v0 = (dd * b - e * a) / det;
+  const k = f0 + dd * u0 + e * v0;
+  const mid = (a + c) / 2, spread = Math.hypot((a - c) / 2, b), l1 = mid + spread, l2 = mid - spread;
+  if (-k / l1 <= 0 || -k / l2 <= 0) return null;
+  return { x: W / 2 + focal * u0, y: H / 2 - focal * v0, r1: focal * Math.sqrt(-k / l1), r2: focal * Math.sqrt(-k / l2), rot: -0.5 * Math.atan2(2 * b, a - c) };
+}
+
+// The diamond (octahedron) of one bone, in world space. Tips at the parent joint P and the joint C; the square
+// cross-section is closer to the parent: center S = P + 0.22 L d (L = |C - P|, d = (C - P) / L), half-width
+// w = min(radius, 0.35 L). Axes: a = the parent joint's world x axis (rot . [1,0,0]) made perpendicular to d (rot . [0,0,1]
+// if that degenerates), b = d x a, so the square follows the parent's rotation and shows twist. Corners
+// Q = [S + w a, S + w b, S - w a, S - w b]. Its eight triangles are (P, Qi, Qi+1) and (C, Qi+1, Qi), i = 0..3.
+export function diamond(P, C, radius, rot = I3) {
+  const L = Math.hypot(C[0] - P[0], C[1] - P[1], C[2] - P[2]);
+  if (L < 1e-6) return null;
+  const d = [(C[0] - P[0]) / L, (C[1] - P[1]) / L, (C[2] - P[2]) / L];
+  const w = Math.min(radius, SQUARE_MAX * L);
+  const a = perpTo([rot[0][0], rot[1][0], rot[2][0]], d) || perpTo([rot[0][2], rot[1][2], rot[2][2]], d)
+    || perpTo(Math.abs(d[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0], d);
+  const b = cross(d, a);
+  const S = [P[0] + SQUARE_AT * L * d[0], P[1] + SQUARE_AT * L * d[1], P[2] + SQUARE_AT * L * d[2]];
+  const at = (u, k) => [S[0] + k * w * u[0], S[1] + k * w * u[1], S[2] + k * w * u[2]];
+  return { P, C, S, w, L, Q: [at(a, 1), at(b, 1), at(a, -1), at(b, -1)] };
+}
+
+// Draw mannequins of the given cast ids (all when null) as seen from `cam` into a W x H area of a 2D canvas context.
+// opts: {camera, alpha=1, ghost=false (desaturated, for onion skins), highlight=castId (gold edges), outline=width of
+// the facet edges in context units (only honored above two device pixels; the default is a one-pixel hairline),
+// interleave(sortedParts) -> [{at, draw(g)}] (extra drawables, e.g. layout blocks, painted after the first `at` parts
+// so they can hide a figure)}.
+// All facets of all figures are sorted far to near and painted together; the depth shading of a figure is relative to its
+// own nearest and farthest vertex. Returns the parts (bones and heads) far to
+// near for picking: {depth, b, cast, pa, pb, r, box} for a bone (pa/pb = projected joints [x, y, depth], r = projected
+// bone radius) and {depth, b, cast, pc, r, ry, box} for a head (projected center, radii); box = [x0, y0, x1, y1] bounds
+// everything painted for that part (before the line width).
 export function drawMannequins(g, rig, shot, f, castIds, W, H, opts = {}) {
   const cam = opts.camera || cameraAt(shot, f);
   const basis = cameraBasis(cam);
+  const { right, up, fwd } = basis;
   const focal = focalPx(cam, H);
-  const items = [];
-  for (const c of shot.cast || []) {
-    if (castIds && !castIds.includes(c.id)) continue;
-    const pose = evaluatePose(c.keys, f);
-    const world = solve(rig, pose, c.body);
-    for (const b of bones(rig, world, c.body)) items.push({ b, cast: c });
-  }
-  const drawn = [];
-  for (const { b, cast } of items) {
-    if (b.kind === 'bone') {
-      const pa = project(cam, b.a, W, H, basis), pb = project(cam, b.b, W, H, basis);
-      if (!pa || !pb) continue;
-      const depth = (pa[2] + pb[2]) / 2;
-      drawn.push({ depth, b, cast, pa, pb, r: (b.radius * focal) / depth });
-    } else {
-      const pc = project(cam, b.center, W, H, basis);
-      if (!pc) continue;
-      drawn.push({ depth: pc[2], b, cast, pc, r: (b.radii[0] * focal) / pc[2], ry: (b.radii[1] * focal) / pc[2] });
-    }
-  }
-  drawn.sort((p, q) => q.depth - p.depth);
-  const alpha = opts.alpha ?? 1;
-  const extras = opts.interleave ? opts.interleave(drawn).slice().sort((p, q) => p.at - q.at) : [];
-  let ex = 0;
-  for (let i = 0; i <= drawn.length; i++) {
-    while (ex < extras.length && (extras[ex].at <= i || i === drawn.length)) extras[ex++].draw(g);
-    const d = drawn[i];
-    if (!d) break;
-    let [r, gr, bl] = COLORS[d.b.side];
-    if (opts.ghost) { const m = (r + gr + bl) / 3; r = (r + m) / 2; gr = (gr + m) / 2; bl = (bl + m) / 2; }
-    const shade = Math.max(0.75, Math.min(1.1, 1.25 - d.depth * 0.06));
-    const hl = opts.highlight && d.cast.id === opts.highlight;
-    const col = `rgba(${Math.min(255, r * shade) | 0},${Math.min(255, gr * shade) | 0},${Math.min(255, bl * shade) | 0},${alpha})`;
-    const ew = opts.outline === true ? 1 : +opts.outline || 0;
-    const edge = `rgba(${(r * shade * 0.55) | 0},${(gr * shade * 0.55) | 0},${(bl * shade * 0.55) | 0},${alpha})`;
-    g.save();
-    if (d.b.kind === 'bone') {
-      if (ew) {
-        g.strokeStyle = edge; g.lineCap = 'round'; g.lineWidth = Math.max(1.5, d.r * 2) + 2 * ew;
-        g.beginPath(); g.moveTo(d.pa[0], d.pa[1]); g.lineTo(d.pb[0], d.pb[1]); g.stroke();
-      }
-      g.strokeStyle = col;
-      g.lineCap = 'round';
-      g.lineWidth = Math.max(1.5, d.r * 2);
-      g.beginPath(); g.moveTo(d.pa[0], d.pa[1]); g.lineTo(d.pb[0], d.pb[1]); g.stroke();
-      if (hl) { g.strokeStyle = `rgba(255,200,0,${0.5 * alpha})`; g.lineWidth = 1.5; g.stroke(); }
-    } else {
-      if (ew) {
-        g.fillStyle = edge;
-        g.beginPath(); g.ellipse(d.pc[0], d.pc[1], Math.max(2, d.r) + ew, Math.max(2, d.ry) + ew, 0, 0, Math.PI * 2); g.fill();
-      }
-      g.fillStyle = col;
-      g.beginPath(); g.ellipse(d.pc[0], d.pc[1], Math.max(2, d.r), Math.max(2, d.ry), 0, 0, Math.PI * 2); g.fill();
-      // Face disc and nose toward the facing direction.
-      const tip = d.b.center.map((v, i) => v + d.b.facing[i] * d.b.radii[2] * 1.35);
-      const face = d.b.center.map((v, i) => v + d.b.facing[i] * d.b.radii[2] * 0.75);
-      const pt = project(cam, tip, W, H, basis), pf = project(cam, face, W, H, basis);
-      if (pt && pf) {
-        const toward = d.b.facing[0] * -basis.fwd[0] + d.b.facing[1] * -basis.fwd[1] + d.b.facing[2] * -basis.fwd[2];
-        if (toward > -0.2) {
-          g.fillStyle = `rgba(235,232,225,${alpha * Math.min(1, toward + 0.4)})`;
-          g.beginPath(); g.ellipse(pf[0], pf[1], d.r * 0.55, d.ry * 0.55, 0, 0, Math.PI * 2); g.fill();
+  const eye = cam.pos;
+  const light = norm([0, 1, 2].map((i) => -fwd[i] + 0.6 * up[i] - 0.35 * right[i]));
+  // World point -> [screen x, screen y, depth]; the caller checks the depth against NEAR.
+  const view = (p) => {
+    const dx = p[0] - eye[0], dy = p[1] - eye[1], dz = p[2] - eye[2];
+    const z = dx * fwd[0] + dy * fwd[1] + dz * fwd[2];
+    const k = focal / Math.max(z, 1e-6);
+    return [W / 2 + (dx * right[0] + dy * right[1] + dz * right[2]) * k, H / 2 - (dx * up[0] + dy * up[1] + dz * up[2]) * k, z];
+  };
+
+  // Gather the parts and the front-facing facets of every bone. Depth shading is relative to each figure's own range.
+  const parts = [], stream = [];
+  let fig = null;
+  const note = (z) => { if (z < fig.zmin) fig.zmin = z; if (z > fig.zmax) fig.zmax = z; };
+  const facet = (cast, side, D, wv, sv, i0, i1, i2) => {
+    const A = wv[i0], B = wv[i1], C = wv[i2];
+    let n = cross([B[0] - A[0], B[1] - A[1], B[2] - A[2]], [C[0] - A[0], C[1] - A[1], C[2] - A[2]]);
+    const len = Math.hypot(n[0], n[1], n[2]);
+    if (len < 1e-12) return;
+    const cx = (A[0] + B[0] + C[0]) / 3, cy = (A[1] + B[1] + C[1]) / 3, cz = (A[2] + B[2] + C[2]) / 3;
+    if ((cx - D.S[0]) * n[0] + (cy - D.S[1]) * n[1] + (cz - D.S[2]) * n[2] < 0) n = [-n[0], -n[1], -n[2]];   // outward
+    if ((eye[0] - cx) * n[0] + (eye[1] - cy) * n[1] + (eye[2] - cz) * n[2] <= 0) return;                     // faces away
+    const lit = Math.max(0, (n[0] * light[0] + n[1] * light[1] + n[2] * light[2]) / len);
+    stream.push({ z: (sv[i0][2] + sv[i1][2] + sv[i2][2]) / 3, v: [sv[i0], sv[i1], sv[i2]], lf: LIGHT_BASE + LIGHT_GAIN * lit, side, cast, fig });
+  };
+  const dotv = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  for (const cast of shot.cast || []) {
+    if (castIds && !castIds.includes(cast.id)) continue;
+    fig = { zmin: Infinity, zmax: -Infinity };
+    const world = solve(rig, evaluatePose(cast.keys, f), cast.body);
+    for (const b of bones(rig, world, cast.body)) {
+      if (b.kind === 'bone') {
+        const D = diamond(b.a, b.b, b.radius, b.rot);
+        if (!D) continue;
+        const wv = [D.P, D.C, ...D.Q], sv = wv.map(view);
+        if (sv.some((v) => v[2] < NEAR)) continue;
+        for (const v of sv) note(v[2]);
+        const depth = (sv[0][2] + sv[1][2]) / 2;
+        const box = [Math.min(...sv.map((v) => v[0])), Math.min(...sv.map((v) => v[1])), Math.max(...sv.map((v) => v[0])), Math.max(...sv.map((v) => v[1]))];
+        parts.push({ depth, b, cast, pa: sv[0], pb: sv[1], r: (b.radius * focal) / depth, box });
+        for (let i = 0; i < 4; i++) {
+          const j = (i + 1) % 4;
+          facet(cast, b.side, D, wv, sv, 0, 2 + i, 2 + j);   // (P, Qi, Qi+1)
+          facet(cast, b.side, D, wv, sv, 1, 2 + j, 2 + i);   // (C, Qi+1, Qi)
         }
-        g.strokeStyle = `rgba(70,70,75,${alpha})`; g.lineWidth = Math.max(1.5, d.r * 0.22); g.lineCap = 'round';
-        g.beginPath(); g.moveTo(pf[0], pf[1]); g.lineTo(pt[0], pt[1]); g.stroke();
+      } else {
+        const pc = view(b.center);
+        if (pc[2] < NEAR) continue;
+        const R = b.radii, out = (k) => view([b.center[0] + b.facing[0] * k * R[2], b.center[1] + b.facing[1] * k * R[2], b.center[2] + b.facing[2] * k * R[2]]);
+        const pf = out(DISC_AT), ps = out(1), pt = out(NOSE_TIP), pb = out(NOSE_BASE);
+        note(pc[2]); note(pt[2]); note(pb[2]);   // the nose belongs to the figure's depth range like any other vertex
+        const rx = (R[0] * focal) / pc[2], ry = (R[1] * focal) / pc[2], rb = (rx + ry) / 2;
+        const sil = silhouette(b.center, b.rot, R, eye, basis, focal, W, H) || { x: pc[0], y: pc[1], r1: rx, r2: ry, rot: 0 };
+        const toward = -dotv(b.facing, fwd);                                   // 1: the face looks at the lens
+        const vx = pf[0] - sil.x, vy = pf[1] - sil.y;
+        const phi = Math.hypot(vx, vy) > 0.5 ? Math.atan2(vy, vx) : 0;         // facing direction on the screen
+        const eyes = [];
+        for (const e of EYES) {
+          const at = [e[0] * R[0], e[1] * R[1], e[2] * R[2]], pe = apply(b.rot, at);
+          const world = [b.center[0] + pe[0], b.center[1] + pe[1], b.center[2] + pe[2]];
+          const nrm = norm(apply(b.rot, [e[0] / R[0], e[1] / R[1], e[2] / R[2]]));
+          const cosv = dotv(nrm, norm([eye[0] - world[0], eye[1] - world[1], eye[2] - world[2]]));
+          if (cosv > 0.08) eyes.push({ p: view(world), cosv });
+        }
+        const rr = Math.max(sil.r1, sil.r2, 2), nb = NOSE_WIDE * Math.min(rx, ry);
+        const box = [Math.min(sil.x - rr, pt[0] - nb), Math.min(sil.y - rr, pt[1] - nb), Math.max(sil.x + rr, pt[0] + nb), Math.max(sil.y + rr, pt[1] + nb)];
+        const faceLit = LIGHT_BASE + LIGHT_GAIN * Math.max(0, dotv(b.facing, light));
+        parts.push({ depth: pc[2], b, cast, pc, r: rx, ry, box });
+        stream.push({ head: true, z: pc[2] - 0.5 * R[2], b, cast, pc, fig, sil, rb, pf, ps, pt, toward, phi, eyes, nb, faceLit });   // a little ahead of the neck it sits on
       }
-      if (hl) { g.strokeStyle = `rgba(255,200,0,${0.6 * alpha})`; g.lineWidth = 1.5; g.stroke(); }
     }
-    g.restore();
   }
-  return drawn;
+  parts.sort((p, q) => q.depth - p.depth);
+  stream.sort((p, q) => q.z - p.z);
+  // Extra drawables are placed by part index; between facets that means the depth between those two parts.
+  const extras = opts.interleave
+    ? opts.interleave(parts).slice().sort((p, q) => p.at - q.at).map((e) => ({
+      draw: e.draw, z: e.at <= 0 ? Infinity : e.at >= parts.length ? -Infinity : (parts[e.at - 1].depth + parts[e.at].depth) / 2,
+    }))
+    : [];
+
+  const kOf = (z, fg) => K_NEAR - K_SPAN * Math.min(1, Math.max(0, (z - fg.zmin) / Math.max(fg.zmax - fg.zmin, K_MIN_RANGE)));
+  const alpha = opts.alpha ?? 1, ga = g.globalAlpha;
+  const tone = (c) => { if (!opts.ghost) return c; const m = (c[0] + c[1] + c[2]) / 3; return [(c[0] + m) / 2, (c[1] + m) / 2, (c[2] + m) / 2]; };
+  const SIDE = { center: tone(COLORS.center), left: tone(COLORS.left), right: tone(COLORS.right) };
+  // Facet edges are one device pixel wide: canvas draws such hairlines about four times faster than wider strokes.
+  const tf = g.getTransform();
+  const px = 1 / (Math.hypot(tf.a, tf.b) || 1);
+  const ew = +opts.outline > 2 * px ? +opts.outline : px * 0.98;
+  const hlId = opts.highlight || null;
+
+  const paintFacet = (it) => {
+    const [p0, p1, p2] = it.v;
+    const k0 = kOf(p0[2], it.fig), k1 = kOf(p1[2], it.fig), k2 = kOf(p2[2], it.fig), c = SIDE[it.side], m = it.lf, kAvg = (k0 + k1 + k2) / 3;
+    g.beginPath(); g.moveTo(p0[0], p0[1]); g.lineTo(p1[0], p1[1]); g.lineTo(p2[0], p2[1]); g.closePath();
+    const e1x = p1[0] - p0[0], e1y = p1[1] - p0[1], e2x = p2[0] - p0[0], e2y = p2[1] - p0[1];
+    const det = e1x * e2y - e2x * e1y;
+    const lo = Math.min(k0, k1, k2), hi = Math.max(k0, k1, k2);
+    // A gradient costs several times a flat fill, and the facet edges hide a small step to the next facet: skip it when it
+    // would change the color by only a few of 255 levels (more on small facets).
+    const area = Math.abs(det) / 2, levels = (hi - lo) * m * Math.max(c[0], c[1], c[2]);
+    if (area < 4 || levels < (area < 150 ? 12 : area < 500 ? 8 : 5)) g.fillStyle = rgb(c, m * kAvg);
+    else {
+      // k(x, y) = k0 + gx (x - x0) + gy (y - y0) over the facet; run the gradient along (gx, gy) from the lowest to the highest k.
+      const gx = ((k1 - k0) * e2y - (k2 - k0) * e1y) / det, gy = (e1x * (k2 - k0) - e2x * (k1 - k0)) / det;
+      const sc = (hi - lo) / (gx * gx + gy * gy);
+      const A = it.v[k0 <= k1 ? (k0 <= k2 ? 0 : 2) : (k1 <= k2 ? 1 : 2)];
+      const grad = g.createLinearGradient(A[0], A[1], A[0] + gx * sc, A[1] + gy * sc);
+      grad.addColorStop(0, rgb(c, m * lo)); grad.addColorStop(1, rgb(c, m * hi));
+      g.fillStyle = grad;
+    }
+    g.fill();
+    g.strokeStyle = hlId && it.cast.id === hlId ? EDGE_GOLD : rgb(c, m * kAvg * EDGE);
+    g.stroke();
+  };
+
+  const paintHead = (it) => {
+    const { sil, rb, pf, ps, pt, toward, phi, eyes, nb, faceLit } = it;
+    const kc = kOf(it.pc[2], it.fig), c = SIDE.center;
+    const squash = Math.max(Math.abs(toward), 0.12);                           // discs on the face foreshorten along its direction
+    const nose = () => {   // a cone from the head's surface out to its tip
+      const w = 0.84 * nb, sx = Math.sin(phi) * w, sy = Math.cos(phi) * w;
+      g.fillStyle = rgb(NOSE_RGB, kc * 0.85);
+      g.beginPath(); g.moveTo(ps[0] - sx, ps[1] + sy); g.lineTo(pt[0], pt[1]); g.lineTo(ps[0] + sx, ps[1] - sy); g.closePath(); g.fill();
+      g.beginPath(); g.ellipse(ps[0], ps[1], w * squash, w, phi, 0, TAU); g.fill();
+    };
+    if (toward <= 0) nose();                                                   // pointing away: the head hides its base
+    const hx = sil.x + LIGHT_CAM[0] * rb, hy = sil.y - LIGHT_CAM[1] * rb;
+    const grad = g.createRadialGradient(hx, hy, 0, hx, hy, HEAD_REACH * rb);
+    for (const [t, m] of HEAD_RAMP) grad.addColorStop(t, rgb(c, m * kc));
+    g.beginPath(); g.ellipse(sil.x, sil.y, Math.max(2, sil.r1), Math.max(2, sil.r2), sil.rot, 0, TAU);
+    g.fillStyle = grad; g.fill();
+    if (toward > 0.02) {
+      g.save(); g.clip();                                                      // face disc and eyes stay inside the head
+      g.beginPath(); g.ellipse(pf[0], pf[1], DISC_R * rb * squash, DISC_R * rb, phi, 0, TAU);
+      g.fillStyle = rgb(FACE_RGB, Math.min(1, (0.8 + 0.2 * faceLit) * kc)); g.fill();
+      g.fillStyle = rgb(NOSE_RGB, Math.min(1, faceLit * kc));
+      for (const e of eyes) {
+        const dx = e.p[0] - sil.x, dy = e.p[1] - sil.y, ang = Math.hypot(dx, dy) > 0.5 ? Math.atan2(dy, dx) : 0;
+        g.beginPath(); g.ellipse(e.p[0], e.p[1], EYE_R * rb * Math.max(e.cosv, 0.15), EYE_R * rb, ang, 0, TAU); g.fill();
+      }
+      g.restore();
+    }
+    g.beginPath(); g.ellipse(sil.x, sil.y, Math.max(2, sil.r1), Math.max(2, sil.r2), sil.rot, 0, TAU);
+    g.strokeStyle = hlId && it.cast.id === hlId ? EDGE_GOLD : rgb(c, kc * EDGE * 0.9);
+    g.stroke();
+    if (toward > 0) nose();
+  };
+
+  g.save();
+  g.lineJoin = 'round'; g.lineCap = 'round'; g.lineWidth = ew;
+  g.globalAlpha = ga * alpha;
+  let ex = 0;
+  for (const it of stream) {
+    while (ex < extras.length && it.z < extras[ex].z) { g.globalAlpha = ga; extras[ex++].draw(g); g.globalAlpha = ga * alpha; }
+    if (it.head) paintHead(it); else paintFacet(it);
+  }
+  while (ex < extras.length) { g.globalAlpha = ga; extras[ex++].draw(g); }
+  g.restore();
+  return parts;
 }

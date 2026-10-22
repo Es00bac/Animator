@@ -88,13 +88,13 @@ export function makeKey(member, f, patch = {}) {
   const base = existing || evaluatePose(member.keys, f);
   const key = {
     f,
-    root: { pos: [...(base.root?.pos || [0, 0, 0])], yaw: base.root?.yaw ?? 0 },
+    root: { ...(base.root || {}), pos: [...(base.root?.pos || [0, 0, 0])], yaw: base.root?.yaw ?? 0 },   // keeps pitch and roll
     joints: patch.replace ? {} : Object.fromEntries(Object.entries(base.joints || {}).map(([k, v]) => [k, [...v]])),
     expression: base.expression || '',
     ease: existing?.ease || 'ease_in_out',
   };
   if (patch.root?.pos) key.root.pos = patch.root.pos.slice(0, 3).map(Number);
-  if (patch.root && 'yaw' in patch.root) key.root.yaw = Number(patch.root.yaw);
+  for (const axis of ['yaw', 'pitch', 'roll']) if (patch.root && axis in patch.root) key.root[axis] = Number(patch.root[axis]);
   for (const [n, v] of Object.entries(patch.joints || {})) key.joints[n] = [...v, 0, 0, 0].slice(0, 3).map(Number);
   if (patch.expression != null) key.expression = patch.expression;
   if (patch.ease) key.ease = patch.ease;

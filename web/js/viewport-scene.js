@@ -2,7 +2,7 @@
 // paths, the staging-camera gizmo and the joint handles. Mannequins come from rig3d.drawMannequins.
 // Every function draws in "view space": a W x H pixel space shared with rig3d.project. Look and shading
 // follow animator/guide.py so the viewport and the pose guide agree.
-import { COLORS, apply, bones, cameraAt, cameraBasis, evaluatePose, focalPx, project, rotY, sideOf, solve } from './rig3d.js';
+import { COLORS, apply, bones, cameraAt, cameraBasis, diamond, evaluatePose, focalPx, project, rotY, sideOf, solve } from './rig3d.js';
 import { clamp, depthOf, hull, projPoly, projSeg, rad, v3 } from './viewport-math.js';
 
 const LIGHT = v3.norm([-0.406, 0.767, 0.496]);   // same light as the pose guide: upper left, in front
@@ -266,22 +266,29 @@ export function drawShadow(g, V, rig, member, pose, o) {
 }
 
 // Soft halo behind the selected character so it stands out among several.
+// The glow hugs each bone's diamond: one stroked outline of the projected hexagon (the union of all outlines in a
+// single stroke, so overlaps do not stack up) and a ring around the head. It sits behind the figure, which hides the
+// inner half of the stroke.
 export function drawHalo(g, V, rig, member, pose, o) {
   const world = solve(rig, pose, member.body);
   const focal = focalPx(V.cam, V.H);
-  g.save(); g.lineCap = 'round'; g.strokeStyle = o.color; g.fillStyle = o.color;
+  g.save(); g.lineJoin = 'round'; g.strokeStyle = o.color; g.lineWidth = o.grow * 1.8;
+  g.beginPath();
   for (const b of bones(rig, world, member.body)) {
     if (b.kind === 'bone') {
-      const pa = project(V.cam, b.a, V.W, V.H, V.basis), pb = project(V.cam, b.b, V.W, V.H, V.basis);
-      if (!pa || !pb) continue;
-      g.lineWidth = Math.max(1.5, ((b.radius * focal) / ((pa[2] + pb[2]) / 2)) * 2) + o.grow;
-      g.beginPath(); g.moveTo(pa[0], pa[1]); g.lineTo(pb[0], pb[1]); g.stroke();
+      const D = diamond(b.a, b.b, b.radius, b.rot);
+      const pts = D && [D.P, D.C, ...D.Q].map((p) => project(V.cam, p, V.W, V.H, V.basis));
+      if (!pts || !pts.every(Boolean)) continue;
+      hull(pts.map((p) => [p[0], p[1]])).forEach((p, i) => (i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1])));
+      g.closePath();
     } else {
       const pc = project(V.cam, b.center, V.W, V.H, V.basis);
       if (!pc) continue;
-      g.beginPath(); g.ellipse(pc[0], pc[1], (b.radii[0] * focal) / pc[2] + o.grow / 2, (b.radii[1] * focal) / pc[2] + o.grow / 2, 0, 0, 6.2832); g.fill();
+      g.moveTo(pc[0] + (b.radii[0] * focal) / pc[2], pc[1]);
+      g.ellipse(pc[0], pc[1], (b.radii[0] * focal) / pc[2], (b.radii[1] * focal) / pc[2], 0, 0, 6.2832);
     }
   }
+  g.stroke();
   g.restore();
 }
 

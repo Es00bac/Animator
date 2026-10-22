@@ -33,7 +33,12 @@ const SOURCE_LABEL = {
 export async function mount(container, ctx) {
   const comp = createCompositor();
   let rig = null;
-  const S = { mode: store.get('mode', 'animatic'), onion: store.get('onion', false), safe: store.get('safe', false), outline: store.get('outline', false), tool: 'view' };
+  // The rig overlay is remembered per mode: on in Animatic, off in Final unless the person turned it on there.
+  const S = {
+    mode: store.get('mode', 'animatic'), onion: store.get('onion', false), safe: store.get('safe', false), outline: store.get('outline', false),
+    rigAnimatic: store.get('rigAnimatic', true), rigFinal: store.get('rigFinal', false), rigOpacity: clamp(Number(store.get('rigOpacity', 0.6)) || 0.6, 0.35, 1), tool: 'view',
+  };
+  const rigOn = () => (S.mode === 'final' ? S.rigFinal : S.rigAnimatic);
   const V = { fit: true, scale: 1, dx: 0, dy: 0 };
   let frame = { x: 0, y: 0, w: 0, h: 0, W: 1920, H: 1080 };
   let raf = 0, hudSig = '', lastShotId = null;
@@ -47,6 +52,10 @@ export async function mount(container, ctx) {
   const onionBtn = btn('Onion skin', 'Onion skin: faint red = the previous drawing, green = the next drawing of the selected character.', () => toggle('onion'), 'tog');
   const safeBtn = btn('Safe areas', 'Safe areas: outer line = action-safe, inner line = title-safe (what TVs may crop).', () => toggle('safe'), 'tog');
   const outlineBtn = btn('Layer outline', 'Outline the selected layer so you can see where it sits and how big it is.', () => toggle('outline'), 'tog');
+  const rigBtn = btn('Rig', 'Rig overlay: draw each character\'s 3D mannequin over the picture on every frame, even where its drawings are held (twos, threes) or missing, so you can judge the motion at full frame rate. A preview aid, never part of an export. Remembered separately for Animatic and Final.', () => toggleRig(), 'tog');
+  const rigOp = el('input', { type: 'range', class: 'stg-rig-op', min: '35', max: '100', step: '5', title: 'Rig overlay opacity', 'aria-label': 'Rig overlay opacity',
+    oninput: () => { S.rigOpacity = clamp(Number(rigOp.value) / 100, 0.35, 1); store.set('rigOpacity', S.rigOpacity); paintToolbar(); draw(); } });
+  const rigVal = el('span', { class: 'stg-rig-val muted' });
   const fitBtn = btn('Fit', 'Fit the whole frame in view (double-click the picture too)', () => zoomFit());
   const oneBtn = btn('100%', 'Show at actual size (scroll to zoom, drag to move)', () => zoom100());
   const zoomLabel = el('span', { class: 'stg-zoom muted' });
@@ -54,7 +63,7 @@ export async function mount(container, ctx) {
   const hint = el('span', { class: 'stg-hint muted', hidden: true }, 'Click the picture where you want to leave a note · Esc to stop');
   const toolbar = el('div', { class: 'stg-toolbar' },
     el('div', { class: 'stg-seg', role: 'group', 'aria-label': 'Preview mode' }, modeBtns.animatic, modeBtns.final),
-    onionBtn, safeBtn, outlineBtn, el('span', { class: 'stg-sep' }), fitBtn, oneBtn, zoomLabel,
+    onionBtn, safeBtn, outlineBtn, el('span', { class: 'stg-rig' }, rigBtn, rigOp, rigVal), el('span', { class: 'stg-sep' }), fitBtn, oneBtn, zoomLabel,
     el('span', { class: 'stg-sep' }), noteBtn, hint);
 
   const canvas = el('canvas', { class: 'stg-canvas', 'aria-label': 'Composite preview' });
@@ -79,6 +88,9 @@ export async function mount(container, ctx) {
   function paintToolbar() {
     for (const [k, b] of Object.entries(modeBtns)) { b.classList.toggle('on', S.mode === k); b.setAttribute('aria-pressed', String(S.mode === k)); }
     for (const [b, k] of [[onionBtn, 'onion'], [safeBtn, 'safe'], [outlineBtn, 'outline']]) { b.classList.toggle('on', !!S[k]); b.setAttribute('aria-pressed', String(!!S[k])); }
+    rigBtn.classList.toggle('on', rigOn()); rigBtn.setAttribute('aria-pressed', String(rigOn()));
+    rigOp.disabled = !rigOn(); rigOp.value = String(Math.round(S.rigOpacity * 100)); rigVal.textContent = `${Math.round(S.rigOpacity * 100)}%`;
+    rigVal.classList.toggle('off', !rigOn());
     noteBtn.classList.toggle('on', S.tool === 'note');
     noteBtn.setAttribute('aria-pressed', String(S.tool === 'note'));
     hint.hidden = S.tool !== 'note';
@@ -88,6 +100,7 @@ export async function mount(container, ctx) {
   }
   function setMode(m) { S.mode = m; store.set('mode', m); paintToolbar(); draw(); }
   function toggle(k) { S[k] = !S[k]; store.set(k, S[k]); paintToolbar(); draw(); }
+  function toggleRig() { const k = S.mode === 'final' ? 'rigFinal' : 'rigAnimatic'; S[k] = !S[k]; store.set(k, S[k]); paintToolbar(); draw(); }
   function setTool(t) { S.tool = t; if (t !== 'note') notes.close(); paintToolbar(); }
   function zoomFit() { V.fit = true; draw(); }
   function zoom100() { V.fit = false; V.scale = 1; V.dx = 0; V.dy = 0; draw(); }
@@ -148,6 +161,7 @@ export async function mount(container, ctx) {
       genSize: ctx.state.overview?.settings?.gen_size || GEN_SIZE,
       onion: S.onion && cel ? { layerId: cel.id, opacity: 0.25 } : null,
       selectedLayerId: S.outline ? ctx.state.selection.layerId : null,
+      rigOverlay: rigOn() && rig ? { opacity: S.rigOpacity } : null,
     });
     if (rep.outline) outline(g, rep.outline);
     g.setTransform(1, 0, 0, 1, 0, 0);
@@ -175,11 +189,12 @@ export async function mount(container, ctx) {
       const [kind, text, tip] = (SOURCE_LABEL[l.source] || (() => ['muted', l.kind === 'cel' ? 'no drawing yet' : 'no image', 'Nothing to show for this layer here.']))(l);
       return [kind, `${l.name || l.kind} · ${text}`, tip];
     });
-    const sig = [f, shot.duration, fps, S.mode, busy.map((j) => j.id).join(), chips.map((c) => `${c[0]}:${c[1]}`).join('|')].join('#');
+    const sig = [f, shot.duration, fps, S.mode, rigOn(), busy.map((j) => j.id).join(), chips.map((c) => `${c[0]}:${c[1]}`).join('|')].join('#');
     if (sig === hudSig) return;
     hudSig = sig;
     hudFrame.textContent = `Frame ${f} / ${shot.duration - 1} · ${timecode(f, fps)} · ${fps} fps`;
-    hudMode.textContent = S.mode === 'final' ? 'FINAL' : 'ANIMATIC';
+    hudMode.textContent = (S.mode === 'final' ? 'FINAL' : 'ANIMATIC') + (rigOn() ? ' + RIG' : '');
+    hudMode.title = rigOn() ? 'The rig overlay is a preview aid; it is never part of an export.' : '';
     hudBusy.hidden = !busy.length;
     if (busy.length) hudBusy.lastChild.textContent = busy.some((j) => j.type === 'background') ? 'Painting background…' : 'Drawing…';
     hudBusy.title = busy.map((j) => j.title).join('\n');

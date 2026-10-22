@@ -1,8 +1,11 @@
 // Browser compositor: draws one frame of a shot exactly as docs/design.md specifies ("Layer placement",
 // "Camera move", "Effects", "Exposure", "Vector shapes"). compose.py implements the same contract for export.
 //
-// createCompositor().render(g, shot, f, {W, H, mode, drawings, rig, onion, ...}) draws into the 2D context
+// createCompositor().render(g, shot, f, {W, H, mode, drawings, rig, onion, rigOverlay, ...}) draws into the 2D context
 // `g` in composition pixels (0..W, 0..H); the caller scales/translates the context for display.
+// opts.rigOverlay = {opacity} (needs opts.rig) draws every cast member's mannequin over the finished layers at frame f,
+// so the rig moves on every frame even where drawings are held on twos/threes or missing. It is a preview aid only
+// (never part of an export) and is not part of the spec in docs/design.md.
 //
 // Choices the spec leaves open (compose.py should match):
 //  * base canvas is opaque black; fades (transition in/out) blend that black over the finished frame:
@@ -312,6 +315,7 @@ export function createCompositor() {
       report.outline = [[bx, by], [bx + bw, by], [bx + bw, by + bh], [bx, by + bh]].map(([x, y]) => apply(M, x, y));
     }
     if (alpha <= 0) return;
+    if (src.tag === 'standin') env.standCast.add(layer.kind === 'guide' ? '*' : layer.cast_id);   // the rig overlay can skip it
     const op = BLEND[layer.blend] || 'source-over';
     const flashes = flashOverlays(layer, f);
     if (!flashes.length && !(src.vector && (alpha < 1 || op !== 'source-over'))) {
@@ -327,9 +331,73 @@ export function createCompositor() {
     blit(env, grp, alpha, op);
   }
 
+  // Paint figures into the 'rig' offscreen canvas (the same size and transform as the visible canvas, so the blit is exactly
+  // pixel for pixel), copy back only the area they cover at `alpha`, and wipe that area again: the canvas is clear for the
+  // next use and a frame costs in proportion to the figures, not to the picture.
+  function flatRig(env, M, alpha, ids) {
+    const { g, W, H, shot, f, rig, base: B } = env;
+    const cw = g.canvas.width, ch = g.canvas.height;
+    const off = canvasOf('rig', cw, ch), og = off.getContext('2d');
+    og.globalAlpha = 1; og.globalCompositeOperation = 'source-over';
+    og.setTransform(B.a, B.b, B.c, B.d, B.e, B.f);
+    og.transform(M[0], M[1], M[2], M[3], M[4], M[5]);
+    let parts;
+    try { parts = drawMannequins(og, rig, shot, f, ids, W, H); } catch (e) { og.setTransform(1, 0, 0, 1, 0, 0); og.clearRect(0, 0, cw, ch); throw e; }
+    og.setTransform(1, 0, 0, 1, 0, 0);
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const { box } of parts) {
+      for (const [x, y] of [[box[0], box[1]], [box[2], box[1]], [box[2], box[3]], [box[0], box[3]]]) {
+        const [u, v] = apply(M, x, y);
+        const dx = B.a * u + B.c * v + B.e, dy = B.b * u + B.d * v + B.f;
+        x0 = Math.min(x0, dx); x1 = Math.max(x1, dx); y0 = Math.min(y0, dy); y1 = Math.max(y1, dy);
+      }
+    }
+    if (!(x1 >= x0)) return;
+    const bx = Math.max(0, Math.floor(x0) - 3), by = Math.max(0, Math.floor(y0) - 3);
+    const bw = Math.min(cw, Math.ceil(x1) + 3) - bx, bh = Math.min(ch, Math.ceil(y1) + 3) - by;
+    if (bw <= 0 || bh <= 0) return;
+    g.save();
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.globalAlpha = alpha; g.globalCompositeOperation = 'source-over';
+    g.drawImage(off, bx, by, bw, bh, bx, by, bw, bh);
+    g.restore();
+    og.clearRect(bx, by, bw, bh);
+  }
+
+  // The rig overlay: each cast member's mannequin through the staging camera at frame f, on top of the layers. It goes
+  // through the same matrix as that member's cel layer (2D camera move with the layer's parallax, the layer's own
+  // transform and shake), so it sits exactly where the drawing is, and it follows the layer's visibility and opacity.
+  // Figures that share a matrix are drawn together (all facets sorted far to near); below full strength each group is
+  // flattened first so the figure itself stays solid and only the figure as a whole is see-through.
+  function drawRigOverlay(env) {
+    const { g, shot, f, W, H, fps, cam, rig } = env;
+    const opacity = clamp01(env.opts.rigOverlay.opacity ?? 1);
+    if (!rig || opacity <= 0) return 0;
+    const groups = new Map();
+    for (const c of shot.cast || []) {
+      if (env.standCast.has('*') || env.standCast.has(c.id)) continue;   // the stand-in already shows this one
+      const layer = (shot.layers || []).find((l) => l.kind === 'cel' && l.cast_id === c.id);
+      if (layer && layer.visible === false) continue;
+      const v = layer ? layerValues(layer, f) : null;
+      const alpha = opacity * (layer ? clamp01((layer.opacity ?? 1) * v.opacity) : 1);
+      if (alpha <= 0) continue;
+      const M = layer ? finalMatrix(W, H, cam, layer, v, W, H, 1, shakeOffset(layer, f, fps)) : cameraMatrix(W, H, cam, 1);
+      const key = `${alpha.toFixed(3)}|${M.map((x) => x.toFixed(4)).join(',')}`;
+      if (!groups.has(key)) groups.set(key, { M, alpha, ids: [] });
+      groups.get(key).ids.push(c.id);
+    }
+    for (const { M, alpha, ids } of groups.values()) {
+      if (alpha >= 0.999) { g.save(); g.transform(M[0], M[1], M[2], M[3], M[4], M[5]); drawMannequins(g, rig, shot, f, ids, W, H); g.restore(); }
+      else flatRig(env, M, alpha, ids);
+    }
+    let n = 0;
+    for (const { ids } of groups.values()) n += ids.length;
+    return n;
+  }
+
   function render(g, shot, f, opts = {}) {
     const W = opts.W || shot.width || 1920, H = opts.H || shot.height || 1080;
-    const report = { layers: [], pending: 0, outline: null };
+    const report = { layers: [], pending: 0, outline: null, rig: 0 };
     g.save();
     const base = g.getTransform();
     const sc = Math.min(opts.pixelScale || Math.hypot(base.a, base.b) || 1, 4096 / Math.max(W, H));
@@ -338,13 +406,16 @@ export function createCompositor() {
     g.imageSmoothingEnabled = true; g.imageSmoothingQuality = opts.smoothing || 'high';
     g.fillStyle = '#000000'; g.fillRect(0, 0, W, H);
     const env = {
-      g, W, H, f, shot, fps: shot.fps || 24, sc, report, opts, rig: opts.rig,
+      g, W, H, f, shot, fps: shot.fps || 24, sc, base, report, opts, rig: opts.rig,
       mode: opts.mode === 'final' ? 'final' : 'animatic', cam: cameraValues(shot, f), index: drawingIndex(opts.drawings),
-      smoothing: opts.smoothing || 'high',
+      smoothing: opts.smoothing || 'high', standCast: new Set(),
     };
     for (const layer of shot.layers || []) {
       if (layer.visible === false) continue;
       try { drawLayer(env, layer); } catch (e) { console.error('layer', layer.id, e); }
+    }
+    if (opts.rigOverlay && env.rig) {
+      try { report.rig = drawRigOverlay(env); } catch (e) { console.error('rig overlay', e); }
     }
     const fa = fadeAlpha(shot, f);
     if (fa > 0) { g.globalAlpha = fa; g.fillStyle = '#000000'; g.fillRect(0, 0, W, H); }
