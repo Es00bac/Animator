@@ -365,7 +365,9 @@ tool("library_update", "Change name, description, tags, style_id, key_color (chr
      "images do not change; request_sheet again if the design changed.",
      {"asset_id": ASSET, "name": STR(), "description": STR(), "tags": ARR(items=STR()), "style_id": STR(),
       "key_color": STR(), "body": OBJ("Replaces the whole body (schema: library_create body)"),
-      "markers": ARR("Guide markers {name, joint, at [x,y,z] m in the joint frame, size, color}", OBJ())}, http=("PATCH", "/api/assets/{asset_id}"))
+      "markers": ARR("Guide markers {name, joint, at [x,y,z] m in the joint frame, size, color}", OBJ()),
+      "plan": OBJ("Environments: floor plan {size, elements [{kind wall|platform|block|tree|rock|asteroid|floor|road|"
+                  "water, ...}], cameras}")}, http=("PATCH", "/api/assets/{asset_id}"))
 tool("request_sheet", "Queue reference-sheet views for an asset (all by default). The hero (first) view is drawn first; the "
      "others wait until it is approved and are drawn FROM it, so approve it first. Parents of composites/variants must be "
      "approved before. Approved references are the source of truth for every later drawing. One image per view.",
@@ -561,6 +563,9 @@ tool("pose_sit", "Seat a member at frame f on the floor, a height or a block's t
 tool("pose_plant", "Ground a member's keys: soles flat, lowest point on the floor.",
      {"shot_id": SHOT, "cast_id": CAST, "frames": ARR("Key frames (default all)", INT())}, ["shot_id", "cast_id"],
      http=("POST", "/api/shots/{shot_id}/cast/{cast_id}/plant"))
+tool("stage_plan", "Stage the shot's environment floor plan as layout blocks (replaces blocks staged from it before).",
+     {"shot_id": SHOT, "environment_id": STR("Defaults to the shot's")}, ["shot_id"],
+     http=("POST", "/api/shots/{shot_id}/stage-plan"))
 tool("scene_create", "Create a scene: one continuous action filmed by several cameras (starts with Camera A, one cut).",
      {"project_id": STR("Project id"), "name": STR(), "duration": INT("Frames")}, ["project_id", "name"],
      http=("POST", "/api/projects/{project_id}/scenes"))
@@ -593,14 +598,9 @@ tool("shot_qa", "Measure a shot frame by frame against its rig: per cast layer, 
      "frames). A shot is smooth when under-drawn frames and pops are near zero and the scale spread is small.",
      {"shot_id": SHOT, "pose_bound": NUM(), "jump_bound": NUM()}, ["shot_id"],
      http=("GET", "/api/shots/{shot_id}/qa"), ro=True)
-tool("paint_background", "Queue a background plate from the layout guide (staging camera at `frame`, default 0, and the "
-     "blocks) and the environment's approved references. One image covering the frame plus a little overscan. For a 2D "
-     "camera move, set extend = [left, top, right, bottom] in frame widths/heights to paint beyond the frame (e.g. "
-     "[0, 0, 0.6, 0] before panning right with camera_key pan_x). When the STAGING camera itself turns (tracking, whip "
-     "pans, tilting up past a leaping character), paint camera-mapped plates instead: mapped=true pins the plate in the "
-     "3D world and every frame re-projects it through the staging camera; cover = [first, last] grows its canvas to "
-     "everything the camera sees over those frames. A camera that turns far needs several mapped plates (e.g. ahead, "
-     "sky, behind), each on its own layer via `name`; set layer motion_blur for fast turns. Reuse plates across shots.",
+tool("paint_background", "Queue a background plate from the layout guide (staging camera at `frame`, blocks, scale figures) and "
+     "the environment. extend=[l,t,r,b] paints beyond the frame for 2D pans. When the staging camera turns, use "
+     "mapped=true (pinned in 3D) with cover=[first,last]; several mapped plates (own layers via `name`) for big turns.",
      {"shot_id": SHOT, "layer_id": STR("Background layer; default the first"), "environment_id": STR("Default: the shot's"),
       "direction": DIRECTION, "extend": {"type": "array", "items": {"type": "number"},
                                          "description": "[left, top, right, bottom] extra coverage, fractions of the frame"},
@@ -678,13 +678,9 @@ tool("note_resolve", "Mark a note resolved once the issue is handled.", NOTE_ID,
      fn=lambda api, a: api.request("PATCH", f"/api/notes/{a['note_id']}", {"status": "resolved"}))
 
 # Tools: seeing and exporting ----------------------------------------------------------------------------------------
-tool("render_guide", "SEE the pose guide for a frame (floor grid, layout blocks, mannequin with character-left limbs blue, "
-     "right limbs red, torso/head gray, nose cone = facing; faint ghosts = onion frames). By default it shows the whole "
-     "shot frame (dashed box) plus overscan, for staging. Characters are never drawn full-frame: each drawing is a "
-     "cut-out generated on its own canvas around the character and placed into the scene by the studio; cutout=true "
-     "(with cast_id) shows exactly that canvas, as the image worker receives it. ALWAYS check before draw_key / "
-     "plan_inbetweens: readable silhouette, no confusing limb overlaps, feet on the floor, framing right. layout=true "
-     "shows only floor and blocks.",
+tool("render_guide", "SEE the pose guide for a frame (layout, mannequin with a color per limb, onion ghosts). cutout=true (with "
+     "cast_id) shows the drawing canvas exactly as the image worker gets it; layout=true only floor and blocks. Check "
+     "before draw_key / plan_inbetweens.",
      {"shot_id": SHOT, "frame": FRAME, "cast_id": STR("Show only this cast member"),
       "onion": ARR("Frames to ghost, e.g. neighboring keys", INT()), "layout": BOOL(),
       "cutout": BOOL("Show the cut-out canvas a drawing of cast_id is generated on"), "width": WIDTH}, ["shot_id"],

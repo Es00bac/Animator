@@ -421,6 +421,16 @@ def _pose_plant(s, a, q, b, by):
     return s.pose_plant(a["id"], a["cid"], b.get("frames"), by)
 
 
+@route("POST", "/api/shots/{id}/stage-plan")
+def _stage_plan(s, a, q, b, by):
+    return s.stage_plan(a["id"], b.get("environment_id"), by)
+
+
+@route("POST", "/api/shots/{id}/plan-camera")
+def _plan_camera(s, a, q, b, by):
+    return s.plan_camera(a["id"], b.get("name") or "", int(b.get("f", 0)), by)
+
+
 @route("GET", "/api/projects/{id}/scenes")
 def _scenes(s, a, q, b, by):
     return s.list_scenes(a["id"])
@@ -530,7 +540,8 @@ def _directors(s, a, q, b, by):
 
 @route("POST", "/api/directors")
 def _director_new(s, a, q, b, by):
-    return s.directors.create(b.get("backend"), b.get("title", ""), b.get("project_id"), b.get("shot_id"))
+    return s.directors.create(b.get("backend"), b.get("title", ""), b.get("project_id"), b.get("shot_id"),
+                              b.get("workspace"), b.get("asset_id"))
 
 
 @route("GET", "/api/directors/{id}")
@@ -710,7 +721,7 @@ def _blob_upload(s, a, q, b, by):
 EDIT_SUFFIX = re.compile(r"^/api/shots/[^/]+(/cast(/[^/]+(/keys(/[^/]+)?|/preset|/walk|/jump|/part-layer|/reach"
                          r"|/look|/sit|/plant)?)?"
                          r"|/(camera3d|camera)/keys(/[^/]+)?|/(?:[^/]+)/keys/[^/]+|/objects(/[^/]+(/fit)?)?"
-                         r"|/layers(/[^/]+(/keys(/[^/]+/[^/]+)?|/clear)?)?|/depth-order|/lights)?$")
+                         r"|/layers(/[^/]+(/keys(/[^/]+/[^/]+)?|/clear)?)?|/depth-order|/lights|/stage-plan|/plan-camera)?$")
 
 
 def is_edit(method: str, path: str) -> bool:

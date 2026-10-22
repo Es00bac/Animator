@@ -19,7 +19,7 @@ import uuid
 from collections import deque
 from pathlib import Path
 
-from . import config
+from . import model, config
 from .mcp import server_spec
 from .store import new_id, now
 from .studio import StudioError
@@ -228,12 +228,15 @@ class DirectorManager:
                         "preview": " ".join(str(last.get("text", "")).split())[:120]})
         return out
 
-    def create(self, backend=None, title="", project_id=None, shot_id=None) -> dict:
+    def create(self, backend=None, title="", project_id=None, shot_id=None, workspace=None, asset_id=None) -> dict:
         backend = backend or self.studio.settings().get("director_backend") or "claude"
         if backend not in BACKENDS:
             raise StudioError(f"backend must be one of: {', '.join(BACKENDS)}")
+        if workspace and workspace not in model.WORKSPACES:
+            raise StudioError(f"workspace is one of {', '.join(model.WORKSPACES)}")
         d = {"id": new_id("dir"), "backend": backend, "title": (title or "").strip() or "New conversation",
-             "project_id": project_id, "shot_id": shot_id, "session_ref": str(uuid.uuid4()) if backend == "claude" else None,
+             "project_id": project_id, "shot_id": shot_id, "workspace": workspace, "asset_id": asset_id,
+             "session_ref": str(uuid.uuid4()) if backend == "claude" else None,
              "session_started": False, "state": "idle", "messages": []}
         self.store.put("directors", d)
         self._state(d["id"], "idle")
@@ -372,8 +375,25 @@ class DirectorManager:
                 return
 
     # Running a turn ---------------------------------------------------------------------------------
-    def system_prompt(self, agent: str) -> str:
-        return PROMPT_FILE.read_text("utf-8").strip() + f"\n\nYour agent id in the studio is {agent}."
+    def system_prompt(self, agent: str, d: dict | None = None) -> str:
+        text = PROMPT_FILE.read_text("utf-8").strip() + f"\n\nYour agent id in the studio is {agent}."
+        ws = (d or {}).get("workspace")
+        if ws:
+            kinds = ", ".join(model.WORKSPACES[ws])
+            text += (f"\n\nThis conversation is in the person's **{ws.title()} workspace**. Here you design {kinds} items "
+                     f"only: create and refine them (description, reference sheet{', body and rig' if ws == 'character' else ''}"
+                     f"{', floor plan' if ws == 'environment' else ''}), nothing else. If the person asks for another kind "
+                     "of thing, say which workspace makes it. The studio refuses library_create for other kinds here.")
+            if (d or {}).get("asset_id"):
+                text += f" The item open in this workspace is {d['asset_id']}."
+        return text
+
+    def scope_of(self, agent: str):
+        """The kinds a director agent may create, or None when its conversation has no workspace."""
+        for d in self.store.list("directors"):
+            if self.agent_id(d) == agent and d.get("workspace"):
+                return model.WORKSPACES.get(d["workspace"])
+        return None
 
     def command(self, d: dict) -> tuple:
         """(argv, env, cwd) for one turn of this session."""
@@ -381,7 +401,7 @@ class DirectorManager:
         agent = self.agent_id(d)
         work = self.store.work_dir(f"director-{d['id']}")
         spec = server_spec(agent, self.url or config.server_url(), home=self.store.root, instructions=False)
-        prompt, ref, model = self.system_prompt(agent), d.get("session_ref"), s.get("director_model")
+        prompt, ref, mdl = self.system_prompt(agent, d), d.get("session_ref"), s.get("director_model")
         env = {k: v for k, v in os.environ.items() if k not in DROP[d["backend"]]}
         if d["backend"] == "claude":
             cfg = work / "mcp.json"
@@ -393,8 +413,8 @@ class DirectorManager:
                 "--permission-mode", "dontAsk", "--disable-slash-commands",
                 "--append-system-prompt", prompt,
                 "--resume" if d.get("session_started") else "--session-id", ref]
-            if model:
-                argv += ["--model", model]
+            if mdl:
+                argv += ["--model", mdl]
             env.update(CLAUDE_CODE_DISABLE_CLAUDE_MDS="1", CLAUDE_CODE_DISABLE_AUTO_MEMORY="1")
         else:
             resume = bool(d.get("session_started") and ref)
@@ -407,8 +427,8 @@ class DirectorManager:
                              ("mcp_servers.animator.default_tools_approval_mode", "approve"),
                              ("mcp_servers.animator.startup_timeout_sec", 30), ("mcp_servers.animator.tool_timeout_sec", 180)]:
                 argv += ["-c", f"{key}={toml(val)}"]
-            if model:
-                argv += ["-m", model]
+            if mdl:
+                argv += ["-m", mdl]
             argv += ([ref] if resume else []) + ["-"]
         return argv, env, str(work)
 

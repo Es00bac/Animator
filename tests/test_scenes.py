@@ -111,3 +111,42 @@ class ActingToolsTest(unittest.TestCase):
             for k in sh["cast"][0]["keys"]:
                 self.assertAlmostEqual(rig.lowest_point(k, sh["cast"][0]["body"]), 0.0, delta=0.005)
             s.engine.stop()
+
+
+class WorkspacePlanTest(unittest.TestCase):
+    def test_scoped_conversation_and_floor_plan(self):
+        from animator.director import DirectorManager
+        from animator.studio import Forbidden
+        with tempfile.TemporaryDirectory() as tmp:
+            s = server.build(Path(tmp) / "data", start_engine=False)
+            mgr = s.directors or DirectorManager(s)
+            d = mgr.create(workspace="character")
+            agent = mgr.agent_id(d)
+            bob = s.create_asset("character", "Bob", "courier", by=agent)
+            self.assertEqual(bob["workspace"], "character")
+            with self.assertRaises(Forbidden):
+                s.create_asset("prop", "Lamp", "a lamp", by=agent)
+            self.assertIn("Character workspace", mgr.system_prompt(agent, mgr.get(d["id"])))
+            env = s.create_asset("environment", "Diner", "a small diner")
+            plan = {"size": [12, 10], "elements": [
+                {"kind": "wall", "points": [[-5, -4], [5, -4], [5, 3]], "height": 2.8},
+                {"kind": "block", "pos": [0, -1], "size": [3, 1.0, 0.6], "name": "Counter"},
+                {"kind": "tree", "pos": [8, 2], "height": 5},
+                {"kind": "road", "points": [[-6, 4], [6, 4], [6, 8], [-6, 8]]}],
+                "cameras": [{"name": "Door", "pos": [0, 1.6, 4.5], "target": [0, 1.2, -2], "fov": 40}]}
+            s.update_asset(env["id"], {"plan": plan})
+            p = s.create_project("Film")
+            shot = s.create_shot(p["id"], "In the diner", duration=24, environment_id=env["id"])
+            s.add_object(shot["id"], "Hand-placed crate", "box", [1, 0, 1], [0.5, 0.5, 0.5])
+            out = s.stage_plan(shot["id"])
+            self.assertEqual(out["blocks"], 5)                       # 2 wall runs, the counter, trunk and crown
+            again = s.stage_plan(shot["id"])                        # staging again replaces, never duplicates
+            names = [o["name"] for o in s.shot(shot["id"])["objects"]]
+            self.assertEqual(again["blocks"], 5)
+            self.assertEqual(len(names), 6)
+            self.assertIn("Hand-placed crate", names)
+            wall = next(o for o in s.shot(shot["id"])["objects"] if o["name"] == "Wall 2")
+            self.assertAlmostEqual(abs(wall["rot_y"]), 90, delta=0.01)    # the second run goes along z
+            s.plan_camera(shot["id"], "Door", 0)
+            self.assertEqual(rig.camera_at(s.shot(shot["id"]), 0)["pos"], [0.0, 1.6, 4.5])
+            s.engine.stop()

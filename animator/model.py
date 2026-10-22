@@ -220,3 +220,15 @@ def new_note(shot_id: str, text: str, frame: int | None = None, **extra) -> dict
     }
     note.update({k: v for k, v in extra.items() if v is not None})
     return note
+
+
+# Design workspaces: where each kind of thing is made. A director conversation opened in a workspace may only create and
+# edit those kinds there; items remember the workspace they came from (asset["workspace"]).
+WORKSPACES = {
+    "character": ("character", "composite"),
+    "outfit": ("outfit",),
+    "accessory": ("accessory",),
+    "prop": ("prop", "furniture"),
+    "environment": ("environment", "architecture"),
+    "style": ("style",),
+}

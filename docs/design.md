@@ -72,6 +72,14 @@ environment or staging camera of its own.
 - `set_cuts` makes one shot per cut (reusing a shot with the same camera and start), and the project's shot order follows
   the cuts. Editing the action from any shot of a scene edits it for all of them.
 
+## Workspaces and floor plans (`model.WORKSPACES`, `plans.py`)
+Each kind of thing is made in its workspace (character, outfit, accessory, prop, environment, style). Items record
+`workspace`; a director conversation created with a `workspace` gets a scoped system prompt and the studio refuses its
+`library_create` for kinds outside it. An environment carries a **floor plan** (`plans.py` docstring: walls, platforms,
+blocks, trees, rocks, asteroids, ground surfaces, named cameras); `stage_plan` turns its solid elements into the shot's
+layout blocks (`from_plan` marks them, so staging again replaces rather than duplicates; hand-placed blocks stay),
+carrying linked library items and their 3D models, and `plan_camera` keys the staging camera from a plan camera.
+
 ## Coordinates and math (Python `compose.py` and the browser compositor must match)
 
 ### World and rig

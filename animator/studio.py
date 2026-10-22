@@ -105,6 +105,41 @@ class Studio:
                                        **{k: v for k, v in data.items() if k in ("layer_id", "cast_id", "f")}})
         return shot
 
+    # Floor plans ----------------------------------------------------------------------------------------------------
+    def stage_plan(self, shot_id: str, environment_id: str | None = None, by: str = "user") -> dict:
+        """Stage the shot's environment floor plan as layout blocks (blocks staged from the plan before are replaced;
+        blocks placed by hand stay). Elements linked to library items carry them (and their 3D models)."""
+        from . import plans
+        with self.lock:
+            shot = self.shot(shot_id)
+            env_id = environment_id or shot.get("environment_id")
+            if not env_id:
+                raise StudioError("give the shot an environment (with a floor plan) first")
+            env = self.asset(env_id)
+            if not env.get("plan"):
+                raise StudioError(f"“{env['name']}” has no floor plan yet: draw it in the Environment workspace")
+            kept = [o for o in shot["objects"] if not o.get("from_plan")]
+            new = []
+            for b in plans.blocks(env["plan"]):
+                o = {"id": new_id("obj"), "color": "#9aa0a6", **b}
+                item = self.store.get("assets", o.get("asset_id") or "") if o.get("asset_id") else None
+                if item and item.get("model"):
+                    o["model"] = dict(item["model"])
+                new.append(o)
+            shot["objects"] = kept + new
+            shot["environment_id"] = env_id
+            self._save_shot(shot, by, f"Staged the floor plan of “{env['name']}” ({len(new)} blocks)")
+        return {"blocks": len(new), "kept": len(kept)}
+
+    def plan_camera(self, shot_id: str, name: str, f: int = 0, by: str = "user") -> dict:
+        """Key the shot's staging camera at frame f from a camera position drawn on its environment's floor plan."""
+        shot = self.shot(shot_id)
+        env = self.asset(shot.get("environment_id") or "")
+        cam = next((c for c in (env.get("plan") or {}).get("cameras") or [] if c["name"] == name), None)
+        if not cam:
+            raise StudioError(f"no plan camera called {name!r}")
+        return self.set_camera3d_key(shot_id, int(f), pos=cam["pos"], target=cam["target"], fov=cam["fov"], by=by)
+
     # Scenes (one continuous action, several cameras, a cut list) -----------------------------------------------------
     def scene(self, id: str) -> dict:
         return self._get("scenes", id)
@@ -354,13 +389,20 @@ class Studio:
         return items
 
     def create_asset(self, kind: str, name: str, description: str = "", by: str = "user", request_sheet=False,
-                     **extra) -> dict:
+                     workspace: str | None = None, **extra) -> dict:
         extra = {k: v for k, v in extra.items() if k in ("tags", "parents", "style_id", "key_color", "body", "base")}
         if extra.get("base") not in (None, "skivvies", "dressed"):
             raise StudioError("base is 'skivvies' (a neutral base body for outfits) or 'dressed' (drawn as described)")
         if extra.get("body") is not None:
             extra["body"] = {"height_m": 1.7, "head_scale": 1.0, "build": 1.0, **self._check_body(extra["body"])}
+        scope = self.directors.scope_of(by) if self.directors else None
+        if scope is not None and kind not in scope:
+            raise Forbidden(f"this conversation is in the {'/'.join(scope)} workspace: {kind} items are made in their own "
+                            "workspace")
+        if workspace and workspace not in model.WORKSPACES:
+            raise StudioError(f"workspace is one of {', '.join(model.WORKSPACES)}")
         asset = model.new_asset(kind, name, description, created_by=by, **extra)
+        asset["workspace"] = workspace or next((w for w, ks in model.WORKSPACES.items() if kind in ks), None)
         self.store.put("assets", asset)
         self.bus.publish("asset.created", f"Added {kind} “{asset['name']}” to the library", by, asset_id=asset["id"])
         if request_sheet:
@@ -383,7 +425,7 @@ class Studio:
             raise StudioError(str(e)) from None
 
     def update_asset(self, id: str, changes: dict, by: str = "user") -> dict:
-        allowed = {"name", "description", "tags", "style_id", "key_color", "body", "base", "markers", "model"}
+        allowed = {"name", "description", "tags", "style_id", "key_color", "body", "base", "markers", "model", "plan"}
         with self.lock:
             asset = self.asset(id)
             for k, v in changes.items():
@@ -391,6 +433,12 @@ class Studio:
                     raise StudioError(f"cannot change {k}")
                 if k == "markers":
                     v = self._check_markers(v)
+                if k == "plan":
+                    from . import plans
+                    try:
+                        v = plans.check(v)
+                    except (ValueError, KeyError, TypeError) as e:
+                        raise StudioError(f"floor plan: {e}")
                 if k == "body":
                     v = self._check_body(v)
                 asset[k] = v
