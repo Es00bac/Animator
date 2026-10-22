@@ -428,3 +428,41 @@ class FillMotionTest(unittest.TestCase):
             self.assertTrue(all(b - a <= 2 for a, b in zip([0] + moving, moving)), moving)
             self.assertLessEqual(len([f for f in need if f > 28]), 1)  # still: held
             s.engine.stop()
+
+
+class ReachAndClearTest(unittest.TestCase):
+    def test_reach_puts_the_wrist_on_the_target(self):
+        body = {"height_m": 1.5, "head_scale": 1.0, "build": 0.95}
+        pose = {"root": {"pos": [0, 0, 0], "yaw": -24}, "joints": dict(rig.preset("stand")["joints"])}
+        for target in ([-0.3, 1.1, 0.3], [0.25, 1.3, 0.35], [-0.35, 0.95, 0.15]):
+            arm = rig.reach(pose, body, "r" if target[0] < 0 else "l", target)
+            side = "r" if target[0] < 0 else "l"
+            w = rig.solve({**pose, "joints": {**pose["joints"], **arm}}, body)[f"{side}_wrist"]["pos"]
+            self.assertLess(math.dist(w, target), 0.02, (target, arm))
+
+    def test_fill_motion_keys_sparsely_and_clear_drawings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = server.build(tmp, start_engine=False)
+            bob = s.create_asset("character", "Bob", "courier")
+            shot = _shot(s, seconds=2)
+            cast = s.add_cast(shot["id"], bob["id"], pos=[-1.5, 0, 0])
+            s.walk(shot["id"], cast["id"], 0, 47, [1.5, 0])
+            layer = next(l for l in s.shot(shot["id"])["layers"] if l["kind"] == "cel")
+            s.request_key(shot["id"], layer["id"], 20)
+            r = s.fill_motion(shot["id"], layer["id"], bound=0.03, every=2, key_every=8)
+            jobs = [s.store.get("jobs", j) for j in r["jobs"]]
+            keys = sorted(j["frame"] for j in jobs if j.get("review_class") == "key")
+            tweens = [j for j in jobs if j.get("review_class") == "inbetween"]
+            self.assertTrue(tweens, keys)
+            spaced = sorted(keys[:-1] + [20])  # the planned key at 20 seeds the run after it
+            self.assertTrue(all(b - a >= 4 for a, b in zip(spaced, spaced[1:])), keys)
+            self.assertTrue(all(b - a >= 8 for a, b in zip(spaced, spaced[1:]) if a >= 20), keys)
+            self.assertEqual(keys[-1], max(r["frames"]))   # the run's end is a key: nothing to in-between toward
+            self.assertEqual(keys[0], min(r["frames"]))
+            # Clearing takes the drawings off the x-sheet (except kept frames) and cancels their jobs.
+            out = s.clear_drawings(shot["id"], layer["id"], keep=[20])
+            self.assertIn(keys[0], out["removed"])
+            left = [d["frame"] for d in s.drawings(shot["id"], layer["id"])]
+            self.assertEqual(left, [20])
+            self.assertTrue(all(s.store.get("jobs", j["id"])["status"] == "cancelled" for j in jobs))
+            s.engine.stop()

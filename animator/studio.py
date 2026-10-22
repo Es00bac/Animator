@@ -696,6 +696,28 @@ class Studio:
         self.store.put("drawings", d)
         return d
 
+    def clear_drawings(self, shot_id: str, layer_id: str, frames=None, keep=(), by: str = "user") -> dict:
+        """Take drawings off a cel layer's x-sheet (all, or those at `frames`, except `keep`): after the character was
+        re-animated and those poses no longer match the rig. Pending jobs for them are cancelled; approved pictures
+        stay in the blob store and on their jobs."""
+        shot = self.shot(shot_id)
+        self._layer(shot, layer_id)
+        keep = {int(x) for x in keep}
+        wanted = None if frames is None else {int(x) for x in frames}
+        removed = []
+        for d in self.drawings(shot_id, layer_id):
+            if d["frame"] in keep or (wanted is not None and d["frame"] not in wanted):
+                continue
+            for j in self.store.list("jobs", shot_id=shot_id):
+                if j.get("drawing_id") == d["id"] and j["status"] in ("waiting", "queued", "running", "review"):
+                    self.cancel(j["id"], by)
+            with self.lock:
+                self.store.delete("drawings", d["id"])
+            removed.append(d["frame"])
+        self.bus.publish("drawings.cleared", f"Removed {len(removed)} drawings from the x-sheet", by, shot_id=shot_id,
+                         layer_id=layer_id, frames=removed)
+        return {"removed": sorted(removed)}
+
     def request_key(self, shot_id: str, layer_id: str, f: int, direction: str = "", by: str = "user") -> dict:
         """Queue a key drawing for a cel layer at frame f (replaces any earlier drawing at f on approval)."""
         shot = self.shot(shot_id)
@@ -781,11 +803,12 @@ class Studio:
                 "order": [{"frame": p[0], "between": [p[1], p[2]], "level": p[3]} for p in planned]}
 
     def fill_motion(self, shot_id: str, layer_id: str, bound: float = 0.03, direction: str = "",
-                    by: str = "user", every: int | None = 2) -> dict:
+                    by: str = "user", every: int | None = 2, key_every: int = 8) -> dict:
         """Time a cast member's cel layer from its rig: find every frame where the shown drawing would stray more
         than `bound` (pose error, a fraction of the figure height) from the rig (qa.needed_frames), and plan
         in-betweens there between the approved or planned drawings around them. Fast motion gets ones, slow motion
-        twos or threes, stillness holds. every=2 (default) keeps all motion at least on twos."""
+        twos or threes, stillness holds. every=2 (default) keeps all motion at least on twos. Before the first or
+        after the last drawing, keys go about every `key_every` frames and the frames between become in-betweens."""
         from . import qa
 
         shot = self.shot(shot_id)
@@ -804,15 +827,23 @@ class Studio:
         if not anchors:
             raise StudioError("draw at least one key on this layer first")
         jobs, frames = [], []
+
+        def sparse(run, seed=None, last=False):  # keys every key_every frames; the frames between: in-betweens
+            keys = [] if seed is None else [seed]
+            for f in run:
+                if not keys or f - keys[-1] >= key_every:
+                    keys.append(f)
+            if last and run and keys[-1] != run[-1]:
+                keys.append(run[-1])  # nothing after the run's last frame to in-between toward
+            return keys[1:] if seed is not None else keys
+
         before = [f for f in need if f < anchors[0]]
-        if before:  # frames before the first drawing become keys (nothing to in-between from)
-            for f in before:
-                jobs.append(self.request_key(shot_id, layer_id, f, direction, by)["id"])
-            frames += before
         after = [f for f in need if f > anchors[-1]]
-        for f in after:
+        new_keys = sparse(before) + sparse(after, seed=anchors[-1], last=True)
+        for f in new_keys:  # nothing to in-between from here: draw keys, in-between the rest once they exist
             jobs.append(self.request_key(shot_id, layer_id, f, direction, by)["id"])
-        frames += after
+        frames += new_keys
+        anchors = sorted(set(anchors) | set(new_keys))
         for a, b in zip(anchors, anchors[1:]):
             inside = [f for f in need if a < f < b]
             if inside:

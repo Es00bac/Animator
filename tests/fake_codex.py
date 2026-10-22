@@ -36,6 +36,9 @@ def trace(guide_path):
     return out
 log = os.environ.get("FAKE_CODEX_LOG")
 threads = {}
+if os.environ.get("FAKE_CODEX_ARGV"):  # tests check how workers are started
+    with open(os.environ["FAKE_CODEX_ARGV"], "w") as fh:
+        json.dump(sys.argv[1:], fh)
 
 
 def send(obj):

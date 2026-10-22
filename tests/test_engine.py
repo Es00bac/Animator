@@ -1,6 +1,7 @@
 """Job engine and Codex worker, end to end against the offline fake Codex server. No model quota is used."""
 
 import importlib.util
+import json
 import os
 import tempfile
 import time
@@ -280,6 +281,36 @@ class RemoteWorkerTest(unittest.TestCase):
             self.assertIn("Image 1: Approved front view", side["frozen"]["prompt"])
             self.assertTrue(all(w.host == "otherbox" for w in eng.workers.values()))
             eng.stop()
+
+    def test_workers_are_locked_down_to_image_generation(self):
+        """Plugins, apps, browser and computer use, hooks and web search are off, and so is every MCP server in the
+        host's Codex config (local and remote): a worker may only generate images."""
+        ssh = str(Path(__file__).with_name("fake_ssh.py"))
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "codexhome"
+            home.mkdir()
+            (home / "config.toml").write_text('[mcp_servers.node_repl]\ncommand = "x"\n'
+                                              '[mcp_servers.some-browser]\nurl = "http://127.0.0.1:1"\n')
+            argv = Path(tmp) / "argv.json"
+            env = {"CODEX_HOME": str(home), "FAKE_CODEX_ARGV": str(argv)}
+            old = {k: os.environ.get(k) for k in env}
+            os.environ.update(env)
+            try:
+                for host in (None, "otherbox"):
+                    w = CodexImageWorker(command=FAKE, name="t-1", host=host, ssh_command=ssh)
+                    w.connect()
+                    w.close()
+                    args = json.loads(argv.read_text())
+                    for flag in ("features.plugins=false", "features.computer_use=false", "features.shell_tool=false",
+                                 "features.multi_agent=false", 'web_search="disabled"',
+                                 "mcp_servers.node_repl.enabled=false", "mcp_servers.some-browser.enabled=false"):
+                        self.assertIn(flag, args, host)
+            finally:
+                for k, v in old.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
 
     def test_slot_hosts(self):
         from animator.jobs import slot_host

@@ -69,7 +69,8 @@ policy.
 ## Agents and accounts
 
 - Image workers run `codex app-server` with your ChatGPT sign-in, the model `gpt-6.1-sol` at
-  `max` effort (changeable in Settings) and no shell or sub-agents. API-key variables are removed
+  `max` effort (changeable in Settings) and no shell or sub-agents; your Codex plugins, apps,
+  browser and computer use, hooks, web search and MCP servers are switched off for them. API-key variables are removed
   from every child process, so nothing is ever billed to an API account. Each worker is a process
   of about 1 GB: set `image_workers` to what the machine can hold. No extra worker starts while
   less than `min_free_memory_mb` (default 3000) is available, and idle workers above a lowered

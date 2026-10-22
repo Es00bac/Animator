@@ -526,6 +526,11 @@ tool("fill_motion", "Time a cast member's cel layer from its rig, the way an ani
      "Fast motion gets ones, slow motion twos or threes, stillness holds. Run it after the keys are approved, then "
      "shot_qa to confirm.", {"shot_id": SHOT, "layer_id": LAYER, "bound": NUM(), "direction": DIRECTION},
      ["shot_id", "layer_id"], http=("POST", "/api/shots/{shot_id}/layers/{layer_id}/fill"))
+tool("clear_drawings", "Take drawings off a cast member's cel layer (all, or `frames`, except `keep`) after "
+     "re-animating it, so old poses do not show; pending jobs for them are cancelled and the pictures stay in history.",
+     {"shot_id": SHOT, "layer_id": LAYER, "frames": ARR("Frames to remove (default all)", INT()),
+      "keep": ARR("Frames to keep", INT())}, ["shot_id", "layer_id"],
+     http=("POST", "/api/shots/{shot_id}/layers/{layer_id}/clear"))
 tool("shot_qa", "Measure a shot frame by frame against its rig: per cast layer, drawings and frames per drawing, pose error "
      "percentiles (how far the shown drawing's pose is from the rig's), under-drawn frames (error over pose_bound), "
      "scale (drawn height / rig height) median and spread, and pops (unexplained jumps in position or size between "

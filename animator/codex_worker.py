@@ -3,6 +3,8 @@
 Uses the user's own ChatGPT sign-in. API-key variables are removed from the child
 environment so no API billing can occur, credentials are never read, and the child
 gets no shell, no sub-agents and no approvals: it may only call image generation.
+The user's Codex plugins, apps, browser and computer use, hooks, web search and every
+MCP server named in their config.toml are switched off for workers (LOCKDOWN).
 """
 
 import base64
@@ -10,6 +12,7 @@ import io
 import json
 import os
 import queue
+import re
 import shlex
 import subprocess
 import tarfile
@@ -25,8 +28,36 @@ INSTRUCTIONS = (
 )
 
 
+# Everything a worker could use besides image generation (and looking at images) is switched off. `codex app-server`
+# cannot ignore the user's config.toml, so each MCP server configured there is disabled by name (MCP_NAMES prints only
+# the names; nothing else is read from the file).
+LOCKDOWN = ("features.multi_agent=false", "features.shell_tool=false", "features.unified_exec=false",
+            "features.plugins=false", "features.apps=false", "features.computer_use=false",
+            "features.browser_use=false", "features.browser_use_external=false", "features.in_app_browser=false",
+            "features.hooks=false", "features.tool_suggest=false", "features.skill_search=false",
+            "features.skill_mcp_dependency_install=false", "features.sleep_tool=false", "features.goals=false",
+            'web_search="disabled"')
+MCP_NAMES = ("import os, tomllib\n"
+             "p = os.path.join(os.environ.get('CODEX_HOME') or os.path.expanduser('~/.codex'), 'config.toml')\n"
+             "try:\n    c = tomllib.load(open(p, 'rb'))\nexcept Exception:\n    c = {}\n"
+             "print('\\n'.join(c.get('mcp_servers') or {}))")
+NAME = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
 class CodexError(RuntimeError):
     pass
+
+
+def lockdown_args(mcp_names) -> list:
+    """`-c` overrides for a worker: LOCKDOWN plus `mcp_servers.<name>.enabled=false` for each configured server."""
+    out = []
+    for c in LOCKDOWN:
+        out += ["-c", c]
+    for n in mcp_names:
+        if not NAME.match(n):
+            raise CodexError(f"The Codex MCP server {n!r} cannot be switched off for image workers; rename it")
+        out += ["-c", f"mcp_servers.{n}.enabled=false"]
+    return out
 
 
 class CodexImageWorker:
@@ -53,11 +84,19 @@ class CodexImageWorker:
         self.current = None  # (thread_id, turn_id) while generating
 
     # Process -----------------------------------------------------------------------
+    def _mcp_names(self) -> list:
+        """Names of the MCP servers in the worker host's Codex config (local or over ssh)."""
+        if self.host:
+            out = self._remote("python3 -c " + shlex.quote(MCP_NAMES), timeout=60).decode("utf-8", "replace")
+        else:
+            r = subprocess.run(["python3", "-c", MCP_NAMES], capture_output=True, text=True, timeout=60)
+            out = r.stdout
+        return [n.strip() for n in out.splitlines() if n.strip()]
+
     def _spawn(self):
         env = {k: v for k, v in os.environ.items() if k not in ("OPENAI_API_KEY", "CODEX_API_KEY")}
-        args = [self.command, "app-server", "--listen", "stdio://",
-                "-c", "features.multi_agent=false", "-c", "features.shell_tool=false",
-                "-c", "features.unified_exec=false", *self.extra_args]
+        args = [self.command, "app-server", "--listen", "stdio://", *lockdown_args(self._mcp_names()),
+                *self.extra_args]
         if self.host:
             remote = ["env", "-u", "OPENAI_API_KEY", "-u", "CODEX_API_KEY", *args]
             args = self._ssh_args(" ".join(shlex.quote(a) for a in remote))
@@ -227,7 +266,9 @@ class CodexImageWorker:
             turn = self._request("turn/start", turn_params, timeout=60)["turn"]["id"]
             self.current = (thread, turn)
             image, revised, text = None, "", ""
-            deadline = time.time() + timeout
+            t0 = time.time()
+            deadline = t0 + timeout
+            trace = []  # (seconds into the turn, what Codex started or reported)
             try:
                 while True:
                     if cancel is not None and cancel.is_set():
@@ -235,16 +276,29 @@ class CodexImageWorker:
                         raise CodexError("Cancelled")
                     try:
                         msg = self._get(min(deadline, time.time() + 1.0))
-                    except CodexError:
+                    except CodexError as e:
                         if time.time() < deadline and self.alive():
                             continue
+                        if "stopped responding" in str(e):
+                            steps = ", ".join(f"{what} at {int(t) // 60}:{int(t) % 60:02d}" for t, what in trace[-6:])
+                            raise CodexError(f"Codex stopped responding: no image after {timeout / 60:.0f} min"
+                                             + (f" (it started: {steps})" if steps else " (nothing started)")) from None
                         raise
                     self._answer_server_request(msg)
                     method, p = msg.get("method"), msg.get("params") or {}
                     if method == "item/agentMessage/delta":
                         text = (text + p.get("delta", ""))[-8000:]
-                    elif method == "item/started" and on_event:
-                        on_event("started", (p.get("item") or {}).get("type", ""))
+                    elif method == "item/started":
+                        item = p.get("item") or {}
+                        kind = item.get("type", "")
+                        if kind not in ("userMessage", "agentMessage"):
+                            name = item.get("tool") or item.get("server") or ""
+                            trace.append((time.time() - t0, f"{kind} {name}".strip()))
+                        if on_event:
+                            on_event("started", kind)
+                    elif method == "error":
+                        err = (p.get("error") or {}).get("message") or ""
+                        trace.append((time.time() - t0, "error: " + err[:80] + (" (retrying)" if p.get("willRetry") else "")))
                     elif method == "item/completed":
                         item = p.get("item") or {}
                         if item.get("type") == "imageGeneration":

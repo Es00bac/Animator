@@ -308,6 +308,11 @@ def _inbetweens(s, a, q, b, by):
                              b.get("direction", ""), by, b.get("frames"))
 
 
+@route("POST", "/api/shots/{id}/layers/{lid}/clear")
+def _clear(s, a, q, b, by):
+    return s.clear_drawings(a["id"], a["lid"], b.get("frames"), b.get("keep") or (), by)
+
+
 @route("POST", "/api/shots/{id}/layers/{lid}/fill")
 def _fill(s, a, q, b, by):
     return s.fill_motion(a["id"], a["lid"], float(b.get("bound") or 0.03), b.get("direction", ""), by,

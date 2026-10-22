@@ -313,6 +313,38 @@ def evaluate(keys: list, f: float) -> dict:
     return {"root": root, "joints": joints, "expression": expression}
 
 
+def reach(pose: dict, body: dict | None, side: str, target, joint: str = "wrist", iters: int = 6) -> dict:
+    """Shoulder and elbow angles that put a hand (the `side` "l" or "r" wrist, or hand) at the world point `target`,
+    starting from the pose's current arm and changing it as little as needed: coordinate descent over shoulder flex,
+    spread and twist and elbow flex. Returns {"<side>_shoulder": [x, y, z], "<side>_elbow": [x, 0, 0]}."""
+    sh, el = f"{side}_shoulder", f"{side}_elbow"
+    joints = {k: list(v) for k, v in (pose.get("joints") or {}).items()}
+    vec = list(joints.get(sh, [0, 0, 0])) + [joints.get(el, [0, 0, 0])[0]]
+    limits = [(-60, 175), (-80, 80), (-20, 120), (0, 150)]
+    end = f"{side}_{joint}"
+
+    def err(v):
+        j = {**joints, sh: [v[0], v[1], v[2]], el: [v[3], 0, 0]}
+        p = solve({**pose, "joints": j}, body)[end]["pos"]
+        return sum((p[i] - target[i]) ** 2 for i in range(3)) + 1e-6 * sum((v[i] - vec[i]) ** 2 for i in range(4))
+
+    best = err(vec)
+    step = 16.0
+    for _ in range(iters):
+        improved = True
+        while improved:
+            improved = False
+            for i in range(4):
+                for d in (step, -step):
+                    v = list(vec)
+                    v[i] = min(limits[i][1], max(limits[i][0], v[i] + d))
+                    e = err(v)
+                    if e < best:
+                        vec, best, improved = v, e, True
+        step /= 2
+    return {sh: [round(vec[0], 2), round(vec[1], 2), round(vec[2], 2)], el: [round(vec[3], 2), 0, 0]}
+
+
 def lowest_point(pose: dict, body: dict | None = None) -> float:
     """Height (m) of the lowest point of the mannequin's surface for a pose (bones and head), e.g. to plant feet."""
     world = solve(pose, body)
