@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 
-from animator import framing, compose, guide, rig, server, vector
+from animator import framing, compose, guide, guide_mesh, rig, server, vector
 from animator.store import new_id
 
 BG = (242, 241, 238)
@@ -121,6 +121,18 @@ class GuideTest(StudioCase):
         """Canvas position and depth of a world point on a default guide of SIZE."""
         return guide._camera(shot, f, self.SIZE).project(p)
 
+    def along(self, sc, a, b, t=0.5, f=0, cid=None):
+        """Canvas position a fraction t of the way along the bone from joint a to joint b. The bones are diamonds that
+        come to a point at their joints, so the colors are probed on their bodies."""
+        (ax, ay), (bx, by) = self.screen(sc, a, f, cid), self.screen(sc, b, f, cid)
+        return ax + (bx - ax) * t, ay + (by - ay) * t
+
+    @staticmethod
+    def patch(img, x, y, r=2):
+        """Median color of the square around a canvas position: a facet edge running through it does not matter."""
+        x, y = int(round(x)), int(round(y))
+        return tuple(int(v) for v in np.median(arr(img)[y - r:y + r + 1, x - r:x + r + 1, :3].reshape(-1, 3), axis=0))
+
     def test_joint_colors_follow_pose_at(self):
         sc = self.scene()
         img = guide.render_pose_guide(sc.shot, 0, size=self.SIZE)
@@ -133,15 +145,18 @@ class GuideTest(StudioCase):
         lum = win.mean(axis=2)
         grey = (np.abs(win[..., 0] - win[..., 1]) < 14) & (np.abs(win[..., 1] - win[..., 2]) < 24) & (lum > 95) & (lum < 160)
         self.assertGreater(grey.sum(), 80)  # the gray head surrounds the projected head joint
-        (lx, ly), (rx, ry), (cx, cy) = (self.screen(sc, n) for n in ("l_wrist", "r_wrist", "chest"))
-        left, right, chest = px(img, lx, ly), px(img, rx, ry), px(img, cx, cy)
-        self.assertGreater(left[2] - left[0], 60)    # character-left limbs are blue
-        self.assertGreater(right[0] - right[2], 60)  # character-right limbs are red
-        self.assertGreater(lx, rx)                   # facing the camera, the character's left is on screen right
+        left = self.patch(img, *self.along(sc, "l_shoulder", "l_elbow"))
+        right = self.patch(img, *self.along(sc, "r_shoulder", "r_elbow"))
+        chest = self.patch(img, *self.along(sc, "spine", "chest"))
+        self.assertGreater(left[2] - left[0], 45)     # character-left limbs are blue
+        self.assertGreater(right[0] - right[2], 45)   # character-right limbs are red
         self.assertLess(max(chest) - min(chest), 30)  # the torso is gray
+        self.assertGreater(self.screen(sc, "l_wrist")[0], self.screen(sc, "r_wrist")[0])  # facing the camera, left is screen right
 
-    def face_pixels(self, yaw):
-        """(count, offset in head radii) of the light face-disc pixels over the head for a given body yaw."""
+    def head_view(self, yaw):
+        """A guide with the body turned by `yaw`: (number of light face-disc pixels over the head, their mean offset from
+        the head center in head radii, how far the head reaches right minus left of its center at eye level in pixels:
+        the nose cone sticks out toward the facing direction)."""
         sc = self.scene()
         self.studio.set_pose_key(sc.shot_id, sc.cast["id"], 0, root={"yaw": yaw})
         shot, member = sc.shot, sc.shot["cast"][0]
@@ -149,20 +164,24 @@ class GuideTest(StudioCase):
         head = next(b for b in rig.bones(world, member["body"]) if b["kind"] == "head")
         x, y, z = self.canvas(shot, head["center"])
         r = head["radii"][1] * guide._camera(shot, 0, self.SIZE).focal / z
-        win = arr(guide.render_pose_guide(shot, 0, size=self.SIZE))[int(y - r):int(y + r), int(x - r):int(x + r), :3]
-        lum = win.mean(axis=2)
-        ys, xs = np.nonzero((lum > 190) & (lum < 232) & (win[..., 0] - win[..., 2] >= 6))
-        return len(xs), ((xs.mean() + int(x - r) - x) / r if len(xs) else None)
+        a = arr(guide.render_pose_guide(shot, 0, size=self.SIZE))
+        win = a[int(y - r):int(y + r), int(x - r):int(x + r), :3]
+        ys, xs = np.nonzero((win.mean(axis=2) > 175) & (win[..., 0] - win[..., 2] >= 6))
+        cols = np.nonzero((np.abs(a[int(y) - 3:int(y) + 4, :, :3] - BG).max(axis=2) > 14).any(axis=0))[0]  # above the horizon
+        return len(xs), ((xs.mean() + int(x - r) - x) / r if len(xs) else None), (cols.max() + 1 - x) - (x - cols.min())
 
     def test_face_direction_is_legible(self):
-        (n0, d0), (n90, d90), (nm, dm), (n180, _) = (self.face_pixels(y) for y in (0, 90, -90, 180))
-        self.assertGreater(n0, 60)
-        self.assertLess(abs(d0), 0.2)   # facing the camera: the disc is centered
-        self.assertGreater(n90, 8)
-        self.assertGreater(d90, 0.3)    # yaw 90 faces screen right
-        self.assertGreater(nm, 8)
-        self.assertLess(dm, -0.3)       # yaw -90 faces screen left
-        self.assertLess(n180, 5)        # facing away: no face disc
+        v = {yaw: self.head_view(yaw) for yaw in (0, 45, -45, 90, -90, 135, 180)}
+        self.assertGreater(v[0][0], 60)
+        self.assertLess(abs(v[0][1]), 0.2)  # facing the camera: the disc is centered ...
+        self.assertLess(abs(v[0][2]), 2)    # ... and the nose points at the lens
+        self.assertGreater(v[45][1], 0.3)   # yaw 45 faces screen right: the disc moves that way
+        self.assertLess(v[-45][1], -0.3)
+        self.assertGreater(v[90][2], 3)     # in profile the nose cone points the way the character faces
+        self.assertLess(v[-90][2], -3)
+        self.assertLess(v[135][0], 5)       # facing away: no face disc
+        self.assertLess(v[180][0], 5)
+        self.assertLess(abs(v[180][2]), 2)  # and the nose is hidden behind the head
 
     def test_onion_ghosts(self):
         sc = self.scene()
@@ -172,12 +191,12 @@ class GuideTest(StudioCase):
         same = guide.render_pose_guide(sc.shot, 0, size=self.SIZE, onion=[0])
         self.assertEqual(arr(plain).tolist(), arr(same).tolist())  # the current frame is never ghosted
         self.assertGreater((np.abs(arr(plain) - arr(ghost)).max(axis=2) > 6).sum(), 300)
-        wx, wy = self.screen(sc, "r_wrist", f=12)  # where the waving hand will be
-        before, after = px(plain, wx, wy), px(ghost, wx, wy)
+        wx, wy = self.along(sc, "r_elbow", "r_wrist", f=12)  # where the waving forearm will be
+        before, after = self.patch(plain, wx, wy, 1), self.patch(ghost, wx, wy, 1)
         self.assertLess(max(abs(before[i] - BG[i]) for i in range(3)), 4)
         self.assertGreater(after[0] - after[2], 8)  # a faint red tint ...
         self.assertGreater(min(after), 150)         # ... at about 30 % opacity
-        lx, ly = self.screen(sc, "l_wrist")
+        lx, ly = self.along(sc, "l_shoulder", "l_elbow")
         self.assertEqual(px(plain, lx, ly), px(ghost, lx, ly))  # the current pose is drawn on top
 
     def test_other_cast_ghost_or_hidden(self):
@@ -211,8 +230,9 @@ class GuideTest(StudioCase):
     def test_block_hides_figure_behind_it(self):
         sc = self.scene()
         free = guide.render_pose_guide(sc.shot, 0, size=self.SIZE)
-        ax, ay = self.screen(sc, "l_ankle")
-        self.assertGreater(px(free, ax, ay)[2] - px(free, ax, ay)[0], 60)  # a blue ankle without the table
+        ax, ay = self.along(sc, "l_knee", "l_ankle", 0.45)
+        shin = self.patch(free, ax, ay)
+        self.assertGreater(shin[2] - shin[0], 45)  # a blue shin without the table
         self.studio.add_object(sc.shot_id, "table", "box", pos=[0, 0, 1.6], size=[2, 0.8, 0.7], color="#b08968")
         covered = guide.render_pose_guide(sc.shot, 0, size=self.SIZE)
         self.assertGreater(px(covered, ax, ay)[0] - px(covered, ax, ay)[2], 20)  # the table in front hides the leg
@@ -227,12 +247,14 @@ class GuideTest(StudioCase):
         self.assertEqual((a[0, 0, 3], a[-1, -1, 3]), (0, 0))
         hx, hy = self.screen(sc, "head")
         self.assertEqual(a[int(hy), int(hx), 3], 255)
-        lx, ly = self.screen(sc, "l_wrist")
-        self.assertGreater(a[int(ly), int(lx), 2] - a[int(ly), int(lx), 0], 60)
+        lx, ly = (int(round(v)) for v in self.along(sc, "l_shoulder", "l_elbow"))
+        self.assertEqual(a[ly, lx, 3], 255)
+        self.assertGreater(a[ly, lx, 2] - a[ly, lx, 0], 45)
         self.assertIsNone(guide.render_mannequins(sc.shot, 0, self.SIZE, cast_ids=[]).getbbox())
-        edge = a[(a[..., 3] > 0) & (a[..., 3] < 255)]
-        self.assertGreater(len(edge), 100)                       # antialiased edges ...
-        self.assertGreater(edge[:, :3].sum(axis=1).min(), 150)   # ... without dark fringes
+        part = a[(a[..., 3] >= 64) & (a[..., 3] < 255)]
+        self.assertGreater(len(part), 100)  # antialiased edges ...
+        # ... without dark fringes: a blended edge pixel is never darker than the darkest (outline) pixel of the figure
+        self.assertGreaterEqual(part[:, :3].sum(axis=1).min(), a[a[..., 3] == 255][:, :3].sum(axis=1).min() - 12)
 
     def test_projection_matches_rig(self):
         for cam in (rig.CAMERA_DEFAULT, {"pos": [3, 2, 4], "target": [0, 1, 0], "fov": 50},
@@ -242,6 +264,82 @@ class GuideTest(StudioCase):
                 for a, b in zip(c.project(p), rig.project(cam, p, 800, 600)):
                     self.assertAlmostEqual(a, b, places=6)
 
+    def test_bones_are_octahedral_diamonds(self):
+        """Eight faces; the square cross-section sits 0.22 L from the parent joint, as wide as the bone's radius (at
+        most 0.35 L) and turned with the parent joint."""
+        for radius, half in ((0.05, 0.05), (0.9, 0.35)):
+            tris, normals = guide_mesh.bone_mesh([0, 1, 0], [0, 0, 0], rig.IDENTITY, radius)  # a bone hanging from y = 1
+            self.assertEqual((tris.shape, normals.shape), ((8, 3, 3), (8, 3)))
+            verts = {tuple(round(float(c), 6) for c in v) for t in tris for v in t}
+            self.assertEqual(len(verts), 6)  # the two joints and four corners
+            self.assertLessEqual({(0.0, 1.0, 0.0), (0.0, 0.0, 0.0)}, verts)
+            corners = np.array(sorted(verts - {(0.0, 1.0, 0.0), (0.0, 0.0, 0.0)}))
+            self.assertTrue(np.allclose(corners[:, 1], 0.78))                    # 0.22 of the way from the parent
+            self.assertTrue(np.allclose(np.hypot(corners[:, 0], corners[:, 2]), half))
+            self.assertAlmostEqual(abs(corners[:, 0]).max(), half)               # spanned by the parent's x axis
+            self.assertGreater(((tris.mean(axis=1) - [0, 0.78, 0]) * normals).sum(axis=1).min(), 0)  # faces point outward
+        tris, _ = guide_mesh.bone_mesh([0, 1, 0], [0, 0, 0], rig.rot_y(45), 0.05)  # a parent twisted by 45 degrees
+        twisted = np.array([v for t in tris for v in t if abs(v[1] - 0.78) < 1e-6])
+        self.assertAlmostEqual(abs(twisted[:, 0]).max(), 0.05 * math.cos(math.radians(45)))
+        tris, _ = guide_mesh.bone_mesh([0, 0, 0], [1, 0, 0], rig.IDENTITY, 0.05)  # along the parent's x axis: uses z
+        self.assertTrue(np.allclose(sorted({round(float(v[0]), 6) for t in tris for v in t}), [0, 0.22, 1]))
+
+    def test_depth_shading_runs_along_a_limb_reaching_at_the_lens(self):
+        """Near parts are brighter and far parts darker, so a limb pointing toward or away from the camera shades along
+        its length (a forearm, nearer or farther than the upper arm, against the upper arm's own facets)."""
+        sc = self.scene()
+        self.studio.set_camera3d_key(sc.shot_id, 0, pos=[3.2, 1.7, 4.6], target=[0, 1.0, 0], fov=35)
+        ratio = {}
+        for name, swing in (("toward", 90), ("away", -90)):  # the left arm raised forward / backward
+            self.studio.set_pose_key(sc.shot_id, sc.cast["id"], 0, joints={"l_shoulder": [swing, 0, 0], "l_elbow": [0, 0, 0]})
+            img = guide.render_pose_guide(sc.shot, 0, size=self.SIZE)
+            upper = sum(self.patch(img, *self.along(sc, "l_shoulder", "l_elbow")))
+            ratio[name] = sum(self.patch(img, *self.along(sc, "l_elbow", "l_wrist"))) / upper
+        self.assertGreater(ratio["toward"], 1.06)  # the hand end is nearer: brighter
+        self.assertLess(ratio["away"], 0.94)       # the hand end is farther: darker
+
+    def test_facets_have_edges(self):
+        """Thin darker lines outline every facet: the ridge between a thigh's two visible faces, and its outline."""
+        sc = self.scene()
+        img = arr(guide.render_pose_guide(sc.shot, 0, size=self.SIZE))
+        x, y = self.along(sc, "l_hip", "l_knee")
+        mid = int(round(x))  # the ridge runs down the middle of the thigh, seen from the front
+        row = img[int(round(y)), mid - 14:mid + 15, :3].mean(axis=1)
+        faces = (row[10] + row[11] + row[17] + row[18]) / 4
+        self.assertLess(row[13:17].min(), 0.88 * faces)  # a darker line along the ridge
+        win = img[int(round(y)), mid - 14:mid + 15, :3]
+        thigh = np.nonzero(win[:, 2] - win[:, 0] > 15)[0]  # the blue pixels of the left thigh, outline included
+        self.assertLess(min(row[thigh.min() + 1], row[thigh.max() - 1]), 0.9 * faces)  # and one around the silhouette
+
+    def test_hand_in_front_of_the_face_hides_it(self):
+        """Everything shares one z-buffer: a hand nearer than the head covers the face disc it passes over."""
+        sc = self.scene()
+        free = guide.render_pose_guide(sc.shot, 0, size=self.SIZE)
+        self.studio.set_pose_key(sc.shot_id, sc.cast["id"], 0, joints={"r_shoulder": [60, 0, 0], "r_elbow": [100, -30, 0]})
+        raised = guide.render_pose_guide(sc.shot, 0, size=self.SIZE)
+        for t in (0.5, 0.6):  # along the hand, in front of the face
+            hand = self.patch(raised, *self.along(sc, "r_wrist", "r_hand", t), 1)
+            self.assertGreater(hand[0] - hand[2], 60, f"hand at {t}")
+        self.assertGreater(min(self.patch(free, *self.along(sc, "r_wrist", "r_hand", 0.6), 1)), 200)  # the light disc
+
+    def test_nearer_figure_hides_a_farther_one_whatever_the_cast_order(self):
+        sc = self.scene()
+        near = sc.cast["id"]  # first in the cast, but 1.6 m closer to the camera than Ann, who comes second
+        self.studio.set_pose_key(sc.shot_id, near, 0, root={"pos": [0, 0, 1.6]})
+        far = self.studio.add_cast(sc.shot_id, self.studio.create_asset("character", "Ann")["id"], pos=[0, 0, 0])["id"]
+        shot = sc.shot
+        both = arr(guide.render_pose_guide(shot, 0, size=self.SIZE))
+        alone = arr(guide.render_pose_guide(shot, 0, size=self.SIZE, cast_ids=[near]))
+        solid = np.asarray(guide.render_mannequins(shot, 0, self.SIZE, cast_ids=[near]).getchannel("A")) == 255
+        inner = solid.copy()
+        for dy in range(-3, 4):  # away from the near figure's own outline
+            for dx in range(-3, 4):
+                inner &= np.roll(np.roll(solid, dy, axis=0), dx, axis=1)
+        behind = np.asarray(guide.render_mannequins(shot, 0, self.SIZE, cast_ids=[far]).getchannel("A")) > 0
+        self.assertGreater((behind & inner).sum(), 100)                 # the far figure does stand behind the near one
+        self.assertGreater((np.abs(both - alone).max(axis=2) > 6).sum(), 300)  # and shows where it is not hidden
+        self.assertEqual(both[inner].tolist(), alone[inner].tolist())   # but nothing of it shows through the near one
+
     def test_sizes_speed_and_odd_cameras(self):
         sc = self.scene()
         self.studio.add_object(sc.shot_id, "table", "box", pos=[1.3, 0, 0.6], size=[1.4, 0.75, 0.8])
@@ -249,17 +347,36 @@ class GuideTest(StudioCase):
         for size in ((1024, 1536), (333, 217), (64, 48)):
             self.assertEqual(guide.render_pose_guide(sc.shot, 0, size=size).size, size)
         self.assertRaises(ValueError, guide.render_pose_guide, sc.shot, 0, size=(4, 4))
-        t = time.time()
+        t = time.perf_counter()
         guide.render_pose_guide(sc.shot, 0)  # default 1536x1024, with blocks
-        print(f"\n  pose guide 1536x1024: {time.time() - t:.3f} s")
-        self.assertLess(time.time() - t, 1.5)
+        took = time.perf_counter() - t
+        print(f"\n  pose guide 1536x1024: {took:.3f} s")
+        self.assertLess(took, 0.5)
         for key in ({"pos": [0, 9, 0.01], "target": [0, 0, 0], "fov": 40}, {"pos": [0, -1, 6], "target": [0, 1, 0], "fov": 35},
-                    {"pos": [0.3, 1.4, 1.0], "target": [0, 1.2, 0], "fov": 60}, {"pos": [0, 1.2, -0.3], "target": [0, 1.2, -5], "fov": 60}):
-            self.studio.set_camera3d_key(sc.shot_id, 0, **key)  # top-down, under the floor, close, looking away
+                    {"pos": [0.3, 1.4, 1.0], "target": [0, 1.2, 0], "fov": 60}, {"pos": [0, 1.2, -0.3], "target": [0, 1.2, -5], "fov": 60},
+                    {"pos": [0.02, 1.2, 0.05], "target": [0, 1.2, -5], "fov": 70}, {"pos": [0, 1.65, 0.0], "target": [0, 1.0, 0.2], "fov": 90}):
+            self.studio.set_camera3d_key(sc.shot_id, 0, **key)  # top-down, under the floor, close, looking away, inside the body
             shot = sc.shot
             self.assertEqual(guide.render_pose_guide(shot, 0, size=(256, 170)).size, (256, 170))
             guide.render_layout(shot, 0, (256, 170))
             guide.render_mannequins(shot, 0, (256, 170))
+
+    def test_cutout_guide_speed_with_onion_ghosts(self):
+        """What the studio sends for a drawing: a tight window on a 1024 x 1536 canvas, with faint start / end ghosts."""
+        sc = self.scene(w=1920, h=1080)
+        for f, name in ((6, "crouch"), (12, "run_stride")):
+            self.studio.apply_preset(sc.shot_id, sc.cast["id"], f, name)
+        shot = sc.shot
+        window, size = framing.fit_window(rig.screen_bounds(shot, shot["cast"][0], 0, 1920, 1080))
+        took = {}
+        for name, onion in (("alone", ()), ("with ghosts", (6, 12))):
+            guide.render_pose_guide(shot, 0, size=size, window=window, onion=onion)
+            t = time.perf_counter()
+            guide.render_pose_guide(shot, 0, size=size, window=window, onion=onion)
+            took[name] = time.perf_counter() - t
+        print(f"\n  cut-out guide {size[0]}x{size[1]}: {took['alone']:.3f} s, with two onion ghosts {took['with ghosts']:.3f} s")
+        self.assertLess(took["alone"], 0.5)
+        self.assertLess(took["with ghosts"], 1.5)
 
 
 # Vector shapes ------------------------------------------------------------------------------------

@@ -160,14 +160,14 @@ ellipsoid with its face disc and nose cone.
   (the guide uses a depth buffer; the browser sorts faces far to near).
 - Joint markers in the interface are drawn on top; the image sent to the model has no markers or text.
 
-## Pose guide image (`guide.py`)
+## Pose guide image (`guide.py`, `guide_mesh.py`)
 Light neutral background (#f2f1ee); floor grid every 0.5 m (thin, light gray) to ±12 m with a
 slightly darker horizon-facing fade; layout blocks as flat-shaded light-gray solids with darker
-edges. Mannequin: capsules per bone, sorted far-to-near, flat shaded by depth; torso/center
-gray `#8a8f98`, character-left limbs blue `#3b7bd9`, character-right limbs red `#d9483b`; head an
-ellipsoid in gray with a lighter face disc and a small nose cone toward `facing`. Onion ghosts
-(other frames) are drawn first at ~30 % opacity in desaturated tones. No text in images sent
-to the model.
+edges. The mannequin follows "Mannequin look" above: octahedral bones rasterized with a z-buffer
+(per-pixel depth shading, facet edges from a face-id buffer so hidden edges never show), the head
+ellipsoid ray-cast into the same buffer with a lighter face disc, eyes and a nose cone toward
+`facing`. Onion ghosts (other frames) are drawn first at ~30 % opacity in desaturated tones. No
+text in images sent to the model.
 
 ## API
 `animator/server.py` lists every route; the MCP server wraps the same routes as tools. Mutations

@@ -1,8 +1,9 @@
 """Pose guide, layout guide and mannequin stand-ins drawn from the 3D staging camera.
 
-Follows docs/design.md ("Pose guide image"); the mannequin looks like web/js/rig3d.js. Shapes are
-drawn with Pillow on a 2x/3x supersampled canvas and box-filtered down. The floor tone and grid fade
-are vectorized with numpy. Projection is a vectorizable copy of `rig.project` (same math).
+Follows docs/design.md ("Pose guide image" and "Mannequin look"; the mannequin looks like web/js/rig3d.js). The floor
+and layout blocks are drawn with Pillow on a 2x/3x supersampled canvas that is box-filtered down. The floor tone and
+grid fade are vectorized with numpy. The mannequin (octahedral bones, head ellipsoid) is a triangle mesh rasterized by
+`guide_mesh` into a z-buffer at the same supersampled resolution. Projection is a vectorizable copy of `rig.project`.
 
 Public API:
   render_pose_guide(shot, f, size, cast_ids, onion, others) -> RGB   image sent to the image model
@@ -16,19 +17,17 @@ import math
 import numpy as np
 from PIL import Image, ImageColor, ImageDraw
 
-from . import framing, rig
+from . import framing, guide_mesh, rig
 
 BG = (242, 241, 238)
 FLOOR_FAR = (228, 227, 223)
 GRID = (150, 152, 158)
-COLORS = {"center": (138, 143, 152), "left": (59, 123, 217), "right": (217, 72, 59)}
-GHOST_GRAY = (150, 153, 160)
-FACE = (238, 236, 229)
-NOSE = (70, 70, 75)
 BLOCK_COLOR = (154, 160, 166)
 LIGHT = (-0.406, 0.767, 0.496)  # toward the light: upper left, in front
 GHOST_ALPHA = 0.30
-NEAR = 0.05
+NEAR = guide_mesh.NEAR
+COLORS, GHOST_GRAY, FACE, NOSE = (guide_mesh.COLORS, guide_mesh.GHOST_GRAY, guide_mesh.FACE,
+                                  guide_mesh.NOSE)  # the mannequin palette (see guide_mesh)
 
 
 def _mv(m, v):
@@ -125,23 +124,6 @@ class _Pen:
         r *= self.ss
         self.d.ellipse([x - r, y - r, x + r, y + r], fill=fill)
 
-    def capsule(self, a, b, ra, rb, fill):
-        """Round-capped segment whose radius tapers from ra at a to rb at b (perspective)."""
-        dx, dy = b[0] - a[0], b[1] - a[1]
-        length = math.hypot(dx, dy)
-        if length <= abs(ra - rb) + 1e-6:
-            self.circle(a if ra >= rb else b, max(ra, rb), fill)
-            return
-        ux, uy = dx / length, dy / length
-        s = (ra - rb) / length
-        c = math.sqrt(1 - s * s)
-        n1 = (s * ux - c * uy, s * uy + c * ux)
-        n2 = (s * ux + c * uy, s * uy - c * ux)
-        self.poly([(a[0] + ra * n1[0], a[1] + ra * n1[1]), (b[0] + rb * n1[0], b[1] + rb * n1[1]),
-                   (b[0] + rb * n2[0], b[1] + rb * n2[1]), (a[0] + ra * n2[0], a[1] + ra * n2[1])], fill)
-        self.circle(a, ra, fill)
-        self.circle(b, rb, fill)
-
 
 # Floor ---------------------------------------------------------------------------------------------
 def _floor_image(cam: _Cam, w: int, h: int, ss: int) -> Image.Image:
@@ -216,7 +198,7 @@ class _Block:
         ang = float(o.get("rot_y") or 0)
         self.rot, self.inv = rig.rot_y(ang), rig.rot_y(-ang)
         self.color = _rgb(o.get("color"), BLOCK_COLOR)
-        self.rect = self.near = None
+        self.rect = self.zmin = None
 
     def world(self, p):
         r = _mv(self.rot, p)
@@ -229,10 +211,10 @@ class _Block:
         return self.size[0] / 2, self.size[1] / 2, self.size[2] / 2
 
     def prepare(self, cam: _Cam):
-        """Screen rectangle and nearest distance of the bounding box, to skip blocks that cannot hide a figure."""
+        """Screen rectangle and nearest camera depth of the bounding box, to skip blocks that cannot hide a figure."""
         hx, hy, hz = self.half()
         cs = [cam.to_cam(self.world((sx * hx, y, sz * hz))) for sx in (-1, 1) for sz in (-1, 1) for y in (0, 2 * hy)]
-        self.near = max(0.0, math.dist(cam.pos, self.center()) - math.sqrt(hx * hx + hy * hy + hz * hz))
+        self.zmin = min(c[2] for c in cs)
         if all(c[2] > NEAR for c in cs):
             pts = [cam.screen(c) for c in cs]
             self.rect = (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts))
@@ -374,168 +356,32 @@ def _draw_block(pen: _Pen, cam: _Cam, b: _Block, ew: float):
         pen.poly([(c2[0] + (x - c2[0]) * s + dx, c2[1] + (y - c2[1]) * s + dy) for x, y in pts], _mul(b.color, shade))
 
 
-# Mannequins ----------------------------------------------------------------------------------------
-class _Figure:
-    """One cast member posed at one frame, as drawable primitives."""
-
-    def __init__(self, member: dict, f: float, cam: _Cam, ghost: str | None = None):
-        self.ghost = ghost  # None | "onion" | "gray"
-        self.prims = []
-        body = member.get("body") or {}
-        world = rig.solve(rig.evaluate(member.get("keys") or [], f), body)
-        for item in rig.bones(world, body):
-            p = self._bone(item, cam) if item["kind"] == "bone" else self._head(item, cam, body)
-            if p:
-                self.prims.append(p)
-
-    @staticmethod
-    def _bone(item, cam):
-        pa, pb = cam.project(item["a"]), cam.project(item["b"])
-        if pa is None or pb is None:
-            return None
-        z = (pa[2] + pb[2]) / 2
-        r = item["radius"] * cam.focal
-        return {"kind": "bone", "side": item["side"], "a": pa[:2], "b": pb[:2], "ra": r / pa[2], "rb": r / pb[2],
-                "z": z, "sort": z, "radius": item["radius"],
-                "dist": (math.dist(cam.pos, item["a"]), math.dist(cam.pos, item["b"]))}
-
-    @staticmethod
-    def _head(item, cam, body):
-        center, rot, radii = item["center"], item["rot"], item["radii"]
-        e = _ellipsoid(cam, center, rot, radii)
-        if e is None:
-            return None
-        R, E, Minv = np.array(rot, float), np.array([cam.right, cam.up]), np.linalg.inv(e["M"])
-        c, eye, rr = np.array(center), np.array(cam.pos), np.array(radii)
-
-        def to2(world_pts, hidden=None):
-            d = E @ (world_pts - c[:, None])
-            if hidden is not None and hidden.any():  # points behind the limb slide onto the silhouette
-                q = Minv @ d
-                q[:, hidden] /= np.maximum(np.linalg.norm(q[:, hidden], axis=0), 1e-6)
-                d = e["M"] @ q
-            return [(e["c2"][0] + x * e["k"], e["c2"][1] - y * e["k"]) for x, y in d.T]
-
-        def facing_camera(local_dir, world_pt):
-            n = R @ (local_dir / rr)
-            return float(n @ (eye - world_pt)) / (np.linalg.norm(n) * np.linalg.norm(eye - world_pt) or 1)
-
-        th = math.radians(36)  # the face disc: a cap of the head surface around the facing direction
-        phi = np.linspace(0, 2 * np.pi, 30, endpoint=False)
-        u = np.stack([math.sin(th) * np.cos(phi), math.sin(th) * np.sin(phi), np.full_like(phi, math.cos(th))])
-        world = c[:, None] + R @ (u * rr[:, None])
-        hidden = ((R @ (u / rr[:, None])) * (eye[:, None] - world)).sum(0) <= 0
-        face = None if hidden.all() else to2(world, hidden)
-        toward = float(np.array(item["facing"]) @ (eye - c)) / (np.linalg.norm(eye - c) or 1)
-        nose = None
-        if toward > -0.35:  # a small cone from the face surface out along the facing direction
-            ring, ang = 0.17 * min(rr[0], rr[1]), np.linspace(0, 2 * np.pi, 10, endpoint=False)
-            loc = np.concatenate([np.stack([ring * np.cos(ang), ring * np.sin(ang), np.full_like(ang, 0.93 * rr[2])]),
-                                  [[0.0], [0.0], [1.38 * rr[2]]]], axis=1)
-            nose = _hull(to2(c[:, None] + R @ loc))
-        eyes = []
-        for sx in (-1, 1):  # two small dots on the face where it is turned toward the camera
-            ue = np.array([sx * 0.33, 0.14, 0.93])
-            ue /= np.linalg.norm(ue)
-            we = c + R @ (ue * rr)
-            if facing_camera(ue, we) > 0.08:
-                eyes.append((*to2(we[:, None])[0], 0.07 * rr[0] * e["k"]))
-        dc = math.dist(cam.pos, center)
-        return {"kind": "head", "side": "center", "sil": e["pts"], "face": face, "nose": nose, "eyes": eyes,
-                "toward": toward, "z": e["z"], "sort": e["z"] - 0.08 * float(body.get("height_m", 1.7)),
-                "radius": max(radii), "a": e["c2"], "b": e["c2"], "dist": (dc, dc)}
-
-
-def _paint(pen: _Pen, fig: _Figure, p: dict, ew: float):
-    shade = max(0.75, min(1.1, 1.25 - p["z"] * 0.06))  # nearer is brighter, as in rig3d.js
-    base = GHOST_GRAY if fig.ghost == "gray" else COLORS[p["side"]]
-    if fig.ghost == "onion":
-        m = sum(base) / 3
-        base = tuple((c + m) / 2 for c in base)
-    fill = _mul(base, shade)
-    edge = _mul(fill, 0.55)
-    if p["kind"] == "bone":
-        ra, rb = max(0.75, p["ra"]), max(0.75, p["rb"])
-        pen.capsule(p["a"], p["b"], ra + ew, rb + ew, edge)
-        pen.capsule(p["a"], p["b"], ra, rb, fill)
-        return
-    nose_col = _mul(NOSE, min(1.0, shade))
-    if p["nose"] and p["toward"] < 0:
-        pen.poly(p["nose"], nose_col)  # behind the head: only what sticks out past the silhouette shows
-    pen.line(p["sil"] + p["sil"][:2], edge, 2 * ew)
-    pen.poly(p["sil"], fill)
-    if p["face"]:
-        pen.poly(p["face"], _mul(FACE, min(1.0, shade) * (0.8 if fig.ghost == "gray" else 1.0)))
-    for ex, ey, er in p["eyes"]:
-        pen.circle((ex, ey), max(0.9, er), nose_col)
-    if p["nose"] and p["toward"] >= 0:
-        pen.poly(p["nose"], nose_col)
-
-
 def _clip_box(box, x0, y0, x1, y1):
     """Integer pixel box covering `box`, clipped to [x0, x1) x [y0, y1); None when empty."""
     b = (max(x0, int(box[0])), max(y0, int(box[1])), min(x1, math.ceil(box[2])), min(y1, math.ceil(box[3])))
     return b if b[2] > b[0] and b[3] > b[1] else None
 
 
-def _bounds(prims, pad):
-    pts = []
-    for p in prims:
-        if p["kind"] == "bone":
-            r = max(p["ra"], p["rb"])
-            pts += [(p["a"][0] - r, p["a"][1] - r), (p["a"][0] + r, p["a"][1] + r),
-                    (p["b"][0] - r, p["b"][1] - r), (p["b"][0] + r, p["b"][1] + r)]
-        else:
-            pts += p["sil"] + (p["nose"] or [])
-    if not pts:
-        return None
-    xs, ys = zip(*pts)
-    return min(xs) - pad, min(ys) - pad, max(xs) + pad, max(ys) + pad
-
-
-def _draw_figure(target: Image.Image, ss: int, origin, fig: _Figure, ew: float, solids, cam: _Cam):
-    """Paint a figure far to near onto `target` (supersampled, top-left at `origin` in 1x px).
-
-    A primitive is painted into its own layer when a layout block might hide part of it; pixels whose
-    camera ray enters a block before reaching the primitive are left unpainted.
-    """
-    pen = _Pen(target, ss, origin[0] * ss, origin[1] * ss)
-    for p in sorted(fig.prims, key=lambda q: -q["sort"]):
-        box = _bounds([p], ew + 2)
-        near = [b for b in solids if b.near < max(p["dist"]) and (b.rect is None or (
-            b.rect[0] < box[2] and b.rect[2] > box[0] and b.rect[1] < box[3] and b.rect[3] > box[1]))]
-        if not near:
-            _paint(pen, fig, p, ew)
-            continue
-        region = _clip_box(box, origin[0], origin[1], origin[0] + target.width // ss, origin[1] + target.height // ss)
-        if region is None:
-            continue
-        x0, y0, x1, y1 = region
-        layer = Image.new("RGBA", ((x1 - x0) * ss, (y1 - y0) * ss), (0, 0, 0, 0))
-        _paint(_Pen(layer, ss, x0 * ss, y0 * ss), fig, p, ew)
-        gy, gx = np.mgrid[y0:y1, x0:x1]  # camera rays at 1x; the hidden mask is upsampled smoothly
-        px, py = gx.ravel() + 0.5, gy.ravel() + 0.5
-        ax, ay = p["a"]
-        bx, by = p["b"]
-        span = (bx - ax) ** 2 + (by - ay) ** 2
-        s = np.clip(((px - ax) * (bx - ax) + (py - ay) * (by - ay)) / span, 0, 1) if span > 1e-6 else 0.0
-        dist = p["dist"][0] + (p["dist"][1] - p["dist"][0]) * s
-        rays = cam.rays(px, py)
-        hit = np.full(len(px), np.inf)
-        for b in near:
-            hit = np.minimum(hit, b.entry(cam.pos, rays))
-        hidden = (hit < dist - 0.6 * p["radius"]).reshape(y1 - y0, x1 - x0)
-        alpha = layer.getchannel("A")
-        if hidden.any():
-            soft = Image.fromarray(hidden.astype(np.uint8) * 255).resize(layer.size, Image.BILINEAR)
-            alpha = Image.fromarray(np.where(np.asarray(soft) < 128, np.asarray(alpha), 0).astype(np.uint8))
-        target.paste(layer, (x0 * ss - pen.ox, y0 * ss - pen.oy), alpha)
-
-
 # Rendering -----------------------------------------------------------------------------------------
 def _camera(shot, f, size, window=None):
     frame = (int(shot.get("width", 1920)), int(shot.get("height", 1080)))
     return _Cam(rig.camera_at(shot, f), int(size[0]), int(size[1]), frame, window)
+
+
+def _figure_box(figs, cam, pad, x0, y0, x1, y1):
+    """Integer pixel box (1x) covering the figures with `pad` around them, clipped to [x0, x1) x [y0, y1); or None."""
+    boxes = [b for b in (fg.bounds(cam) for fg in figs) if b]
+    if not boxes:
+        return None
+    return _clip_box((min(b[0] for b in boxes) - pad, min(b[1] for b in boxes) - pad,
+                      max(b[2] for b in boxes) + pad, max(b[3] for b in boxes) + pad), x0, y0, x1, y1)
+
+
+def _render_figures(figs, cam: _Cam, ss: int, ew: float, region, solids=(), opacity: float = 1.0):
+    """The figures rasterized (they share one z-buffer) over `region` of the image, supersampled: an RGBA picture to
+    paste with itself as the mask, or None. Layout blocks hide what is behind them; opacity < 1 draws faintly."""
+    line = max(2, min(4, round(ew * ss)))
+    return guide_mesh.render(figs, cam, ss, region, line, solids, opacity) if region else None
 
 
 def _render(shot, f, size, figures, floor, blocks, transparent=False, cam=None):
@@ -545,40 +391,28 @@ def _render(shot, f, size, figures, floor, blocks, transparent=False, cam=None):
     ss = 3 if w * h <= 800_000 else 2
     cam = cam or _camera(shot, f, size)
     ew = max(1.0, 1.3 * w / 1536)
+    if transparent:  # the figures alone: nothing to paste them on
+        region = _figure_box(figures, cam, ew + 3, 0, 0, w, h)
+        drawn = _render_figures(figures, cam, ss, ew, region)
+        full = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        if drawn is not None:
+            full.paste(drawn.reduce(ss), region[:2])
+        return full
     solids = _block_order([_Block(o) for o in (shot.get("objects") or [])], cam) if blocks else []
     for b in solids:
         b.prepare(cam)
-    if transparent:
-        box = _bounds([p for fg in figures for p in fg.prims], ew + 3)
-        region = _clip_box(box, 0, 0, w, h) if box else None
-        if region is None:
-            return Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        origin = region[:2]
-        canvas = Image.new("RGBA", ((region[2] - region[0]) * ss, (region[3] - region[1]) * ss), (0, 0, 0, 0))
-    else:
-        base = _floor_image(cam, w, h, ss) if floor else Image.new("RGB", (w, h), BG)
-        canvas, origin = base.resize((w * ss, h * ss), Image.NEAREST), (0, 0)
+    base = _floor_image(cam, w, h, ss) if floor else Image.new("RGB", (w, h), BG)
+    canvas = base.resize((w * ss, h * ss), Image.NEAREST)
     pen = _Pen(canvas, ss)
     for b in solids:
         _draw_block(pen, cam, b, ew)
-    for fg in figures:
-        if fg.ghost is None:
-            _draw_figure(canvas, ss, origin, fg, ew, solids, cam)
-            continue
-        box = _bounds(fg.prims, ew + 3)
-        region = _clip_box(box, 0, 0, w, h) if box else None
-        if region is None:
-            continue
-        layer = Image.new("RGBA", ((region[2] - region[0]) * ss, (region[3] - region[1]) * ss), (0, 0, 0, 0))
-        _draw_figure(layer, ss, region[:2], fg, ew, solids, cam)
-        faint = layer.getchannel("A").point(lambda a: int(a * GHOST_ALPHA + 0.5))
-        canvas.paste(layer.convert("RGB"), (region[0] * ss, region[1] * ss), faint)
-    out = canvas.reduce(ss)
-    if transparent:
-        full = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        full.paste(out, origin)
-        return full
-    return out
+    solid = [fg for fg in figures if not fg.ghost]
+    for group, opacity in [([fg], GHOST_ALPHA) for fg in figures if fg.ghost] + [(solid, 1.0)]:  # faint ghosts first
+        region = _figure_box(group, cam, ew + 3, 0, 0, w, h)
+        drawn = _render_figures(group, cam, ss, ew, region, solids, opacity)
+        if drawn is not None:
+            canvas.paste(drawn, (region[0] * ss, region[1] * ss), drawn)
+    return canvas.reduce(ss)
 
 
 def _cast(shot, cast_ids):
@@ -600,11 +434,11 @@ def render_pose_guide(shot: dict, f: float, size=(1536, 1024), cast_ids=None, on
     cam = _camera(shot, f, size, window)
     figures = []
     if others == "ghost":
-        figures += [_Figure(c, f, cam, "gray") for c in rest]
+        figures += [guide_mesh.Figure(c, f, cam, "gray") for c in rest]
     for of in onion or ():
         if of != f:
-            figures += [_Figure(c, of, cam, "onion") for c in chosen]
-    figures += [_Figure(c, f, cam) for c in chosen]
+            figures += [guide_mesh.Figure(c, of, cam, "onion") for c in chosen]
+    figures += [guide_mesh.Figure(c, f, cam) for c in chosen]
     return _render(shot, f, size, figures, floor=True, blocks=True, cam=cam)
 
 
@@ -617,8 +451,8 @@ def render_mannequins(shot: dict, f: float, size=(1536, 1024), cast_ids=None, wi
     """The mannequins alone on a transparent background (RGBA): stand-ins for undrawn cels."""
     chosen, _ = _cast(shot, cast_ids)
     cam = _camera(shot, f, size, window)
-    return _render(shot, f, size, [_Figure(c, f, cam) for c in chosen], floor=False, blocks=False, transparent=True,
-                   cam=cam)
+    figures = [guide_mesh.Figure(c, f, cam) for c in chosen]
+    return _render(shot, f, size, figures, floor=False, blocks=False, transparent=True, cam=cam)
 
 
 def block_bounds(shot: dict, obj: dict, f: float, W: int, H: int):

@@ -1,0 +1,476 @@
+"""Octahedral-bone mannequin for the pose guide: mesh, z-buffer rasterizer and shading (numpy only).
+
+Implements docs/design.md ("Mannequin look"). A figure is a list of triangles (eight per bone: a "diamond") plus the
+head ellipsoid, which is ray-cast analytically. `render` rasterizes figures into one z-buffer at the supersampled
+resolution, shades every visible pixel from its face (flat light) and its depth, and darkens the pixels where the
+visible face changes, so a hidden edge never shows. Layout blocks hide figure pixels by ray casting.
+"""
+
+import math
+
+import numpy as np
+from PIL import Image
+
+from . import rig
+
+NEAR = 0.05
+COLORS = {"center": (138, 143, 152), "left": (59, 123, 217), "right": (217, 72, 59)}
+GHOST_GRAY = (150, 153, 160)
+FACE = (238, 236, 229)
+NOSE = (70, 70, 75)
+EDGE = 0.55          # facet edges are this fraction of the face color
+SQUARE_AT = 0.22     # the bone's square cross-section sits this far from the parent joint (fraction of the length)
+SQUARE_MAX = 0.35    # and is at most this fraction of the length (half-width)
+DISC = math.cos(math.radians(36))  # the face disc: a cap of the head surface around the facing direction
+EYES = [tuple(float(c) for c in np.array(v) / np.linalg.norm(v)) for v in ((-0.33, 0.14, 0.93), (0.33, 0.14, 0.93))]
+EYE_R2 = 0.085 ** 2
+
+
+def light_dir(cam) -> np.ndarray:
+    """Unit vector toward the light: above and to the left of the camera."""
+    v = -np.array(cam.fwd) + 0.6 * np.array(cam.up) - 0.35 * np.array(cam.right)
+    return v / np.linalg.norm(v)
+
+
+def depth_factor(z, zmin, zinv):
+    """Near parts brighter, far parts darker: 1.18 at the figure's nearest vertex, 0.68 at 0.6 m or more behind it."""
+    return 1.18 - 0.5 * np.clip((z - zmin) * zinv, 0.0, 1.0)
+
+
+def _lit(normals, light):
+    return 0.55 + 0.45 * np.maximum(0.0, normals @ light)
+
+
+def _outward(tris, inside):
+    """Unit normals of triangles, flipped to point away from the point `inside`."""
+    n = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+    n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
+    n[(n * (tris.mean(axis=1) - inside)).sum(axis=1) < 0] *= -1
+    return n
+
+
+def bone_mesh(p, c, rot, radius):
+    """The eight triangles of the octahedral bone from joint p to joint c with their outward unit normals.
+
+    The square cross-section is centered 0.22 L from p and spanned by the parent's world x axis (made perpendicular
+    to the bone), so it follows the parent's twist. Returns None for a zero-length bone.
+    """
+    p, c, rot = np.asarray(p, float), np.asarray(c, float), np.asarray(rot, float)
+    v = c - p
+    length = float(np.linalg.norm(v))
+    if length < 1e-9:
+        return None
+    d = v / length
+    a = None
+    for axis in (rot[:, 0], rot[:, 2], np.array([0.0, 1.0, 0.0])):  # the parent's x, then z axis if that degenerates
+        t = axis - d * (axis @ d)
+        if np.linalg.norm(t) > 1e-4:
+            a = t / np.linalg.norm(t)
+            break
+    b = np.cross(d, a)
+    w = min(float(radius), SQUARE_MAX * length)
+    s = p + SQUARE_AT * length * d
+    q = np.array([s + w * a, s + w * b, s - w * a, s - w * b])
+    tris = np.array([t for i in range(4) for t in ((p, q[i], q[(i + 1) % 4]), (c, q[(i + 1) % 4], q[i]))])
+    return tris, _outward(tris, s)
+
+
+class _Head:
+    """The head ellipsoid in its local unit-sphere space, where camera rays are easy to intersect with it."""
+
+    def __init__(self, item, cam):
+        self.R = np.array(item["rot"], float)
+        self.c = np.array(item["center"], float)
+        self.r = np.array(item["radii"], float)
+        rt = self.R.T
+        self.O = rt @ (np.array(cam.pos) - self.c) / self.r  # camera and ray basis in local, unit-sphere coordinates
+        self.Ar, self.Br, self.Fr = (rt @ np.array(v) / self.r for v in (cam.right, cam.up, cam.fwd))
+        self.cc = float(self.O @ self.O) - 1.0  # > 0: the camera is outside the head
+        self.box = self._box(cam)
+
+    def _box(self, cam):
+        """Screen bounding box (1x px) of the projected ellipsoid, from the tangent lines of its silhouette conic."""
+        if self.cc <= 0:
+            return None
+        basis = np.array([cam.right, cam.up, cam.fwd])
+        rc = basis @ self.R
+        cz = basis @ (self.c - np.array(cam.pos))
+        n = rc @ np.diag(self.r ** 2) @ rc.T - np.outer(cz, cz)
+        if n[2, 2] >= -1e-9:
+            return None
+        out = []
+        for i, sign, centre in ((0, 1.0, cam.cx), (1, -1.0, cam.cy)):
+            disc = n[i, 2] ** 2 - n[i, i] * n[2, 2]
+            if disc < 0:
+                return None
+            roots = [cam.focal * (n[i, 2] + e * math.sqrt(disc)) / n[2, 2] for e in (-1, 1)]
+            out += sorted(centre + sign * r for r in roots)
+        return out[0], out[2], out[1], out[3]
+
+    def shading_vectors(self, light):
+        """For a light: the weights that turn a local surface point into n . l (up to |s / r|), and 1 / radii."""
+        return [float(v) for v in (self.R.T @ light) / self.r], [float(v) for v in 1.0 / self.r]
+
+
+class Figure:
+    """One cast member posed at one frame and seen from `cam` (a guide._Cam): bone triangles and a head ellipsoid."""
+
+    def __init__(self, member, f, cam, ghost=None):
+        body = member.get("body") or {}
+        self.ghost = ghost  # None | "onion" | "gray"
+        self.height = float(body.get("height_m", 1.7))
+        self.head = self.base = None
+        self.nose_color = np.array(NOSE, np.float32)
+        self.face = np.array(FACE, np.float32) * (0.8 if ghost == "gray" else 1.0)
+        world = rig.solve(rig.evaluate(member.get("keys") or [], f), body)
+        light = light_dir(cam)
+        verts, tri_face, face_col, nrms, nose = [], [], [], [], None
+        for item in rig.bones(world, body):
+            if item["kind"] == "bone":
+                m = bone_mesh(item["a"], item["b"], world[rig.JOINT_INDEX[item["joint"]][1]]["rot"], item["radius"])
+                if m:
+                    verts.append(m[0])
+                    nrms.append(m[1])
+                    face_col.append(self._tone(item["side"]) * _lit(m[1], light)[:, None])
+                    tri_face.append(len(tri_face) * 8 + np.arange(8))  # every face has its own color and edges
+            else:
+                self.head, nose = _Head(item, cam), self._nose(item)
+                self.base = self._tone("center")
+        self.nose_face, self.head_face = 8 * len(tri_face), 8 * len(tri_face) + 1  # faces after the bones' faces
+        self.nfaces = self.head_face + 1
+        if nose:  # the nose is a single flat face: no edges inside it
+            verts.append(nose[0])
+            nrms.append(nose[1])
+            tri_face.append(np.full(len(nose[0]), self.nose_face))
+        self.face_col = np.zeros((self.nfaces, 3), np.float32)
+        if face_col:
+            self.face_col[:self.nose_face] = np.concatenate(face_col)
+        self.face_col[self.nose_face] = self.nose_color * 0.85
+        self.verts = np.concatenate(verts) if verts else np.zeros((0, 3, 3))
+        self.normals = np.concatenate(nrms) if nrms else np.zeros((0, 3))
+        self.tri_face = np.concatenate(tri_face) if tri_face else np.zeros(0, int)
+        self._camera_space(cam)
+
+    def _tone(self, side):
+        base = np.array(GHOST_GRAY if self.ghost == "gray" else COLORS[side], np.float32)
+        return (base + base.mean()) / 2 if self.ghost == "onion" else base
+
+    @staticmethod
+    def _nose(item, sides=8):
+        """A small cone from just inside the face surface out along the facing direction (local +z)."""
+        r, rot, c = np.array(item["radii"], float), np.array(item["rot"], float), np.array(item["center"], float)
+        ring = 0.17 * min(r[0], r[1])
+        ang = np.linspace(0, 2 * np.pi, sides, endpoint=False)
+        base = c + np.stack([ring * np.cos(ang), ring * np.sin(ang), np.full(sides, 0.93 * r[2])], axis=1) @ rot.T
+        apex = c + rot @ np.array([0.0, 0.0, 1.38 * r[2]])
+        tris = np.array([(apex, base[i], base[(i + 1) % sides]) for i in range(sides)])
+        return tris, _outward(tris, c + rot @ np.array([0.0, 0.0, 0.93 * r[2]]))
+
+    def _camera_space(self, cam):
+        """Camera-space triangles that face the camera, clipped to the near plane: `ctri` and their source index `src`.
+
+        Also the depth range of the figure (`zmin`, `zinv`) that the depth shading is relative to."""
+        rel = self.verts - np.array(cam.pos)
+        cs = rel @ np.array([cam.right, cam.up, cam.fwd]).T  # (T, 3, 3): x right, y up, z depth
+        z = cs[..., 2]
+        ahead = z[z > NEAR]
+        self.zmin = float(ahead.min()) if len(ahead) else 0.0
+        self.zinv = 1.0 / max(float(ahead.max() - ahead.min()) if len(ahead) else 0.0, 0.6)
+        self.zfar = float(z.max()) if z.size else 0.0  # the farthest camera depth anything of the figure reaches
+        if self.head:
+            self.zfar = max(self.zfar, float(np.array(cam.fwd) @ (self.head.c - np.array(cam.pos)) + self.head.r.max()))
+        front = ((-rel[:, 0]) * self.normals).sum(axis=1) > 0
+        n_in = (z > NEAR).sum(axis=1)
+        whole = front & (n_in == 3)
+        keep, src = [cs[whole]], [np.flatnonzero(whole)]
+        for t in np.flatnonzero(front & (n_in > 0) & (n_in < 3)):  # straddles the near plane: clip the polygon
+            poly = []
+            for i in range(3):
+                a, b = cs[t, i], cs[t, (i + 1) % 3]
+                if a[2] > NEAR:
+                    poly.append(a)
+                if (a[2] > NEAR) != (b[2] > NEAR):
+                    poly.append(a + (b - a) * ((NEAR - a[2]) / (b[2] - a[2])))
+            for i in range(1, len(poly) - 1):
+                keep.append(np.array([poly[0], poly[i], poly[i + 1]])[None])
+                src.append(np.array([t]))
+        self.ctri = np.concatenate(keep)
+        self.src = np.concatenate(src)
+
+    def bounds(self, cam):
+        """(x0, y0, x1, y1) in 1x px covering everything drawn, or None."""
+        boxes = []
+        if len(self.ctri):
+            k = cam.focal / self.ctri[..., 2]
+            u, v = cam.cx + self.ctri[..., 0] * k, cam.cy - self.ctri[..., 1] * k
+            boxes.append((u.min(), v.min(), u.max(), v.max()))
+        if self.head and self.head.box:
+            boxes.append(self.head.box)
+        if not boxes:
+            return None
+        return min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes)
+
+
+# Rasterizer ----------------------------------------------------------------------------------------
+def _rows(u, v, ylo, yhi, w):
+    """For every triangle, the covered pixel span [j0, j1) of each of its rows (centers at j + 0.5), as flat arrays."""
+    nrows = np.maximum(yhi - ylo, 0)
+    start = np.cumsum(nrows) - nrows
+    tri = np.repeat(np.arange(len(nrows)), nrows)
+    yc = ylo[tri] + (np.arange(len(tri)) - start[tri]) + 0.5
+    xl = np.full(len(tri), np.inf)
+    xr = np.full(len(tri), -np.inf)
+    for e in range(3):
+        a, b = e, (e + 1) % 3
+        ax, ay, bx, by = u[tri, a], v[tri, a], u[tri, b], v[tri, b]
+        dy = by - ay
+        cross = (yc >= np.minimum(ay, by)) & (yc < np.maximum(ay, by))
+        x = ax + (yc - ay) * (bx - ax) / np.where(dy == 0, 1.0, dy)
+        xl, xr = np.where(cross, np.minimum(xl, x), xl), np.where(cross, np.maximum(xr, x), xr)
+    j0 = np.ceil(xl - 0.5 - 1e-6)
+    j1 = np.ceil(xr - 0.5 + 1e-6)
+    empty = ~((xr >= xl) & (j1 > j0))
+    j0 = np.where(empty, w, np.clip(j0, 0, w)).astype(np.int32)  # empty rows: j0 > j1, so they never widen a box
+    j1 = np.where(empty, 0, np.clip(j1, 0, w)).astype(np.int32)
+    return nrows, start, yc, j0, j1
+
+
+def _raster(zb, ib, u, v, iz, ids, ylo, yhi, w):
+    """Draw triangles (screen x, y in `u`, `v`, inverse depth `iz`, face ids; rows ylo..yhi) into the z-buffer."""
+    nrows, start, yc, j0, j1 = _rows(u, v, ylo, yhi, w)
+    x0, y0 = u[:, 0], v[:, 0]
+    dx1, dy1, dx2, dy2 = u[:, 1] - x0, v[:, 1] - y0, u[:, 2] - x0, v[:, 2] - y0
+    area = dx1 * dy2 - dx2 * dy1
+    d1, d2 = iz[:, 1] - iz[:, 0], iz[:, 2] - iz[:, 0]
+    ok = np.abs(area) > 0.02  # thinner slivers cover no pixel
+    area = np.where(ok, area, 1.0)
+    pa, pb = (d1 * dy2 - d2 * dy1) / area, (d2 * dx1 - d1 * dx2) / area  # inverse depth is linear on the screen
+    idt = ib.dtype.type
+    for t in np.flatnonzero(ok & (nrows > 0)):
+        s, e = start[t], start[t] + nrows[t]
+        step = 40 if nrows[t] > 120 else nrows[t]  # long slivers go in strips so their boxes stay tight
+        for a in range(s, e, step):
+            b = min(a + step, e)
+            r0, r1 = j0[a:b], j1[a:b]
+            lo, hi = int(r0.min()), int(r1.max())
+            if hi <= lo:
+                continue
+            cols = np.arange(lo, hi, dtype=np.int32)
+            ys = int(ylo[t] + a - s)
+            zr = (iz[t, 0] + pb[t] * (yc[a:b] - y0[t])).astype(np.float32)
+            zc = (pa[t] * (cols + 0.5 - x0[t])).astype(np.float32)
+            z = zr[:, None] + zc[None, :]
+            zs = zb[ys:ys + b - a, lo:hi]
+            win = (cols >= r0[:, None]) & (cols < r1[:, None]) & (z > zs)
+            np.copyto(zs, z, where=win)
+            np.copyto(ib[ys:ys + b - a, lo:hi], idt(ids[t]), where=win)
+
+
+def _raster_head(zb, ib, h, cam, ss, ox, oy, slot):
+    """Ray-cast the head ellipsoid into the z-buffer: the ray parameter is the camera depth."""
+    if h.box is None:
+        return
+    height, width = zb.shape
+    c0, c1 = max(0, math.floor(h.box[0] * ss - ox)), min(width, math.ceil(h.box[2] * ss - ox))
+    r0, r1 = max(0, math.floor(h.box[1] * ss - oy)), min(height, math.ceil(h.box[3] * ss - oy))
+    if c1 <= c0 or r1 <= r0:
+        return
+    f = np.float32
+    dx = (((ox + np.arange(c0, c1) + 0.5) / ss - cam.cx) / cam.focal).astype(f)
+    dy = (-((oy + np.arange(r0, r1) + 0.5) / ss - cam.cy) / cam.focal).astype(f)
+    ar, br, fr, o = h.Ar, h.Br, h.Fr, h.O
+    # |o + t (dx ar + dy br + fr)|^2 = 1 is a t^2 + 2 b t + cc = 0, with a and b quadratic and linear in (dx, dy)
+    a = (dx * dx * f(ar @ ar))[None, :] + (f(2 * (ar @ br)) * dy + f(2 * (ar @ fr)))[:, None] * dx[None, :] \
+        + (dy * dy * f(br @ br) + f(2 * (br @ fr)) * dy + f(fr @ fr))[:, None]
+    b = (dx * f(o @ ar))[None, :] + (dy * f(o @ br) + f(o @ fr))[:, None]
+    disc = b * b - a * f(h.cc)
+    t = (-b - np.sqrt(np.maximum(disc, f(0)))) / a
+    hit = (disc > 0) & (t > NEAR)
+    inv = f(1) / np.where(hit, t, f(1))
+    zs = zb[r0:r1, c0:c1]
+    win = hit & (inv > zs)
+    np.copyto(zs, inv, where=win)
+    np.copyto(ib[r0:r1, c0:c1], ib.dtype.type(slot), where=win)
+
+
+# Edges, occlusion and shading ----------------------------------------------------------------------
+def _grow(m):
+    """4-neighborhood dilation of a boolean mask."""
+    out = m.copy()
+    out[:, 1:] |= m[:, :-1]
+    out[:, :-1] |= m[:, 1:]
+    out[1:] |= m[:-1]
+    out[:-1] |= m[1:]
+    return out
+
+
+def _edges(g, width):
+    """Pixels on a facet or silhouette line. g holds the visible face (group id, -1 = nothing) of every pixel.
+
+    A line is `width` supersampled pixels wide (2 to 4): centered on the boundary between two faces, or just inside
+    the figure along its outline.
+    """
+    dx, dy = g[:, 1:] != g[:, :-1], g[1:] != g[:-1]  # a boundary lies between columns j, j + 1 (rows i, i + 1)
+    edge = np.zeros(g.shape, bool)
+    edge[:, 1:] |= dx
+    edge[:, :-1] |= dx
+    edge[1:] |= dy
+    edge[:-1] |= dy
+    if width >= 3:  # one more pixel on one side, and on both sides for 4
+        edge[:, 2:] |= dx[:, :-1]
+        edge[2:] |= dy[:-1]
+    if width >= 4:
+        edge[:, :-2] |= dx[:, 1:]
+        edge[:-2] |= dy[1:]
+    fig = g >= 0
+    outline = _grow(~fig) & fig  # along the outline the line lies inside the figure
+    for _ in range(width - 1):
+        outline = _grow(outline) & fig
+    return edge | outline
+
+
+def _hide_behind_blocks(alpha, zb, cam, ss, ox, oy, blocks, bias, zfar):
+    """Clear `alpha` (the figure's alpha plane) where the camera ray enters a layout block (at camera depth t)
+    before reaching the figure. A block that starts deeper than `zfar`, the farthest the figure reaches, cannot hide
+    anything."""
+    right, up, fwd = np.array(cam.right), np.array(cam.up), np.array(cam.fwd)
+    height, width = alpha.shape
+    for b in blocks:
+        if b.zmin >= zfar:
+            continue
+        r0, r1, c0, c1 = 0, height, 0, width
+        if b.rect is not None:  # only the part of the figure inside the block's screen rectangle can be hidden
+            c0, c1 = max(0, math.floor(b.rect[0] * ss - ox)), min(width, math.ceil(b.rect[2] * ss - ox))
+            r0, r1 = max(0, math.floor(b.rect[1] * ss - oy)), min(height, math.ceil(b.rect[3] * ss - oy))
+            if c1 <= c0 or r1 <= r0:
+                continue
+        sub = alpha[r0:r1, c0:c1]
+        rr, cc = np.nonzero(sub)
+        if not len(rr):
+            continue
+        x = ((ox + c0 + cc + 0.5) / ss - cam.cx) / cam.focal
+        y = -((oy + r0 + rr + 0.5) / ss - cam.cy) / cam.focal
+        t = b.entry(cam.pos, x[:, None] * right + y[:, None] * up + fwd)  # unit depth along the axis: t is camera depth
+        hidden = t < 1.0 / zb[r0:r1, c0:c1][rr, cc] - bias
+        sub[rr[hidden], cc[hidden]] = 0
+
+
+def _shade_head(fg, h, cam, light, ss, cols, rows, z, edge):
+    """Colors (N, 3) of head pixels (absolute supersampled pixel columns, rows; camera depth z).
+
+    A gray ellipsoid lit like the bones, with a lighter face disc and two small eyes painted on its surface so that
+    they foreshorten properly. All float32."""
+    f = np.float32
+    dx = ((cols + f(0.5)) / f(ss) - f(cam.cx)) / f(cam.focal)
+    dy = -((rows + f(0.5)) / f(ss) - f(cam.cy)) / f(cam.focal)
+    s = [o + z * (dx * ar + dy * br + fr)  # the surface point in the local unit-sphere space
+         for o, ar, br, fr in zip(h.O.tolist(), h.Ar.tolist(), h.Br.tolist(), h.Fr.tolist())]
+    lc, ir = h.shading_vectors(light)  # n . l = sum(s_j lc_j) / |s / r|, the surface normal pointing along s / r
+    ndl = (s[0] * lc[0] + s[1] * lc[1] + s[2] * lc[2]) / np.sqrt(
+        (s[0] * ir[0]) ** 2 + (s[1] * ir[1]) ** 2 + (s[2] * ir[2]) ** 2)
+    lit = f(0.55) + f(0.45) * np.maximum(ndl, f(0))
+    depth = depth_factor(z, f(fg.zmin), f(fg.zinv))
+    col = fg.base * (lit * depth)[:, None]
+    disc = np.flatnonzero(s[2] >= DISC)  # the face stays light even when turned from the light, so it reads from any side
+    col[disc] = fg.face * np.minimum(f(1), (f(0.8) + f(0.2) * lit[disc]) * depth[disc])[:, None]
+    d = [x[disc] for x in s]
+    for e in EYES:
+        dark = disc[(d[0] - e[0]) ** 2 + (d[1] - e[1]) ** 2 + (d[2] - e[2]) ** 2 < EYE_R2]
+        col[dark] = fg.nose_color * np.minimum(f(1), lit[dark] * depth[dark])[:, None]
+    col[edge] *= f(EDGE)
+    return col
+
+
+def _shade_band(rgba, ib, zb, r0, r1, margin, line, tcol, tfig, depth, heads, cam, light, ss, ox, oy, opacity):
+    """Shade the covered pixels of rows r0..r1 into `rgba` (flat, packed R, G, B, A); the rows above and below that
+    the facet edges need are `margin` more. Working on bands keeps the temporaries small. Returns the pixel count."""
+    height, width = ib.shape
+    a = max(0, r0 - margin)
+    sub = ib[a:min(height, r1 + margin)]
+    band = sub[r0 - a:r1 - a]
+    flat = np.flatnonzero(band >= 0)
+    if not len(flat):
+        return 0
+    edge = _edges(sub, line)[r0 - a:r1 - a].ravel()[flat]
+    tid = np.take(band.ravel(), flat).astype(np.intp)
+    z = np.take(zb[r0:r1].ravel(), flat)
+    np.reciprocal(z, out=z)
+    if len(depth[0]) == 1:  # the depth shading is relative to each figure's own depth range
+        k = z - depth[0][0]
+        k *= depth[1][0]
+    else:
+        k = z - depth[0][tfig[tid]]
+        k *= depth[1][tfig[tid]]
+    np.clip(k, 0, 1, out=k)
+    k *= -0.5
+    k += 1.18
+    k[edge] *= EDGE
+    col = np.take(tcol, tid, axis=1)  # (3, N)
+    col *= k
+    for fg, slot in heads:
+        sel = np.flatnonzero(tid == slot)
+        if len(sel):
+            rows, cols = np.divmod(flat[sel], width)
+            col[:, sel] = _shade_head(fg, fg.head, cam, light, ss, (cols + ox).astype(np.float32),
+                                      (rows + (r0 + oy)).astype(np.float32), z[sel], edge[sel]).T
+    col += 0.5
+    np.clip(col, 0, 255, out=col)
+    px = np.empty((len(flat), 4), np.uint8)
+    px[:, :3] = col.T
+    px[:, 3] = round(opacity * 255)
+    rgba[r0 * width:r1 * width][flat] = px.view(np.uint32).reshape(-1)
+    return len(flat)
+
+
+def render(figs, cam, ss, region, line, blocks=(), opacity=1.0):
+    """Rasterize figures into one z-buffer over region (x0, y0, x1, y1 in 1x px) at ss times the resolution.
+
+    line: width of facet edges in supersampled pixels (2 to 4). Returns a Pillow RGBA image (region height * ss by
+    region width * ss) with the figures' colors, alpha = opacity where they are and 0 elsewhere; None when nothing
+    shows. Paste it with itself as the mask: image.paste(rgba, box, rgba). Layout blocks hide what is behind them
+    (`blocks`: objects with `rect`, a screen rectangle in 1x px, `zmin`, the camera depth of their nearest point, and
+    `entry(eye, dirs)`).
+    """
+    x0, y0, x1, y1 = region
+    ox, oy = x0 * ss, y0 * ss
+    width, height = (x1 - x0) * ss, (y1 - y0) * ss
+    faces = sum(fg.nfaces for fg in figs)  # every figure's faces, then one more slot per head
+    idt = np.int16 if faces < 32000 else np.int32
+    zb = np.zeros((height, width), np.float32)  # inverse depth: larger is nearer, 0 is empty
+    ib = np.full((height, width), -1, idt)  # face (or head) in front at each pixel
+    tcol = np.zeros((3, faces), np.float32)  # face colors by channel, before depth shading
+    tfig = np.zeros(faces, np.intp)
+    ids, tris = [], []
+    base = 0
+    for i, fg in enumerate(figs):
+        tcol[:, base:base + fg.nfaces] = fg.face_col.T
+        tfig[base:base + fg.nfaces] = i
+        ids.append(fg.tri_face[fg.src] + base)
+        tris.append(fg.ctri)
+        base += fg.nfaces
+    ids, tris = np.concatenate(ids), np.concatenate(tris)
+    if len(ids):
+        k = cam.focal * ss / tris[..., 2]
+        u, v = cam.cx * ss - ox + tris[..., 0] * k, cam.cy * ss - oy - tris[..., 1] * k
+        ylo = np.maximum(np.ceil(v.min(axis=1) - 0.5), 0).astype(np.intp)
+        yhi = np.minimum(np.ceil(v.max(axis=1) - 0.5), height).astype(np.intp)
+        _raster(zb, ib, u, v, 1.0 / tris[..., 2], ids, ylo, yhi, width)
+    heads, base = [], 0
+    for fg in figs:
+        if fg.head:
+            _raster_head(zb, ib, fg.head, cam, ss, ox, oy, base + fg.head_face)
+            heads.append((fg, base + fg.head_face))
+        base += fg.nfaces
+    depth = (np.array([fg.zmin for fg in figs], np.float32), np.array([fg.zinv for fg in figs], np.float32))
+    rgba = np.zeros(height * width, np.uint32)  # one little-endian R, G, B, A element per pixel
+    light, drawn = light_dir(cam), 0
+    step = max(32, 400_000 // width)
+    for r0 in range(0, height, step):
+        drawn += _shade_band(rgba, ib, zb, r0, min(height, r0 + step), line, line, tcol, tfig, depth, heads, cam, light,
+                             ss, ox, oy, opacity)
+    if not drawn:
+        return None
+    if blocks:
+        _hide_behind_blocks(rgba.view(np.uint8).reshape(height, width, 4)[..., 3], zb, cam, ss, ox, oy, blocks,
+                            0.025 * max(fg.height for fg in figs), max(fg.zfar for fg in figs))
+    return Image.frombuffer("RGBA", (width, height), rgba, "raw", "RGBA", 0, 1)
