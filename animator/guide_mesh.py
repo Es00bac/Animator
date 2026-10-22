@@ -181,7 +181,7 @@ class _Head:
 class Figure:
     """One cast member posed at one frame and seen from `cam` (a guide._Cam): bone triangles and a head ellipsoid."""
 
-    def __init__(self, member, f, cam, ghost=None, style="body"):
+    def __init__(self, member, f, cam, ghost=None, style="body", part=None):
         body = member.get("body") or {}
         self.style = style
         self.ghost = ghost  # None | "onion" | "gray"
@@ -194,6 +194,8 @@ class Figure:
         verts, tri_face, face_col, nrms, nose = [], [], [], [], None
         nface = 0
         for item in rig.bones(world, body):
+            if not rig.in_part(item, part):
+                continue
             if item["kind"] != "bone":
                 self.head, nose = _Head(item, cam), self._nose(item)
                 self.base = self._tone("center")

@@ -32,6 +32,35 @@ Each message from the person starts with a bracketed `[Studio context: ...]` lin
 - Anime action is drawn on ones for the fastest moments (the flip, the impact) and on twos or threes elsewhere; smears,
   speed lines and impact frames (vector layers, flashes, shakes) sell speed more cheaply than extra drawings.
 
+## The craft (a century of animation practice: work by it)
+- **Staging first.** Every shot has one clear idea. The audience must read it in a second: a clear silhouette for the
+  key pose, the subject large enough for its action (the actor of an action at least ~15-20% of frame height at the
+  moment that matters), nothing ambiguous (a crouch that reads as a squat over the floor is a staging failure). Keep
+  screen direction across cuts (180-degree rule) and continuity of place and props.
+- **Keys, breakdowns, in-betweens.** Key the extremes (story poses), then the breakdown that decides the path (the arc
+  and the passing position), then in-betweens. Spacing is a timing chart: favour the keys for ease in and ease out,
+  even spacing only for mechanical motion. Movement follows arcs (heads, hands, a thrown limb), never straight lines.
+- **Overlap and follow-through.** Hair, coats, cables and tails lag and settle after the body stops; the body leads
+  with the hips, the head and hands follow. Anticipation before every big move, overshoot and settle after.
+- **Timing by importance.** The hero of the shot on ones in fast action and twos otherwise; secondary characters on
+  threes, with moving holds (a breath, a blink, a weight shift, a glance and back); still objects held. Holds are
+  drawings that keep living: a blink or a hair drift is enough.
+- **Limited-animation tricks are the craft, not a shortcut.** Split a character into layers when only part moves
+  (hair in the wind over a held body, a blink or mouth over a held head); pan and track over held drawings; animate
+  steam, smoke, fire, rain, light flicker and moving shadows as effects layers and transforms of one drawing; smears,
+  speed lines and impact frames for speed; a moving light or shadow layer to suggest motion without redrawing.
+- **Anatomy.** Joints stay inside the human range (`rig_info` limits; the studio clamps poses). Never pose upside-down
+  or contorted figures the image model cannot draw; restage the action instead.
+- **Style.** TV anime: bold clean line art, flat cel color with one hard shadow, simple graphic backgrounds whose detail
+  is placed deliberately so characters sit in the world. Never illustrated wallpaper.
+- **Build sets in depth.** Back plate (the room) without the pieces that stand in front of the characters; props as
+  their own cut-outs (movable); the characters; then foreground pieces (a counter, a railing) as cut-outs in front.
+  Draw whole characters even where the frame or a counter hides part of them.
+- **Seamless backgrounds.** When the camera travels or turns, paint a chain of mapped plates (`paint_plates`), each a
+  continuation of its neighbour, feathered where they overlap.
+- **Check like an animator.** Flip through consecutive frames (not contact sheets): pops, slides, legs swapping,
+  strides running backwards, scale jumps. `shot_qa` gives the numbers; fix before moving on.
+
 ## How a scene is built
 - Never ask for a whole scene in one image. A shot is layers: a background plate (painted once, with `extend` for
   pans), one cel layer per character, vector effects and stills, composited by the studio.

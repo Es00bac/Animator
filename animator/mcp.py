@@ -531,6 +531,11 @@ tool("fill_motion", "Time a cast member's cel layer from its rig, the way an ani
      {"shot_id": SHOT, "layer_id": LAYER, "bound": NUM(), "direction": DIRECTION,
       "every": INT("Longest hold while the rig moves (default 2)"), "key_every": INT("Key spacing (default 8)")},
      ["shot_id", "layer_id"], http=("POST", "/api/shots/{shot_id}/layers/{layer_id}/fill"))
+tool("part_layer", "Split a cast member into cels: a separately animated head layer (head, hair, face, neck) above "
+     "their layer, which becomes the body. Animate hair in the wind, blinks, glances and talking with small head "
+     "drawings over a held body drawing (fill_motion times each layer by its own part).",
+     {"shot_id": SHOT, "cast_id": STR("Cast member id"), "part": STR("head", enum=["head"])}, ["shot_id", "cast_id"],
+     http=("POST", "/api/shots/{shot_id}/cast/{cast_id}/part-layer"))
 tool("clear_drawings", "Take drawings off a cast member's cel layer (all, or `frames`, except `keep`) after "
      "re-animating it, so old poses do not show; pending jobs for them are cancelled and approved pictures stay on "
      "their jobs.",

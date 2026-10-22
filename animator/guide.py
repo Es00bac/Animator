@@ -481,12 +481,12 @@ def render_layout(shot: dict, f: float, size=(1536, 1024), window=None, camera=N
 
 
 def render_mannequins(shot: dict, f: float, size=(1536, 1024), cast_ids=None, window=None,
-                      occlude: bool = False) -> Image.Image:
+                      occlude: bool = False, part: str | None = None) -> Image.Image:
     """The mannequins alone on a transparent background (RGBA): stand-ins for undrawn cels. occlude: layout blocks hide
     the parts behind them (what the pose guide shows), without drawing the blocks."""
     chosen, _ = _cast(shot, cast_ids)
     cam = _camera(shot, f, size, window)
-    figures = [guide_mesh.Figure(c, f, cam) for c in chosen]
+    figures = [guide_mesh.Figure(c, f, cam, part=part) for c in chosen]
     return _render(shot, f, size, figures, floor=False, blocks=occlude, transparent=True, cam=cam)
 
 

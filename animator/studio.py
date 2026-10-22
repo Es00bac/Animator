@@ -599,7 +599,7 @@ class Studio:
 
     LAYER_FIELDS = {"name", "visible", "opacity", "blend", "parallax", "step", "fit", "anchor", "effects",
                     "cycle", "blob", "shapes", "transform", "register", "register_k", "placement", "carry",
-                    "projection", "motion_blur", "matte", "crop"}
+                    "projection", "motion_blur", "matte", "crop", "part"}
 
     def _apply_layer_props(self, layer: dict, props: dict):
         for k, v in props.items():
@@ -695,6 +695,25 @@ class Studio:
              "status": "planned", "origin": origin, "level": level, "blob": None, "job_id": None, "history": []}
         self.store.put("drawings", d)
         return d
+
+    def add_part_layer(self, shot_id: str, cast_id: str, part: str = "head", by: str = "user") -> dict:
+        """Split a cast member into cels the way animators do: a separately animated `part` layer ("head": head, hair,
+        face and neck) stacked right above the member's layer, which becomes the body. Hair in the wind, blinks,
+        glances and lip sync then need only small head drawings over a held body. Returns the new layer."""
+        if part != "head":
+            raise StudioError("the part layer is the head (the member's own layer becomes the body)")
+        with self.lock:
+            shot = self.shot(shot_id)
+            member = self._cast(shot, cast_id)
+            base = self._layer(shot, member["layer_id"])
+            if any(l.get("cast_id") == cast_id and l.get("part") == "head" for l in shot["layers"]):
+                raise StudioError(f"{member['name']} already has a head layer")
+            layer = model.new_layer("cel", f"{member['name']} · head", cast_id=cast_id, fit="cover")
+            layer.update({"part": "head", "carry": base.get("carry", False)})
+            base["part"] = "body"
+            shot["layers"].insert(shot["layers"].index(base) + 1, layer)
+            self._save_shot(shot, by, f"Split “{member['name']}” into body and head cels", cast_id=cast_id)
+        return layer
 
     def clear_drawings(self, shot_id: str, layer_id: str, frames=None, keep=(), by: str = "user") -> dict:
         """Take drawings off a cel layer's x-sheet (all, or those at `frames`, except `keep`): after the character was
@@ -1290,7 +1309,7 @@ class Studio:
                         (hi, self._drawing_at(shot["id"], layer["id"], hi), "END", "later")]
                 t = (f - lo) / max(1, hi - lo)
                 onion = [lo, hi]
-            window, size = self.cel_window(shot, member, f, onion, [d for _, d, _, _ in ends], crop=bool(layer.get("crop")))
+            window, size = self.cel_window(shot, member, f, onion, [d for _, d, _, _ in ends], crop=bool(layer.get("crop")), part=layer.get("part"))
             for x, d, word, when in ends:
                 if d and d.get("blob"):
                     src = Image.open(self.store.blob_path(d["blob"]))
@@ -1327,9 +1346,22 @@ class Studio:
             pose = rig.evaluate(member["keys"], f)
             if style:
                 add((style["views"]["sample"].get("approved") or {}).get("blob"), "Art style reference (style only)")
+            if layer.get("part"):  # split cel: the other part's drawing nearest in time, placed on this canvas
+                for other in shot["layers"]:
+                    if other is layer or other.get("cast_id") != layer.get("cast_id") or other.get("kind") != "cel":
+                        continue
+                    near = sorted((d for d in self.drawings(shot["id"], other["id"]) if d.get("blob")),
+                                  key=lambda d: (abs(d["frame"] - f), d["frame"] > f))
+                    if near:
+                        src = Image.open(self.store.blob_path(near[0]["blob"]))
+                        rect = near[0].get("placement") or framing.cover_placement(W, H, src.width, src.height)
+                        add(self.store.put_blob_image(framing.place_into(src, rect, window, size)),
+                            f"The character's {other.get('part') or 'whole'} drawing on its own layer (frame "
+                            f"{near[0]['frame']}), already positioned on this canvas: join it exactly")
+                        break
             prompt = prompts.cel_drawing(subject, shot, f, images, mode=job["type"], expression=pose.get("expression", ""),
                                          t=t, project=project, style=style, direction=job["request"].get("direction", ""),
-                                         note=job["request"].get("note", ""), size=size)
+                                         note=job["request"].get("note", ""), size=size, part=layer.get("part"))
             frozen = {"prompt": prompt, "images": images, "size": list(size), "cutout": True,
                       "key_color": subject.get("key_color", "#00ff00"), "fit": "contain", "guide": gblob,
                       "placement": window}
@@ -1340,7 +1372,7 @@ class Studio:
                 depth = sum((c[i] - cam["pos"][i]) * fw[i] for i in range(3))
                 frozen["projection"] = {"camera": cam, "depth": round(max(0.1, depth), 3)}
             if layer.get("register", True):
-                frozen["register"] = {**self.register_target(shot, member, f, window, size),
+                frozen["register"] = {**self.register_target(shot, member, f, window, size, layer.get("part")),
                                       "k": float(layer.get("register_k", 1.0))}
         elif job["type"] == "background":
             from . import guide
@@ -1445,12 +1477,12 @@ class Studio:
             raise StudioError(f"unknown job type {job['type']}")
         return frozen
 
-    def register_target(self, shot: dict, member: dict, f: int, window, size) -> dict:
+    def register_target(self, shot: dict, member: dict, f: int, window, size, part: str | None = None) -> dict:
         """What a drawing of `member` at frame f is conformed to: the mannequin's silhouette on the drawing's canvas
         (its extent, plus whether the rig touches the floor) and its alpha mask as a blob."""
         from . import guide, imaging
 
-        rig_alpha = guide.render_mannequins(shot, f, size, [member["id"]], window=window).getchannel("A")
+        rig_alpha = guide.render_mannequins(shot, f, size, [member["id"]], window=window, part=part).getchannel("A")
         target = imaging.silhouette(rig_alpha)
         if target:
             world = rig.solve(rig.evaluate(member["keys"], f), member["body"])
@@ -1460,7 +1492,8 @@ class Studio:
         out = {"target": target, "mask": self.store.put_blob_image(rig_alpha)}
         # What the pose guide shows when set pieces hide part of the figure: the model often draws only that part.
         if shot.get("objects") and target:
-            seen = guide.render_mannequins(shot, f, size, [member["id"]], window=window, occlude=True).getchannel("A")
+            seen = guide.render_mannequins(shot, f, size, [member["id"]], window=window, occlude=True,
+                                           part=part).getchannel("A")
             vis = imaging.silhouette(seen)
             if vis and vis["height"] < 0.97 * target["height"]:
                 vis["grounded"] = target["grounded"] and vis["bottom"] >= target["bottom"] - 0.02 * target["height"]
@@ -1500,13 +1533,14 @@ class Studio:
             window, size = fit.get("window") or frozen["placement"], tuple(fit.get("size") or frozen["size"])
             if refit or fit:
                 if refit:
-                    window, size = self.cel_window(shot, member, d["frame"], crop=bool(layer.get("crop")))
+                    window, size = self.cel_window(shot, member, d["frame"], crop=bool(layer.get("crop")),
+                                                   part=layer.get("part"))
                 k = min(size[0] / img.width, size[1] / img.height)  # the old canvas, uniformly into the new one
                 fitted = Image.new("RGBA", tuple(size), (0, 0, 0, 0))
                 piece = img.resize((max(1, round(img.width * k)), max(1, round(img.height * k))), Image.LANCZOS)
                 fitted.paste(piece, ((size[0] - piece.width) // 2, (size[1] - piece.height) // 2))
                 img = fitted
-            reg = self.register_target(shot, member, d["frame"], window, size)
+            reg = self.register_target(shot, member, d["frame"], window, size, layer.get("part"))
             out, info = imaging.register_best(img, self._register_candidates(reg), float(layer.get("register_k", 1.0)))
             x, y, w, h = window
             if info and info.get("pad"):
@@ -1525,14 +1559,15 @@ class Studio:
                          by, shot_id=shot_id, layer_id=layer_id)
         return {"drawings": done}
 
-    def cel_window(self, shot: dict, member: dict, f: int, onion=(), ends=(), crop: bool = False) -> tuple:
+    def cel_window(self, shot: dict, member: dict, f: int, onion=(), ends=(), crop: bool = False,
+                   part: str | None = None) -> tuple:
         """(window, canvas size) a drawing of `member` at frame f is generated on: a cut-out fitted around the
         mannequin and, for an in-between, around its end drawings too, so all of them line up inside it."""
         from . import framing
 
         # End drawings are registered to the rig, so the mannequin's bounds at their frames already cover them;
         # their own (padded) windows would only make this canvas roomier and the character smaller on it.
-        boxes = [rig.screen_bounds(shot, member, x, shot["width"], shot["height"]) for x in [f, *onion]]
+        boxes = [rig.screen_bounds(shot, member, x, shot["width"], shot["height"], part) for x in [f, *onion]]
         if not any(boxes):
             raise StudioError(f"{member['name']} is not in front of the staging camera at frame {f}")
         # The whole figure is always drawn, even where the frame crops it: the drawing then lines up with the rig

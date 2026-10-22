@@ -477,3 +477,27 @@ class ReachAndClearTest(unittest.TestCase):
             self.assertEqual(left, [20])
             self.assertTrue(all(s.store.get("jobs", j["id"])["status"] == "cancelled" for j in jobs))
             s.engine.stop()
+
+
+class PartLayerTest(unittest.TestCase):
+    def test_head_layer_animates_a_turn_over_a_held_body(self):
+        from animator import qa
+        with tempfile.TemporaryDirectory() as tmp:
+            s = server.build(tmp, start_engine=False)
+            bob = s.create_asset("character", "Bob", "courier")
+            shot = _shot(s, seconds=2)
+            cast = s.add_cast(shot["id"], bob["id"])
+            s.set_pose_key(shot["id"], cast["id"], 12, joints={"neck": [0, 40, 0], "head": [0, 25, 0]})
+            head = s.add_part_layer(shot["id"], cast["id"])
+            sh = s.shot(shot["id"])
+            body = next(l for l in sh["layers"] if l["id"] == cast["layer_id"])
+            self.assertEqual((head["part"], body["part"]), ("head", "body"))
+            self.assertEqual(sh["layers"].index(body) + 1, [l["id"] for l in sh["layers"]].index(head["id"]))
+            member = sh["cast"][0]
+            hw, _ = s.cel_window(sh, member, 0, part="head")
+            bw, _ = s.cel_window(sh, member, 0, part="body")
+            self.assertLess(hw[3], 0.5 * bw[3])  # the head canvas is a small window around the head
+            hl = next(l for l in sh["layers"] if l["id"] == head["id"])
+            self.assertTrue(qa.needed_frames(s.store, sh, hl, member, 0.03, extra=[0], every=2))   # the turn is drawn
+            self.assertFalse(qa.needed_frames(s.store, sh, body, member, 0.03, extra=[0], every=2))  # the body holds
+            s.engine.stop()

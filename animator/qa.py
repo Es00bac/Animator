@@ -22,7 +22,10 @@ from PIL import Image
 
 from . import compose, rig, timing
 
-JOINTS = ("head", "l_wrist", "r_wrist", "l_elbow", "r_elbow", "l_ankle", "r_ankle", "l_knee", "r_knee")
+JOINTS = ("head", "face", "l_wrist", "r_wrist", "l_elbow", "r_elbow", "l_ankle", "r_ankle", "l_knee", "r_knee")
+# Which points time a split cel (rig.PARTS): the head layer follows the head and where the face points; the body all
+# the rest. "face" is a point in front of the face, so turning the head counts as motion.
+PART_POINTS = {"head": ("head", "face"), "body": tuple(j for j in JOINTS if j not in ("head", "face"))}
 
 
 class _Rig:
@@ -37,6 +40,10 @@ class _Rig:
         if f not in self.cache:
             cam = rig.camera_at(self.shot, f)
             world = rig.solve(rig.evaluate(self.member.get("keys") or [], f), self.member.get("body"))
+            h = float((self.member.get("body") or {}).get("height_m", 1.7))
+            hr = world["head"]["rot"]
+            world = {**world, "face": {"pos": [world["head"]["pos"][i] + 0.07 * h * hr[i][1] + 0.08 * h * hr[i][2]
+                                               for i in range(3)]}}
             pts = {}
             for j in JOINTS:
                 x, y, z = rig.project(cam, world[j]["pos"], self.W, self.H)
@@ -55,7 +62,8 @@ def _carry(shot, layer, member, d, f):
 
 
 def pose_error(r: _Rig, shot, layer, member, d, f):
-    """Largest distance between the rig's joints at d (carried to f) and at f, over the rig's screen height at f."""
+    """Largest distance between the rig's joints at d (carried to f) and at f, over the rig's screen height at f (only
+    the points of the layer's part for a split cel)."""
     pd, _ = r.at(d)
     pf, box = r.at(f)
     if not box:
@@ -63,8 +71,9 @@ def pose_error(r: _Rig, shot, layer, member, d, f):
     h = max(1.0, box[3] - box[1])
     C = _carry(shot, layer, member, d, f)
     err = 0.0
+    points = PART_POINTS.get(layer.get("part") or "", JOINTS)
     for j, (x, y) in pd.items():
-        if j not in pf:
+        if j not in pf or j not in points:
             continue
         q = C @ np.array([x, y, 1.0])
         err = max(err, math.hypot(q[0] - pf[j][0], q[1] - pf[j][1]) / h)

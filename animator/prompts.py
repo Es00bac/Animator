@@ -103,16 +103,26 @@ def reference_view(asset: dict, view: str, images: list, parents: list, project=
 
 
 GUIDE_EXPLAINER = (
-    "The pose guide is a mannequin rendered from the exact shot camera. Its limbs on the character's own left side "
-    "are blue, on the right side red, and the torso is gray. The sphere is the head; the small cone and the "
-    "lighter face disc show where the face points. Match the pose, body scale, position on the canvas and camera "
-    "angle exactly, but never draw the mannequin, its colors or the floor grid."
+    "The pose guide is a jointed mannequin rendered from the exact shot camera. Its limbs on the character's own left "
+    "side are blue, on the right side red; the torso is gray with a light panel on the FRONT of the chest and belly and "
+    "a light buckle on the front of the pelvis (the back is darker). The head has a light face (two dark eyes and a "
+    "small nose cone where the face points) and dark hair on the back and top. Feet point the way the toes go, with "
+    "dark soles underneath; hands are flat with a thumb. Where the mannequin's eyes are, the character's eyes go; where "
+    "its hands and feet are, theirs go. Match the pose, body scale, position on the canvas and camera angle exactly, "
+    "but never draw the mannequin, its colors or the floor grid."
 )
+PART_RULE = {
+    "head": ("SPLIT CEL: draw ONLY the head of the character (face, hair, ears and the neck down to the collar) for "
+             "this frame; the body is a separate held drawing on its own layer (attached, placed on this canvas). Your "
+             "neck must join that body exactly, with the same size, line and color. No shoulders, arms or body."),
+    "body": ("SPLIT CEL: draw the character WITHOUT the head: the body, arms, legs, clothes and the neck up to the "
+             "collar only. The head (with hair) is drawn on a separate layer and placed on top."),
+}
 
 
 def cel_drawing(subject: dict, shot: dict, frame: int, images: list, *, mode: str, expression: str = "",
                 t: float | None = None, project=None, style=None, direction: str = "", note: str = "",
-                size=(1536, 1024)) -> str:
+                size=(1536, 1024), part: str | None = None) -> str:
     """Prompt for a character drawing on a cel layer. mode: 'key' or 'inbetween'."""
     seconds = frame / max(1, shot.get("fps", 24))
     lines = []
@@ -149,6 +159,8 @@ def cel_drawing(subject: dict, shot: dict, frame: int, images: list, *, mode: st
         "full figure. Where gray layout blocks (counters, walls, railings) stand in front of the mannequin, draw the "
         "character's hidden parts anyway: the studio places those set pieces over the drawing itself."
     )
+    if part in PART_RULE:
+        lines.append(PART_RULE[part])
     lines.append(_cutout_rule(subject.get("key_color", "#00ff00")))
     lines.append(_style_line(project, style))
     if direction:

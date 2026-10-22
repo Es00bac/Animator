@@ -592,13 +592,30 @@ def pixels_per_meter(cam: dict, depth: float, height: int) -> float:
     return (height / 2) / math.tan(math.radians(cam.get("fov", 35)) / 2) / max(depth, 1e-4)
 
 
-def screen_bounds(shot: dict, member: dict, f: float, W: int, H: int):
-    """[x0, y0, x1, y1] in shot-frame pixels covering a cast member's mannequin at frame f (None if unseen)."""
+# Split cels: a cast member can be drawn as a held body plus a separately animated head (head, hair, face and neck).
+PARTS = ("head", "body")
+PART_JOINTS = {"head": ("head",), "body": tuple(j for j in ("l_wrist", "r_wrist", "l_elbow", "r_elbow", "l_ankle",
+                                                         "r_ankle", "l_knee", "r_knee"))}
+
+
+def in_part(item: dict, part: str | None) -> bool:
+    """Whether a drawable item of bones() belongs to a part: the head part is the head and the neck bone."""
+    if not part:
+        return True
+    head = item["kind"] == "head" or item.get("joint") == "head"
+    return head if part == "head" else not head
+
+
+def screen_bounds(shot: dict, member: dict, f: float, W: int, H: int, part: str | None = None):
+    """[x0, y0, x1, y1] in shot-frame pixels covering a cast member's mannequin at frame f (None if unseen); part
+    limits it to the head or the body."""
     cam = camera_at(shot, f)
     world = solve(evaluate(member.get("keys") or [], f), member.get("body"))
     focal = (H / 2) / math.tan(math.radians(cam.get("fov", 35)) / 2)
     xs, ys = [], []
     for b in bones(world, member.get("body")):
+        if not in_part(b, part):
+            continue
         pts = [(b["a"], b["radius"]), (b["b"], b["radius"])] if b["kind"] == "bone" else [(b["center"], max(b["radii"]) * 1.3)]
         for p, r in pts:
             x, y, d = project(cam, p, W, H)
