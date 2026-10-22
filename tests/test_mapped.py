@@ -368,3 +368,18 @@ class PlatePlanTest(unittest.TestCase):
             names = [l["name"] for l in s.shot(shot["id"])["layers"] if l["kind"] == "background"]
             self.assertTrue(all(n in names for n in (o["name"] for o in out)))
             s.engine.stop()
+
+
+class RegisterBestTest(unittest.TestCase):
+    def test_cut_off_rig_is_not_matched_to_its_visible_part(self):
+        from animator import imaging
+        from PIL import ImageDraw
+        drawn = Image.new("RGBA", (400, 600), (0, 0, 0, 0))
+        ImageDraw.Draw(drawn).rectangle((150, 100, 250, 599), fill=(200, 60, 40, 255))
+        whole = Image.new("L", (400, 600), 0)
+        ImageDraw.Draw(whole).rectangle((150, 80, 250, 599), fill=255)       # runs off the bottom of the canvas
+        visible = Image.new("L", (400, 600), 0)
+        ImageDraw.Draw(visible).rectangle((150, 80, 250, 300), fill=255)     # what a counter leaves visible
+        out, info = imaging.register_best(drawn, [(imaging.silhouette(whole), whole), (imaging.silhouette(visible), visible)])
+        self.assertIn("skipped", info)
+        self.assertIs(out, drawn)

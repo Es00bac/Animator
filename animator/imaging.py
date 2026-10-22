@@ -193,9 +193,13 @@ def register_best(img: Image.Image, candidates, k: float = 1.0):
     """Register against whichever target fits the drawing best: candidates are (target, mask) pairs, e.g. the whole rig
     and only its parts not hidden by set pieces (the model may draw either). Returns (image, info) of the best overlap."""
     best = None
-    for target, mask in candidates:
+    for i, (target, mask) in enumerate(candidates):
         if not target:
             continue
+        if i == 0 and target.get("edge"):
+            # The whole rig runs off the frame: its size cannot be measured, and matching the drawing to a smaller part
+            # of it (what set pieces leave visible) would shrink a whole drawn figure. Leave the drawing as drawn.
+            return img, {"skipped": "the rig is cut off by the frame edge"}
         out, info = register(img, target, k, mask=mask)
         score = info.get("iou", -1.0) if info and "skipped" not in info else -2.0  # the size that fits best, not just covers
         if best is None or score > best[0]:
