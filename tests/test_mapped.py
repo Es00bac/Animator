@@ -306,9 +306,15 @@ class RegistrationTest(unittest.TestCase):
 
 class RigAndKeysTest(unittest.TestCase):
     def test_runs_plant_a_foot(self):
+        # A walk always has a sole on the floor; a run touches down between flights; neither goes through the floor.
         for run in (True, False):
-            for k in rig.walk_keys(0, 24, [0, -8], [0.5, 0], 1.75, run=run):
-                self.assertAlmostEqual(rig.lowest_point(k, {"height_m": 1.75}), 0.0, places=6)
+            keys = rig.walk_keys(0, 48, [0, -8 if run else -2.5], [0.5, 0], 1.75, run=run)
+            lows = [rig.lowest_point(rig.evaluate(keys, f), {"height_m": 1.75}) for f in range(49)]
+            self.assertGreater(min(lows), -0.005)
+            if run:
+                self.assertGreater(max(lows), 0.01)
+            else:
+                self.assertLess(max(lows), 0.005)
 
     def test_whole_transform_tracks_in_one_update(self):
         with tempfile.TemporaryDirectory() as tmp:

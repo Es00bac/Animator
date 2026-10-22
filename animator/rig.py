@@ -820,11 +820,49 @@ def sit(pose: dict, body: dict | None = None, seat: float = 0.0, forward: float 
     return {"root": root, "joints": joints}
 
 
+def foot_sole(body: dict | None = None) -> dict:
+    """The mannequin's foot as the guide draws it (guide_mesh): a flat sole `depth` m below the ankle when the foot is
+    level (the rest pose, which stands on the floor with the root at 0), from `heel` m behind the ankle to `tip` m in
+    front, with the ball of the foot (where it bends at push-off) `ball` m in front and the sole `width` m to each side
+    of its center line."""
+    shape = body_shape(body)
+    h, foot = shape["h"], shape["length"]["foot"]
+    depth = solve(blank_pose(), body)["l_ankle"]["pos"][1]
+    tip = JOINT_INDEX["l_toe"][2][2] * h * offset_scale("l_toe", shape)[2] + 0.02 * h * foot
+    return {"depth": depth, "heel": 0.045 * h * foot, "ball": 0.7 * tip, "tip": tip,
+            "width": 0.383 * 0.029 * h * shape["build"] * girth_of("l_toe", shape)}
+
+
+def sole_corners(world: dict, side: str, sole: dict) -> list:
+    """World positions of the four corners of one foot's sole (heel and toe tip, inner and outer edge)."""
+    R, A = world[f"{side}_ankle"]["rot"], world[f"{side}_ankle"]["pos"]
+    out = []
+    for z in (-sole["heel"], sole["tip"]):
+        for x in (-sole["width"], sole["width"]):
+            v = _apply(R, [x, -sole["depth"], z])
+            out.append([A[0] + v[0], A[1] + v[1], A[2] + v[2]])
+    return out
+
+
 def lowest_point(pose: dict, body: dict | None = None) -> float:
-    """Height (m) of the lowest point of the mannequin's surface for a pose (bones and head), e.g. to plant feet."""
+    """Height (m) of the lowest point of the mannequin's surface for a pose: the soles of its feet, its other bones and
+    its head; e.g. to plant feet."""
     world = solve(pose, body)
-    return min((min(b["a"][1], b["b"][1]) - b["radius"]) if b["kind"] == "bone" else b["center"][1] - max(b["radii"])
-               for b in bones(world, body))
+    sole = foot_sole(body)
+
+    def bottom(b):  # bones are drawn as prisms with flat ends: an upright bone reaches no lower than its end joint
+        if b["kind"] != "bone":
+            return b["center"][1] - max(b["radii"])
+        d = _sub3(b["b"], b["a"])
+        n = math.sqrt(sum(c * c for c in d)) or 1.0
+        return min(b["a"][1], b["b"][1]) - b["radius"] * math.sqrt(max(0.0, 1.0 - (d[1] / n) ** 2))
+
+    low = min(bottom(b) for b in bones(world, body) if b["joint"] not in ("l_toe", "r_toe"))
+    return min([low] + [c[1] for sd in ("l", "r") for c in sole_corners(world, sd, sole)])
+
+
+def _sub3(a, b):
+    return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 
 
 def leg_scale(body: dict | None) -> float:
@@ -849,35 +887,13 @@ def stand_y(joints: dict, body: dict | None, root_dy: float = 0.0, root: dict | 
 
 
 def walk_keys(start: int, end: int, a, b, height_m: float = 1.7, stride: float | None = None,
-              run: bool = False, pitch0: float = 0.0, body: dict | None = None) -> list:
-    """Pose keys for walking (or running) along the floor from a=[x,z] to b=[x,z]. body (default {height_m}) shapes
-    the mannequin the feet are planted with; strides shrink with its legs."""
+              run: bool = False, pitch0: float = 0.0, body: dict | None = None, fps: float = 24.0) -> list:
+    """Pose keys for walking (or running) along the floor from a=[x,z] to b=[x,z], standing at both ends: footsteps
+    planned first and the legs solved onto them (gait.py). body (default {height_m}) is the mannequin."""
+    from . import gait
+
     body = body if body is not None else {"height_m": height_m}
-    height_m = float(body.get("height_m", height_m))
-    stride = stride or (0.42 if not run else 0.7) * height_m * leg_scale(body)
-    dx, dz = b[0] - a[0], b[1] - a[1]
-    dist = math.hypot(dx, dz)
-    yaw = math.degrees(math.atan2(dx, dz)) if dist > 1e-6 else 0.0
-    steps = max(1, round(dist / stride))
-    span = (end - start) / steps
-    keys = []
-    contact = "run_stride" if run else "walk_contact"
-    for i in range(steps + 1):
-        for half in (0.0, 0.5):
-            if i == steps and half:
-                break
-            f = round(start + (i + half) * span)
-            u = (f - start) / max(1, end - start)
-            mirror = i % 2 == 1
-            name = contact if half == 0 or run else "walk_passing"
-            p = preset(name, mirror=mirror)
-            pos = [a[0] + dx * u, p["root_dy"] * height_m * leg_scale(body), a[1] + dz * u]
-            key = {"f": f, "root": {"pos": pos, "yaw": yaw, "pitch": pitch0, "roll": 0.0}, "joints": p["joints"],
-                   "expression": "", "ease": "linear"}
-            # Plant the lowest foot on the floor (presets only approximate it), so steps and strides make contact.
-            pos[1] -= lowest_point(key, body)
-            keys = timing.upsert_key(keys, key)
-    return keys
+    return gait.gait_keys(start, end, a, b, body, run=run, stride=stride, pitch0=pitch0, fps=fps)
 
 
 def jump_keys(start: int, end: int, a, b, height: float = 1.0, flips: float = 0.0, height_m: float = 1.7,

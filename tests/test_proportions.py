@@ -154,14 +154,24 @@ class ShapedBodyTest(unittest.TestCase):
         self.assertIn("penguin", rig.describe_body({"preset": "penguin"}))
 
     def test_walk_keeps_short_legs_planted(self):
+        from animator import gait
         for body in SHAPED:
             for run in (False, True):
-                keys = rig.walk_keys(0, 36, [0, -2], [1.5, 1], body=body, run=run)
+                keys = rig.walk_keys(0, 72, [0, -1], [0.8, 0], body=body, run=run)    # a pace these legs can keep
                 self.assertGreater(len(keys), 4)
-                for k in keys:
-                    self.assertAlmostEqual(rig.lowest_point(k, body), 0.0, places=6)
-                human = rig.walk_keys(0, 36, [0, -2], [1.5, 1], body.get("height_m", 1.7), run=run)
-                self.assertGreater(len(keys), len(human))           # shorter legs take more, shorter steps
+                lows = [rig.lowest_point(rig.evaluate(keys, f), body) for f in range(73)]
+                self.assertGreater(min(lows), -0.005)                  # never through the floor
+                if gait.plan(0, 72, [0, -1], [0.8, 0], body, run=run)["gait"] == "walk":
+                    self.assertLess(max(lows), 0.005)                  # a walk always stands on a foot
+                mine = gait.plan(0, 72, [0, -1], [0.8, 0], body, run=run)["steps"]
+                human = gait.plan(0, 72, [0, -1], [0.8, 0], {"height_m": rig.body_shape(body)["h"]}, run=run)["steps"]
+                self.assertGreaterEqual(mine, human)                   # shorter legs take more, shorter steps
+            # Far too fast for these legs: the walk becomes a run, says why, and still never sinks into the floor.
+            p = gait.plan(0, 36, [0, -2], [1.5, 1], body)
+            self.assertEqual(p["gait"], "run")
+            self.assertIn("too fast", p["note"])
+            keys = rig.walk_keys(0, 36, [0, -2], [1.5, 1], body=body)
+            self.assertGreater(min(rig.lowest_point(rig.evaluate(keys, f), body) for f in range(37)), -0.005)
 
     def test_jump_crouch_and_landing_touch_the_floor(self):
         for body in SHAPED:

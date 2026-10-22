@@ -212,7 +212,8 @@ class StudioToolsTest(StudioCase):
         pose = c.data("pose_get", shot_id=sid, cast_id=cid, frame=12)
         hand = pose["screen"]["r_wrist"]
         self.assertTrue(0 < hand[0] < 1 and 0 < hand[1] < 0.5, hand)  # a raised hand is in the upper half of the guide
-        self.assertEqual(c.data("pose_walk", shot_id=sid, cast_id=cid, start=30, end=60, to=[1.5, 0])["keys"], 3)  # 1 m: one step
+        walked = c.data("pose_walk", shot_id=sid, cast_id=cid, start=30, end=60, to=[1.5, 0])["keys"]
+        self.assertGreater(walked, 6)          # footsteps planned frame by frame (keys on twos where nothing contacts)
         self.assertEqual(c.data("pose_delete", shot_id=sid, cast_id=cid, frame=24), {"removed": 24})
         summary = c.data("shot_get", shot_id=sid)
         self.assertEqual(summary["cast"][0]["pose_keys"][:2], [0, 12])

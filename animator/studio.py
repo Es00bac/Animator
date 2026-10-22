@@ -846,15 +846,17 @@ class Studio:
                 frm = [p[0], p[2]]
             pitch0 = rig.evaluate(member["keys"], start)["root"].get("pitch", 0.0)
             new = rig.walk_keys(int(start), int(end), frm, to, member["body"].get("height_m", 1.7), stride, run, pitch0,
-                                body=member["body"])
+                                body=member["body"], fps=shot.get("fps", 24))
+            from . import gait
+            note = getattr(gait.gait_keys, "note", "")
             new = self._continuous_yaw(rig.evaluate(member["keys"], start)["root"].get("yaw", 0.0), new)
             keys = [k for k in member["keys"] if not (start <= k["f"] <= end)]
             for k in new:
                 keys = timing.upsert_key(keys, k)
             member["keys"] = keys
-            self._save_shot(shot, by, f"“{member['name']}” {'runs' if run else 'walks'} from frame {start} to {end}",
-                            cast_id=cast_id)
-        return {"keys": len(new)}
+            self._save_shot(shot, by, f"“{member['name']}” {'runs' if run else 'walks'} from frame {start} to {end}"
+                            + (f" ({note})" if note else ""), cast_id=cast_id)
+        return {"keys": len(new), **({"note": note} if note else {})}
 
     def jump(self, shot_id: str, cast_id: str, start: int, end: int, to, frm=None, height: float = 1.0,
              flips: float = 0.0, twist: float = 0.0, land: str = "superhero_landing", by: str = "user") -> dict:

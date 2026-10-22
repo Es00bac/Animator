@@ -57,6 +57,28 @@ references, so characters, clothes, props and places stay consistent across fram
    `inbetween`, `background`): `human`, `agent` or `auto`. Rejected images never become references
    or endpoints. Notes drive redraws.
 
+## Gait (`gait.py`; `rig.walk_keys` and the walk/run tools use it)
+Walks and runs are planned foot-first. **Steps** follow speed (Alexander: stride = 2.3 leg (v^2/g leg)^0.3, steps
+between 0.25 and 1.0 leg lengths for a walk, 0.6-2.4 for a run); a walk faster than Froude 0.6 or longer-stepped than
+the legs allow becomes a run, and the result carries a `note` saying how many more frames would keep it a walk. Each
+walk starts from standing (a weight shift onto the first standing foot), accelerates over the first step (two for a
+run), brakes into the last and closes with the feet together. **Footsteps**: each foot lands where the pelvis will be
+`mid` steps later (0.44 walk; a run lands closer), the walk's feet 0.035 h from the line of travel and turned out 6°.
+A **standing foot** lands heel first (toes up 18°, rolling flat), stays flat, then rises over its toe tip as far as the
+knee's pre-swing bend (to 40° at toe-off) and the leg's reach need; a run's foot leaves once the body is its reach
+behind it, and any foot leaves once even its toes are out of reach (a walk keeps it down until the other foot lands).
+The **pelvis** dips as the heel lands (knee nearly straight) and takes the weight, rises over the standing leg and is
+never higher than the leading leg reaches; a run compresses on each stance and flies a ballistic arc between. It
+shifts over the standing foot, turns with the stepping leg, drops on the swing side; the chest counter-turns, the arms
+swing against the legs 6-8 % of a stride behind (follow-through), the head stays level and faces the way of travel,
+and the trunk leans into the start and carries past the stop. A **swinging leg** follows gait curves (the knee folds
+to its peak a third of the way through, 62° walking, 105° running; the thigh swings past its landing angle) from its
+push-off angles, then blends into an exact solve onto its footstep over the last 45 %, lifting and setting down
+vertically, the toes kept clear. Legs are solved analytically (`solve_leg`: two bones, the knee turning about the
+foot's left-right axis); angles take the branch with least twist. Keys come every frame and are thinned to twos where
+the in-between stays within 1.5° and 4 mm of the soles (`thin`). Feet much longer than the legs (penguin, duck) need a
+flat-footed waddle (roadmap); until then they are only kept out of the floor.
+
 ## Scenes and cameras (`scenes.py`)
 A **scene** is one continuous piece of action: `cast` (pose keys in scene frames), `objects`, `lights`,
 `environment_id`, `duration`, a list of `cameras` ({id, name, keys}: staging-camera keys in scene frames) and `cuts`
@@ -402,8 +424,10 @@ sees use the **body** mannequin, which reads as a figure in 3D at a glance:
   with `proportions.hand` (thickness with the arm girth).
 - Torso (abdomen, rib cage, upper chest) gray with a light **front panel** (`FRONT`) and a darker back facet; the hip
   segments form the pelvis with a light buckle on the front.
-- Feet run from behind the ankle (heel) past the toe joint with a dark **sole** and a lighter toe cap; hands are flat
-  paddles.
+- Feet have a flat **sole** (dark) `rig.foot_sole` describes: level at rest, `depth` below the ankle (the rest pose
+  stands on it with the root at 0), from `heel` behind the ankle to `tip` in front, a lighter toe cap; hands are flat
+  paddles. `rig.lowest_point` measures the soles' corners and the other bones as flat-ended prisms, so planting puts
+  the drawn soles on the floor.
 - The head keeps its face disc, eyes and nose and gets dark **hair** over the back and crown, so facing reads from any
   angle; ear pucks on its sides unless `body.ears` is false.
 - Joints are clamped to the human range (`rig.LIMITS`) before anything is drawn.

@@ -109,6 +109,11 @@ HAIR = (58, 60, 68)
 SIDES = 8
 
 
+def _at(origin, rot, local):
+    """origin + rot @ local, as a list."""
+    return [origin[i] + sum(rot[i][j] * local[j] for j in range(3)) for i in range(3)]
+
+
 def segment_mesh(p, c, rot, ra, rb, sides=SIDES, ext=(0.0, 0.0)):
     """A tapered prism from p to c with elliptical cross-sections ra = (lateral, depth) at p and rb at c, capped at both
     ends. The lateral axis is the parent's world x made perpendicular to the segment, the depth axis completes it toward
@@ -274,12 +279,17 @@ class Figure:
         dk = shape["girth"]["depth"] if part in ("spine", "chest", "neck") else 1.0  # a rounder belly, front to back
         ra, rb = (la * h * build * ga, da * h * ga * dk), (lb * h * build * gb, db * h * gb * dk)
         ext = (0.0, 0.0)
-        if part == "toe":  # the foot runs from behind the ankle (the heel) to past the toe joint
-            foot = shape["length"]["foot"]
-            ext = (0.045 * h * foot, 0.02 * h * foot)
+        a, b = item["a"], item["b"]
+        if part == "toe":  # the foot: a flat sole from the heel (behind the ankle) to the toe tip (rig.foot_sole)
+            sole = rig.foot_sole(body)
+            hd = sole["depth"] / 2 / math.cos(math.pi / SIDES)       # the heel reaches from the sole up to the ankle
+            td = min(hd, rb[1])
+            ra, rb = (ra[0], hd), (rb[0], td)
+            a = _at(item["a"], prot, [0.0, -sole["depth"] + hd * math.cos(math.pi / SIDES), -sole["heel"]])
+            b = _at(item["a"], prot, [0.0, -sole["depth"] + td * math.cos(math.pi / SIDES), sole["tip"]])
         if part == "hip":  # the pelvis: from the hip joint toward the center, drawn by both sides as one block
             ext = (0.0, 0.03 * h * shape["length"]["hip_width"])
-        m = segment_mesh(item["a"], item["b"], prot, ra, rb, ext=ext)
+        m = segment_mesh(a, b, prot, ra, rb, ext=ext)
         if m is None:
             return []
         tris, normals, facet, dirs = m

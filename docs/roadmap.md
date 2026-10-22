@@ -57,6 +57,9 @@ workspace they came from.
 - **Natural motion tools in the interface:** walk/run with weight shift, pelvis bob and rotation, heel–toe roll, arm
   swing with follow-through, overlapping action on head and markers, jumps with anticipation, squash and landing;
   reach/sit/lean/plant-feet as pose tools (today they exist only as scripts).
+- **Walk and run (done, `gait.py`):** footsteps first, heel strike, roll and toe-off, pelvis bob, sway, turn and drop,
+  counter-turning chest, lagging arm swing, start and stop. Still to come: a flat-footed **waddle** for bodies whose
+  feet outsize their legs (penguin, duck), curved paths and turns, stairs and slopes, carrying weight.
 - **What the model sees, visible:** for any frame, the exact attachments (guide, side view, labeled copy, light study,
   neighbours with overlays) and the prompt, in the interface.
 

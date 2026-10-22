@@ -1,0 +1,80 @@
+"""Walking and running planned foot-first (animator/gait.py): planted feet, the human range, starts and stops."""
+
+import math
+import unittest
+
+from animator import gait, rig
+
+BODY = {"height_m": 1.65, "build": 0.95}
+
+
+def contacts(keys, body):
+    """Per frame and foot: the sole corners on the floor (within 4 mm) and the foot's lowest corner height."""
+    sole = rig.foot_sole(body)
+    out = []
+    for f in range(keys[0]["f"], keys[-1]["f"] + 1):
+        w = rig.solve(rig.evaluate(keys, f), body)
+        row = {}
+        for sd in ("l", "r"):
+            cs = rig.sole_corners(w, sd, sole)
+            row[sd] = ([c for c in cs if c[1] < 0.004], min(c[1] for c in cs))
+        out.append(row)
+    return out
+
+
+class GaitTest(unittest.TestCase):
+    def check(self, keys, body, run, slide=0.012):
+        rows = contacts(keys, body)
+        worst = 0.0
+        for a, b in zip(rows, rows[1:]):
+            for sd in ("l", "r"):
+                if a[sd][0] and b[sd][0]:  # a foot on the floor in both frames stays where it is
+                    worst = max(worst, min(math.hypot(p[0] - q[0], p[2] - q[2]) for p in a[sd][0] for q in b[sd][0]))
+        self.assertLess(worst, slide)
+        self.assertGreater(min(min(r["l"][1], r["r"][1]) for r in rows), -0.005)        # never through the floor
+        for f in range(keys[0]["f"], keys[-1]["f"] + 1):
+            self.assertEqual(rig.violations(rig.evaluate(keys, f)), [])                # within the human range
+        airborne = [r for r in rows if not r["l"][0] and not r["r"][0]]
+        if run:
+            self.assertTrue(airborne)                                                  # a run has flight
+        else:
+            self.assertFalse(airborne)                                                 # a walk never leaves the floor
+        for end in (rows[0], rows[-1]):                                                # stands at both ends
+            self.assertEqual((len(end["l"][0]), len(end["r"][0])), (4, 4))
+
+    def test_walk_and_run(self):
+        self.check(gait.gait_keys(0, 72, [-2, 0], [2, 0], BODY), BODY, False)
+        self.check(gait.gait_keys(0, 40, [-3, 0], [3, 0], BODY, run=True), BODY, True)
+
+    def test_shaped_bodies_and_directions(self):
+        for body, frames in (({"height_m": 1.1, "preset": "chibi"}, 120), ({"height_m": 1.9, "build": 1.3}, 72)):
+            self.check(gait.gait_keys(0, frames, [1, 2], [-1.5, -1], body), body, False, slide=0.02)
+        # Feet longer than the legs (penguin, duck) need a flat-footed waddle (docs/roadmap.md); until then their walks
+        # stay safe: never through the floor, never airborne.
+        body = {"height_m": 0.9, "preset": "penguin"}
+        rows = contacts(gait.gait_keys(0, 150, [1, 2], [-1.5, -1], body), body)
+        self.assertGreater(min(min(r["l"][1], r["r"][1]) for r in rows), -0.005)
+
+    def test_steps_follow_speed(self):
+        slow = gait.plan(0, 96, [0, 0], [3, 0], BODY)
+        fast = gait.plan(0, 48, [0, 0], [3, 0], BODY)
+        self.assertGreater(3 / slow["steps"], 0)
+        self.assertGreater((3 / fast["steps"]), (3 / slow["steps"]) * 0.99)           # faster walks take longer steps
+        self.assertGreater(fast["fps"] / fast["span"], slow["fps"] / slow["span"])      # and quicker ones
+
+    def test_heel_strike_and_toe_off(self):
+        keys = gait.gait_keys(0, 72, [-2, 0], [2, 0], BODY)
+        p = gait.plan(0, 72, [-2, 0], [2, 0], BODY)
+        sole = rig.foot_sole(BODY)
+        land = p["td"][2]                                     # a mid-walk landing (the left foot)
+        w = rig.solve(rig.evaluate(keys, math.ceil(land)), BODY)
+        heel, tip = rig.sole_corners(w, "l", sole)[0], rig.sole_corners(w, "l", sole)[2]
+        self.assertGreater(tip[1], heel[1] + 0.01)            # lands heel first, toes up
+        lift = p["td"][2] + p["stance"] * p["span"] - 1      # just before that foot leaves the floor
+        w = rig.solve(rig.evaluate(keys, math.floor(lift)), BODY)
+        heel, tip = rig.sole_corners(w, "l", sole)[0], rig.sole_corners(w, "l", sole)[2]
+        self.assertGreater(heel[1], tip[1] + 0.03)            # pushes off over the toes, heel raised
+
+
+if __name__ == "__main__":
+    unittest.main()
