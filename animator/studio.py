@@ -338,8 +338,9 @@ class Studio:
             if root:
                 if "pos" in root:
                     key["root"]["pos"] = [float(c) for c in root["pos"]][:3]
-                if "yaw" in root:
-                    key["root"]["yaw"] = float(root["yaw"])
+                for axis in ("yaw", "pitch", "roll"):
+                    if axis in root:
+                        key["root"][axis] = float(root[axis])
             for name, v in (joints or {}).items():
                 key["joints"][name] = [float(c) for c in (list(v) + [0, 0, 0])[:3]]
             if expression is not None:
@@ -378,13 +379,43 @@ class Studio:
             if frm is None:
                 p = rig.evaluate(member["keys"], start)["root"]["pos"]
                 frm = [p[0], p[2]]
-            new = rig.walk_keys(int(start), int(end), frm, to, member["body"].get("height_m", 1.7), stride, run)
+            pitch0 = rig.evaluate(member["keys"], start)["root"].get("pitch", 0.0)
+            new = rig.walk_keys(int(start), int(end), frm, to, member["body"].get("height_m", 1.7), stride, run, pitch0)
             keys = [k for k in member["keys"] if not (start <= k["f"] <= end)]
             for k in new:
                 keys = timing.upsert_key(keys, k)
             member["keys"] = keys
             self._save_shot(shot, by, f"“{member['name']}” {'runs' if run else 'walks'} from frame {start} to {end}",
                             cast_id=cast_id)
+        return {"keys": len(new)}
+
+    def jump(self, shot_id: str, cast_id: str, start: int, end: int, to, frm=None, height: float = 1.0,
+             flips: float = 0.0, twist: float = 0.0, land: str = "superhero_landing", by: str = "user") -> dict:
+        """Anticipation, push-off, a ballistic arc (optionally flipping and twisting) and a landing pose, replacing the
+        keys in [start, end]. Later keys are turned by the same flips so nothing spins back afterwards."""
+        if land not in rig.PRESETS:
+            raise StudioError(f"unknown landing pose {land!r}; presets: {', '.join(rig.PRESETS)}")
+        if int(end) - int(start) < 6:
+            raise StudioError("a jump needs at least 6 frames")
+        with self.lock:
+            shot = self.shot(shot_id)
+            member = self._cast(shot, cast_id)
+            before = rig.evaluate(member["keys"], start)["root"]
+            if frm is None:
+                frm = [before["pos"][0], before["pos"][2]]
+            pitch0 = before.get("pitch", 0.0)
+            new = rig.jump_keys(int(start), int(end), frm, to, float(height), float(flips),
+                                member["body"].get("height_m", 1.7), land=land, twist=float(twist), pitch0=pitch0)
+            keys = [k for k in member["keys"] if not (start <= k["f"] <= end)]
+            for k in keys:
+                if k["f"] > end:
+                    k.setdefault("root", {})["pitch"] = k["root"].get("pitch", 0.0) + 360 * float(flips)
+                    k["root"]["yaw"] = k["root"].get("yaw", 0.0) + float(twist)
+            for k in new:
+                keys = timing.upsert_key(keys, k)
+            member["keys"] = keys
+            what = f"{abs(flips):g} {'front' if flips > 0 else 'back'} flip" if flips else "a jump"
+            self._save_shot(shot, by, f"“{member['name']}” leaps ({what}) from frame {start} to {end}", cast_id=cast_id)
         return {"keys": len(new)}
 
     def pose_at(self, shot_id: str, cast_id: str, f: int) -> dict:

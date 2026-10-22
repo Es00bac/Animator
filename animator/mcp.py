@@ -150,9 +150,11 @@ RIG = ("Angles are degrees [x, y, z], same meaning on both sides (the rig mirror
        "+x swings the limb FORWARD; elbow/knee +x bends; spine/neck/head +x bends or nods forward; ankle +x points the toes "
        "down. z = spread: limbs + swings away from the body midline (shoulder z 90 = arm straight out to the side); "
        "spine/neck/head + leans or tilts toward the character's own LEFT. y = twist: spine/neck/head + turns toward the "
-       "character's left; limbs + rotates outward. A joint rotates everything below it. root = {pos:[x,y,z], yaw}: pos is "
-       "the floor point under the pelvis in meters (+Y up; raise y to jump); yaw 0 faces the camera (+Z), 90 faces screen "
-       "right (+X), -90 screen left, 180 faces away.")
+       "character's left; limbs + rotates outward. A joint rotates everything below it. root = {pos:[x,y,z], yaw, pitch, "
+       "roll}: pos is the floor point under the pelvis in meters (+Y up; raise y to jump); yaw 0 faces the camera (+Z), 90 "
+       "faces screen right (+X), -90 screen left, 180 faces away; pitch turns the whole body about the pelvis (+ = forward, "
+       "360 = a front flip), roll tips it toward the character's own left (cartwheel). Angles accumulate past 360: never "
+       "wrap them back, or the body spins backwards between keys.")
 LAYER_FIELDS = {
     "name": STR(), "visible": BOOL(), "opacity": NUM("0..1", minimum=0, maximum=1), "blend": STR(enum=model.BLENDS),
     "parallax": NUM("How much the 2D camera moves this layer: 1 = with the stage, <1 far away, 0 = fixed to the screen"),
@@ -384,7 +386,7 @@ tool("pose_set", "Create or edit the pose key at `frame`. Keys persist; between 
      "before drawing. " + RIG,
      {"shot_id": SHOT, "cast_id": CAST, "frame": FRAME,
       "joints": OBJ("{joint: [x, y, z]} degrees. Joints: " + ", ".join(rig.POSABLE)),
-      "root": OBJ("{pos: [x, y, z], yaw}"), "expression": STR("Face for the drawing prompt (the mannequin has none), e.g. "
+      "root": OBJ("{pos: [x, y, z], yaw, pitch, roll}"), "expression": STR("Face for the drawing prompt (the mannequin has none), e.g. "
                                                             "'smiling', 'shouting'"),
       "ease": EASE, "replace": BOOL("Drop the evaluated pose; keep only the joints you give")},
      ["frame"], http=("PUT", "/api/shots/{shot_id}/cast/{cast_id}/keys"), ren={"frame": "f"})
@@ -400,6 +402,15 @@ tool("pose_walk", "Generate walking (or running) keys from floor point `from` to
      {"shot_id": SHOT, "cast_id": CAST, "start": FRAME, "end": FRAME, "to": VEC("[x, z]", 2), "from": VEC("[x, z]", 2),
       "run": BOOL(), "stride": NUM("Meters per step; default 0.42 x height (0.7 run)")},
      ["start", "end", "to"], http=("POST", "/api/shots/{shot_id}/cast/{cast_id}/walk"))
+tool("pose_jump", "Generate a jump from the current floor position (or `from`) to `to` ([x, z] meters) over frames "
+     "start..end: anticipation crouch, explosive push-off, a ballistic arc `height` meters high, then the landing pose "
+     "(default superhero_landing; e.g. crouch or knee_slide). flips: number of front flips (negative = back flips, 0.5 = "
+     "half), twist: degrees of spin about the vertical. Body pitch accumulates past 360 and later keys are turned with it, "
+     "so nothing spins back. Follow with pose_preset/pose_set to refine, and render_guide to check key frames.",
+     {"shot_id": SHOT, "cast_id": CAST, "start": FRAME, "end": FRAME, "to": VEC("[x, z]", 2), "from": VEC("[x, z]", 2),
+      "height": NUM("Apex of the pelvis arc above the floor, meters (default 1)"), "flips": NUM(), "twist": NUM(),
+      "land": STR("Landing preset (default superhero_landing)")},
+     ["start", "end", "to"], http=("POST", "/api/shots/{shot_id}/cast/{cast_id}/jump"))
 tool("pose_get", "The evaluated pose at a frame with joint world positions (meters) and screen positions (0..1 of the guide, "
      "[0,0] top-left) from the staging camera: check where hands and feet land relative to props and each other.",
      {"shot_id": SHOT, "cast_id": CAST, "frame": FRAME}, http=("GET", "/api/shots/{shot_id}/cast/{cast_id}/pose"),

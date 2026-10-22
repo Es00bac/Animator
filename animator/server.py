@@ -201,6 +201,12 @@ def _walk(s, a, q, b, by):
                   b.get("stride"), by)
 
 
+@route("POST", "/api/shots/{id}/cast/{cid}/jump")
+def _jump(s, a, q, b, by):
+    return s.jump(a["id"], a["cid"], int(b["start"]), int(b["end"]), b["to"], b.get("from"), float(b.get("height", 1.0)),
+                  float(b.get("flips", 0)), float(b.get("twist", 0)), b.get("land", "superhero_landing"), by)
+
+
 @route("GET", "/api/shots/{id}/cast/{cid}/pose")
 def _pose(s, a, q, b, by):
     return s.pose_at(a["id"], a["cid"], _int(q, "f", 0))

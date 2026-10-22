@@ -72,3 +72,39 @@ class PlacementTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ActionRigTest(unittest.TestCase):
+    def test_flip_accumulates_and_later_keys_follow(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = server.build(tmp, start_engine=False)
+            shot = s.create_shot(s.create_project("P")["id"], "Flip", duration=72)
+            cast = s.add_cast(shot["id"], s.create_asset("character", "Rin")["id"], pos=[0, 0, 4])
+            s.walk(shot["id"], cast["id"], 0, 20, [0, 1.5], run=True)
+            s.set_pose_key(shot["id"], cast["id"], 60, root={"pos": [0, 0, -4]})
+            s.jump(shot["id"], cast["id"], 20, 44, [0, -2.5], height=1.4, flips=1)
+            keys = s.shot(shot["id"])["cast"][0]["keys"]
+            mid = rig.evaluate(keys, 32)["root"]
+            self.assertGreater(mid["pos"][1], 1.0)                         # airborne
+            self.assertTrue(90 < mid["pitch"] < 270)                       # upside down mid-flip
+            self.assertAlmostEqual(rig.evaluate(keys, 44)["root"]["pitch"], 360)
+            self.assertAlmostEqual(rig.evaluate(keys, 60)["root"]["pitch"], 360)  # the later key turned with it
+            w = rig.solve(rig.evaluate(keys, 32), s.shot(shot["id"])["cast"][0]["body"])
+            self.assertLess(w["head"]["pos"][1], w["pelvis"]["pos"][1])   # head below pelvis at the top of the flip
+            s.engine.stop()
+
+    def test_camera_tracks_and_rolls(self):
+        shot = {"cast": [{"id": "c", "body": {}, "keys": [{"f": 0, "root": {"pos": [0, 0, 0]}, "joints": {}},
+                                                          {"f": 10, "root": {"pos": [3, 0, 0]}, "joints": {}}]}],
+                "camera3d": {"keys": [{"f": 0, "pos": [0, 1.5, 6], "look_at": {"cast_id": "c", "joint": "chest"},
+                                       "roll": 20, "fov": 40}]},
+                "width": 1920, "height": 1080}
+        for f in (0, 5, 10):
+            cam = rig.camera_at(shot, f)
+            chest = rig.solve(rig.evaluate(shot["cast"][0]["keys"], f), {})["chest"]["pos"]
+            x, y, _ = rig.project(cam, chest, 1920, 1080)
+            self.assertAlmostEqual(x, 960, delta=1)  # the subject stays centered while it moves
+            self.assertAlmostEqual(y, 540, delta=1)
+        cam = rig.camera_at(shot, 0)
+        left, right = rig.project(cam, [-1, 1.3, 0], 1920, 1080), rig.project(cam, [1, 1.3, 0], 1920, 1080)
+        self.assertGreater(right[1], left[1])  # positive roll tilts the picture clockwise

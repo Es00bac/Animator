@@ -17,9 +17,12 @@ on both sides of the body (the code mirrors the right side for you):
 A joint rotates everything below it: rotating l_shoulder moves the left upper arm,
 forearm and hand.
 
-Root: {"pos": [x, y, z], "yaw": deg}. pos is the floor point under the pelvis; raise y
-to jump. yaw 0 faces the camera (+Z), 90 faces screen right (+X), -90 screen left,
-180 faces away.
+Root: {"pos": [x, y, z], "yaw": deg, "pitch": deg, "roll": deg}. pos is the floor point under
+the pelvis; raise y to jump. yaw 0 faces the camera (+Z), 90 faces screen right (+X), -90
+screen left, 180 faces away. pitch turns the whole body about the pelvis: positive pitches
+forward (360 is a front flip, -360 a back flip). roll tips the whole body toward the
+character's own left (a cartwheel). Angles accumulate: keep counting past 360 rather than
+wrapping, so a later key does not spin back.
 """
 
 import math
@@ -122,7 +125,9 @@ def solve(pose: dict, body: dict | None = None) -> dict:
         local = local_rotation(name, joints.get(name)) if name in POSABLE else IDENTITY
         offset = [off[0] * h * build, off[1] * h, off[2] * h]
         if parent is None:
-            base = rot_y(root.get("yaw", 0))
+            # Whole-body orientation: yaw (facing), then pitch (positive = forward flip) and roll (positive = tip
+            # toward the character's own left, as in a cartwheel), all about the pelvis.
+            base = _mul(_mul(rot_y(root.get("yaw", 0)), rot_x(root.get("pitch", 0))), rot_z(-root.get("roll", 0)))
             pos = [rpos[0], rpos[1] + PELVIS_HEIGHT * h, rpos[2]]
             out[name] = {"pos": pos, "rot": _mul(base, local)}
             continue
@@ -236,6 +241,40 @@ PRESETS = {
                 "root_dy": 0.2, "note": "airborne, arms thrown up"},
     "bow": {"joints": {**_arms(sx=5, sz=2, ex=5), "spine": [25, 0, 0], "chest": [25, 0, 0], "neck": [10, 0, 0]},
             "note": "formal bow"},
+    "sprint": {"joints": {"spine": [14, 0, 0], "chest": [6, -12, 0], "neck": [-12, 0, 0], "head": [-6, 0, 0],
+                          "l_hip": [62, 0, 0], "l_knee": [55, 0, 0], "l_ankle": [-10, 0, 0],
+                          "r_hip": [-28, 0, 0], "r_knee": [95, 0, 0], "r_ankle": [25, 0, 0],
+                          "l_shoulder": [-55, 0, 8], "l_elbow": [95, 0, 0], "r_shoulder": [65, 0, 8], "r_elbow": [85, 0, 0]},
+               "root_dy": 0.03, "note": "all-out sprint, left knee driving up, body leaning in"},
+    "takeoff_crouch": {"joints": {"spine": [32, 0, 0], "chest": [12, 0, 0], "neck": [-20, 0, 0],
+                                  "l_hip": [85, 0, 8], "r_hip": [85, 0, 8], "l_knee": [105, 0, 0], "r_knee": [105, 0, 0],
+                                  "l_ankle": [-28, 0, 0], "r_ankle": [-28, 0, 0],
+                                  "l_shoulder": [-55, 0, 12], "r_shoulder": [-55, 0, 12], "l_elbow": [15, 0, 0],
+                                  "r_elbow": [15, 0, 0]},
+                       "root_dy": -0.2, "note": "anticipation before a jump: deep crouch, arms swung back"},
+    "takeoff_extend": {"joints": {"spine": [-6, 0, 0], "neck": [-12, 0, 0], "l_hip": [-8, 0, 0], "r_hip": [-8, 0, 0],
+                                  "l_knee": [4, 0, 0], "r_knee": [4, 0, 0], "l_ankle": [40, 0, 0], "r_ankle": [40, 0, 0],
+                                  "l_shoulder": [165, 0, 18], "r_shoulder": [165, 0, 18], "l_elbow": [8, 0, 0],
+                                  "r_elbow": [8, 0, 0]},
+                       "root_dy": 0.06, "note": "explosive push-off: fully extended, arms thrown overhead"},
+    "tuck": {"joints": {"spine": [32, 0, 0], "chest": [22, 0, 0], "neck": [25, 0, 0], "head": [10, 0, 0],
+                        "l_hip": [125, 0, 10], "r_hip": [125, 0, 10], "l_knee": [145, 0, 0], "r_knee": [145, 0, 0],
+                        "l_ankle": [30, 0, 0], "r_ankle": [30, 0, 0],
+                        "l_shoulder": [75, 0, 12], "r_shoulder": [75, 0, 12], "l_elbow": [95, 0, 0], "r_elbow": [95, 0, 0]},
+             "note": "tight tuck for flips: knees to chest, hands on shins"},
+    "superhero_landing": {"joints": {"spine": [60, 0, 0], "chest": [18, 0, 0], "neck": [-57, 0, 0], "head": [-15, 0, 0],
+                                     "l_hip": [100, 0, 16], "l_knee": [115, 0, 0], "l_ankle": [-12, 0, 0],
+                                     "r_hip": [25, 0, 8], "r_knee": [125, 0, 0], "r_ankle": [45, 0, 0],
+                                     "r_shoulder": [90, 0, 6], "r_elbow": [5, 0, 0], "r_wrist": [-20, 0, 0],
+                                     "l_shoulder": [-25, 0, 65], "l_elbow": [20, 0, 0]},
+                          "root_dy": -0.3, "note": "three-point landing: right fist and knee down, left foot planted, "
+                                                   "left arm out behind, eyes up"},
+    "knee_slide": {"joints": {"spine": [-22, 0, 0], "chest": [-12, 0, 0], "neck": [-10, 0, 0], "head": [-8, 0, 0],
+                              "l_hip": [-5, 0, 12], "r_hip": [-5, 0, 12], "l_knee": [105, 0, 0], "r_knee": [105, 0, 0],
+                              "l_ankle": [45, 0, 0], "r_ankle": [45, 0, 0],
+                              "l_shoulder": [25, 0, 75], "r_shoulder": [25, 0, 75], "l_elbow": [15, 0, 0],
+                              "r_elbow": [15, 0, 0]},
+                   "root_dy": -0.25, "note": "sliding on both knees, leaning back, arms flung wide"},
     "look_left": {"joints": {**_arms(), "neck": [0, 20, 0], "head": [0, 25, 0]}, "note": "head turned to own left"},
     "look_right": {"joints": {**_arms(), "neck": [0, -20, 0], "head": [0, -25, 0]}, "note": "head turned to own right"},
 }
@@ -267,13 +306,15 @@ def evaluate(keys: list, f: float) -> dict:
     for name in set(j0) | set(j1):
         joints[name] = timing.lerp(list(j0.get(name, [0, 0, 0])), list(j1.get(name, [0, 0, 0])), t)
     root = {"pos": timing.lerp(list(r0.get("pos", [0, 0, 0])), list(r1.get("pos", [0, 0, 0])), t),
-            "yaw": timing.lerp(r0.get("yaw", 0), r1.get("yaw", 0), t)}
+            "yaw": timing.lerp(r0.get("yaw", 0), r1.get("yaw", 0), t),
+            "pitch": timing.lerp(r0.get("pitch", 0), r1.get("pitch", 0), t),
+            "roll": timing.lerp(r0.get("roll", 0), r1.get("roll", 0), t)}
     expression = k0.get("expression", "") if t < 0.5 else k1.get("expression", "")
     return {"root": root, "joints": joints, "expression": expression}
 
 
 def walk_keys(start: int, end: int, a, b, height_m: float = 1.7, stride: float | None = None,
-              run: bool = False) -> list:
+              run: bool = False, pitch0: float = 0.0) -> list:
     """Pose keys for walking (or running) along the floor from a=[x,z] to b=[x,z]."""
     stride = stride or (0.42 if not run else 0.7) * height_m
     dx, dz = b[0] - a[0], b[1] - a[1]
@@ -293,9 +334,46 @@ def walk_keys(start: int, end: int, a, b, height_m: float = 1.7, stride: float |
             name = contact if half == 0 or run else "walk_passing"
             p = preset(name, mirror=mirror)
             pos = [a[0] + dx * u, p["root_dy"] * height_m, a[1] + dz * u]
-            keys = timing.upsert_key(keys, {"f": f, "root": {"pos": pos, "yaw": yaw}, "joints": p["joints"],
+            keys = timing.upsert_key(keys, {"f": f, "root": {"pos": pos, "yaw": yaw, "pitch": pitch0, "roll": 0.0},
+                                            "joints": p["joints"],
                                             "expression": "", "ease": "linear"})
     return keys
+
+
+def jump_keys(start: int, end: int, a, b, height: float = 1.0, flips: float = 0.0, height_m: float = 1.7,
+              yaw: float | None = None, land: str = "superhero_landing", twist: float = 0.0,
+              pitch0: float = 0.0) -> list:
+    """Pose keys for a jump from floor point a=[x,z] at `start` to b=[x,z] at `end`.
+
+    The first sixth is the anticipation crouch and push-off, the last key is the landing pose; in between the pelvis
+    follows a ballistic arc `height` meters above the floor. flips > 0 adds front flips (negative: back flips) and twist
+    adds degrees of spin about the vertical, spread over the airborne frames. pitch0 is the body pitch already
+    accumulated (keep counting past 360 so later keys never spin back).
+    """
+    span = max(6, end - start)
+    dx, dz = b[0] - a[0], b[1] - a[1]
+    if yaw is None:
+        yaw = math.degrees(math.atan2(dx, dz)) if math.hypot(dx, dz) > 1e-6 else 0.0
+    crouch, extend = preset("takeoff_crouch"), preset("takeoff_extend")
+    t_off, t_land = start + round(span / 6), end
+    air = t_land - t_off
+
+    def key(f, u, joints, dy, pitch, spin, ease="linear", lift=0.0):
+        pos = [a[0] + dx * u, dy * height_m + lift, a[1] + dz * u]
+        return {"f": int(f), "root": {"pos": pos, "yaw": yaw + spin, "pitch": pitch0 + pitch, "roll": 0.0},
+                "joints": joints, "expression": "", "ease": ease}
+
+    keys = [key(start, 0.0, crouch["joints"], crouch["root_dy"], 0, 0, "ease_in"),
+            key(t_off, 0.04, extend["joints"], extend["root_dy"], 0, 0)]
+    steps = max(2, round(air / 3))
+    tucked = preset("tuck")["joints"] if flips else extend["joints"]
+    for i in range(1, steps):
+        u = i / steps
+        joints = tucked if 0.15 < u < 0.85 else extend["joints"]
+        keys = timing.upsert_key(keys, key(t_off + round(air * u), 0.04 + 0.92 * u, joints, 0.0, 360 * flips * u,
+                                           twist * u, lift=4 * height * u * (1 - u)))
+    landing = preset(land)
+    return timing.upsert_key(keys, key(t_land, 1.0, landing["joints"], landing["root_dy"], 360 * flips, twist, "ease_out"))
 
 
 # Staging camera ----------------------------------------------------------------------
