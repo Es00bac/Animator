@@ -2,19 +2,22 @@
 // frame axis, hit testing and tooltip text. No drawing and no DOM here.
 import { exposure } from './rig3d.js';
 import { STATUS_LABEL } from './ui.js';
+import { intentPhrase } from './intents.js';
+import { jobAt, stateAt, stripTip } from './timeline-frames.js';
 
 export const HEAD_W = 220;
 export const RULER_H = 46;
 export const NOTE_Y = 38;
 export const PAD = 14;
-export const ROW_H = { cam: 26, cel: 48, layer: 30 };
+export const ROW_H = { cam: 26, cel: 60, layer: 30 };
+export const STRIP_H = 8;   // the frame-state strip under a drawing layer's cells
 export const KIND_LABEL = { background: 'Background', cel: 'Drawing layer', vector: 'Vector layer', image: 'Image layer', guide: 'Guide layer' };
 export const cadenceName = (n) => ({ 1: 'ones', 2: 'twos', 3: 'threes' }[n] || (n > 3 ? `${n}s` : ''));
 export const cadenceHint = (n) => (n === 1 ? 'a new drawing on every frame (on ones)' : `a new drawing every ${n === 2 ? '2nd' : n === 3 ? '3rd' : `${n}th`} frame (on ${cadenceName(n)})`);
 export const SLOT_STATUS = ['planned', 'waiting', 'queued', 'running', 'review', 'approved', 'rejected', 'failed', 'cancelled'];
 
-// Where things sit inside a row (px from the row's top): drawing cells, pose keys, layer-move keys.
-export const lanes = (row) => (row.type === 'cel' ? { cells: 14, pose: 32, xform: 42 } : { cells: row.h / 2, pose: row.h / 2, xform: row.h / 2 });
+// Where things sit inside a row (px from the row's top): drawing cells, the frame-state strip, pose keys, layer-move keys.
+export const lanes = (row) => (row.type === 'cel' ? { cells: 14, strip: 31, pose: 44, xform: 54 } : { cells: row.h / 2, pose: row.h / 2, xform: row.h / 2 });
 
 export function buildModel(state) {
   const shot = state.shot;
@@ -48,6 +51,7 @@ export function buildModel(state) {
       row.poseKeys = cast?.keys || [];
       const approved = list.filter((d) => d.blob).map((d) => d.frame);
       row.counts = { approved: approved.length, total: list.length };
+      row.fs = state.frames?.[layer.id] || null;   // {name, states: [per frame], jobs: {frame: job id}} from /frames
       Object.assign(row, exposureRuns(approved, layer.cycle, duration), { slots: emptySlots(list, layer.step || 2) });
     } else {
       row.job = layer.kind === 'background' ? latestJob(state.jobs, (j) => j.type === 'background' && j.layer_id === layer.id) : null;
@@ -111,9 +115,9 @@ function diamondsOf(row) {
 }
 
 export function hitTest(M, geo, x, y, noteHits = []) {
-  if (y < RULER_H) {
-    const note = noteHits.find((n) => Math.hypot(x - n.x, y - n.y) <= 7);
-    return { area: 'ruler', frame: geo.clampFrame(geo.frameAt(x)), note: note?.id || null };
+  if (y < RULER_H) {   // a note is its pin or, on a range, its whole band; the pin nearest the pointer wins
+    const near = noteHits.filter((n) => Math.abs(y - n.y) <= 7 && x >= n.x0 - 2 && x <= n.x1 + 2).sort((a, b) => Math.abs(x - a.x) - Math.abs(x - b.x));
+    return { area: 'ruler', frame: geo.clampFrame(geo.frameAt(x)), note: near[0]?.id || null, notePin: !!near[0] && Math.abs(x - near[0].x) <= 7 };
   }
   const yy = y - RULER_H + geo.scrollY;
   const row = M.rows.find((r) => yy >= r.y && yy < r.y + r.h);
@@ -129,6 +133,7 @@ export function hitTest(M, geo, x, y, noteHits = []) {
     const run = row.runs.find((r) => frame >= r.a && frame <= r.b);
     if (run) out.hold = run;
     if (!out.drawing && row.slots.includes(frame)) out.slot = true;
+    if (!out.outside && Math.abs(ry - lanes(row).strip) <= STRIP_H / 2 + 3) out.strip = { state: stateAt(row, frame), job_id: jobAt(row, frame) };
   }
   return out;
 }
@@ -144,13 +149,18 @@ export function describe(hit, M, state) {
   if (hit.area === 'ruler') {
     if (hit.note) {
       const n = (state.notes || []).find((x) => x.id === hit.note);
-      if (n) return { title: `${n.verdict[0].toUpperCase()}${n.verdict.slice(1)} note · ${at(n.frame)}`, lines: [n.text, n.status === 'resolved' ? 'Resolved' : 'Click to open the note'] };
+      if (n) {
+        const span = n.frame_end != null && n.frame_end > n.frame;
+        const where = span ? `frames ${n.frame}–${n.frame_end}${n.primary != null ? ` · primary ${n.primary}` : ''}` : at(n.frame);
+        return { title: `${n.verdict[0].toUpperCase()}${n.verdict.slice(1)} note · ${where}`, lines: [n.text, ...(n.intent ? [`Asks the director to ${intentPhrase(n.intent)}`] : []), n.status === 'resolved' ? 'Resolved' : 'Click to open the note'] };
+      }
     }
-    return { title: at(hit.frame), lines: ['Click or drag to move the playhead'] };
+    return { title: at(hit.frame), lines: ['Click or drag to move the playhead', 'Shift-drag to select a range of frames'] };
   }
   if (hit.area !== 'row') return null;
   const { row, frame } = hit;
   if (hit.diamond) return describeKey(hit.diamond, row, fps);
+  if (hit.strip) return stripTip(row, frame, M, fps, hit.hold);
   if (row.type === 'cel') {
     const name = row.cast?.name || row.layer.name;
     if (hit.drawing) {

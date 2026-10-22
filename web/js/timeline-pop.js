@@ -37,11 +37,11 @@ export function showMenu(items, x, y, title) {
   menuOff = () => { document.removeEventListener('pointerdown', away, true); document.removeEventListener('keydown', esc, true); window.removeEventListener('blur', closeMenu); };
 }
 
-// A small panel anchored above a button; closes on any outside click.
+// A small panel anchored above a button; closes on any outside click. cls: extra class names, e.g. 'wide'.
 let pop = null;
-export function togglePopover(node, anchor) {
+export function togglePopover(node, anchor, cls = '') {
   if (pop) { const same = pop.node === node; pop.close(); if (same) return; }
-  const box = el('div', { class: 'tl-pop' }, node);
+  const box = el('div', { class: `tl-pop ${cls}`.trim() }, node);
   document.body.append(box);
   const r = anchor.getBoundingClientRect();
   const w = box.offsetWidth, h = box.offsetHeight;

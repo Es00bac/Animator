@@ -27,7 +27,7 @@ references, so characters, clothes, props and places stay consistent across fram
 | **Layer** | `background`, `cel` (generated drawings of one cast member), `vector` (shapes and effects), `image` (a still), `guide`. Each has opacity, blend, parallax, cadence (`step`: ones/twos/threes), keyframed transform, effects and optional cycle. |
 | **Drawing** | A generated image at one frame of one cel layer. `origin` is `key` or `inbetween`. |
 | **Job** | A frozen generation request: prompt + numbered images (references, pose guide, endpoints). Status: waiting → queued → running → review → approved / rejected / failed / cancelled. |
-| **Note** | A review annotation pinned to a shot, frame (or range), layer and optional point; verdict good / fix / idea / question; replies; open/resolved. |
+| **Note** | A review annotation pinned to a shot, frame (or range, `frame`…`frame_end`, with the `primary` frame it is mainly about), layer and optional point; verdict good / fix / idea / question; for a range an `intent` (conform / replace / add / retime / other); replies; open/resolved. |
 
 ## Animation method
 
