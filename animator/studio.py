@@ -1055,7 +1055,7 @@ class Studio:
 
     def paint_plates(self, shot_id: str, first: int, last: int, name: str = "BG", direction: str = "",
                      min_res: float = 0.4, depth: float | None = None, start: str = "first", by: str = "user",
-                     after: str | None = None) -> dict:
+                     after: str | None = None, blocks=None) -> dict:
         """Plan the plates for frames [first, last] (plan_plates) and queue them as a chain: the `start` plate ("first",
         "last" or "middle") is painted first and each neighbor waits for the one before it, so every plate continues
         the approved ones and the seams match. Each goes on its own new background layer, the plates nearer the start
@@ -1075,7 +1075,7 @@ class Studio:
                 nb = [j for j in (i - 1, i + 1) if j in layer_of]
                 prev = layer_of[nb[0]] if nb else None
             job = self.request_background(shot_id, direction=direction, by=by, frame=p["frame"], mapped=True,
-                                          cover=p["cover"], depth=depth, name=label, after=prev)
+                                          cover=p["cover"], depth=depth, name=label, after=prev, blocks=blocks)
             layer_of[i] = job["layer_id"]
             jobs.append({**p, "job": job["id"], "layer_id": job["layer_id"], "name": label})
         # Stack: the start plate (painted first, the reference the others continue) on top of its neighbors.

@@ -583,7 +583,9 @@ tool("paint_plates", "Cover a camera move with camera-mapped plates automaticall
      "studio adds where each plate's camera looks.",
      {"shot_id": SHOT, "first": FRAME, "last": FRAME, "name": STR("Layer name prefix"), "direction": DIRECTION,
       "min_res": NUM(), "depth": NUM("Meters (for a travelling camera)"), "start": STR(enum=["first", "last", "middle"]),
-      "plan_only": BOOL(), "after": STR("Background layer whose approved plate the first one continues")},
+      "plan_only": BOOL(), "after": STR("Background layer whose approved plate the first one continues"),
+      "blocks": ARR("Layout block ids the guides show (default all; leave out set pieces drawn as their own cut-outs)",
+                    STR())},
      ["shot_id", "first", "last"], http=("POST", "/api/shots/{shot_id}/plates"))
 tool("draw_prop", "Queue a layout block's linked library item (furniture, prop, architecture; set object asset_id) as "
      "its own cut-out layer of the shot, drawn from the camera exactly where the block stands. Use it for set pieces a "

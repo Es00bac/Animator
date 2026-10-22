@@ -353,7 +353,8 @@ def _plates(s, a, q, b, by):
     if b.get("plan_only"):
         return {"plates": s.plan_plates(a["id"], b["first"], b["last"], float(b.get("min_res") or 0.4), b.get("depth"))}
     return s.paint_plates(a["id"], b["first"], b["last"], b.get("name") or "BG", b.get("direction", ""),
-                          float(b.get("min_res") or 0.4), b.get("depth"), b.get("start") or "first", by, b.get("after"))
+                          float(b.get("min_res") or 0.4), b.get("depth"), b.get("start") or "first", by, b.get("after"),
+                          b.get("blocks"))
 
 
 @route("GET", "/api/jobs")
