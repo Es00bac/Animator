@@ -137,6 +137,7 @@ class Studio:
         # rises above height_m) backs the camera off so nothing is cut at the top.
         parts = rig.bones(rig.solve(pose, member["body"]), member["body"])
         top = max((max(b["a"][1], b["b"][1]) + b["radius"]) if b["kind"] == "bone" else b["center"][1] + max(b["radii"]) for b in parts) - low
+        top *= 1.07  # headroom: a big head's near side stands out toward the camera and looks taller in perspective
         import math
         half = max(h * 0.6967, top * 0.56)
         mid = h * 0.5 if top <= h * 1.19 else top / 2          # the usual frame spans -0.2 h .. 1.2 h
