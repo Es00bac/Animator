@@ -409,3 +409,22 @@ class RegisterBestTest(unittest.TestCase):
         a, b = np.asarray(out.getchannel("A")) > 128, np.asarray(rig) > 128
         self.assertGreater((a & b).sum() / (a | b).sum(), 0.85)
         self.assertEqual(int(np.asarray(out.getchannel("A"))[-1].max()), 255)  # still cut at the bottom edge
+
+
+class FillMotionTest(unittest.TestCase):
+    def test_moving_rig_gets_twos_and_a_still_one_holds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = server.build(tmp, start_engine=False)
+            bob = s.create_asset("character", "Bob", "courier")
+            shot = _shot(s, seconds=2)
+            cast = s.add_cast(shot["id"], bob["id"], pos=[-1.5, 0, 0])
+            s.walk(shot["id"], cast["id"], 0, 24, [1.5, 0])          # walks for a second, then stands still
+            shot = s.shot(shot["id"])
+            layer = next(l for l in shot["layers"] if l["kind"] == "cel")
+            from animator import qa
+            member = shot["cast"][0]
+            need = qa.needed_frames(s.store, shot, layer, member, 0.03, extra=[0], every=2)
+            moving = [f for f in need if f <= 24]
+            self.assertTrue(all(b - a <= 2 for a, b in zip([0] + moving, moving)), moving)
+            self.assertLessEqual(len([f for f in need if f > 28]), 1)  # still: held
+            s.engine.stop()

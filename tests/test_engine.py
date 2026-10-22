@@ -257,3 +257,31 @@ class RecycleTest(unittest.TestCase):
             drain(eng)
             self.assertEqual(len(seen), 2)  # 4 turns, a fresh worker every 2
             eng.stop()
+
+
+class RemoteWorkerTest(unittest.TestCase):
+    def test_a_remote_slot_uploads_inputs_and_returns_the_image(self):
+        ssh = str(Path(__file__).with_name("fake_ssh.py"))
+        with tempfile.TemporaryDirectory() as tmp:
+            s = server.build(tmp, start_engine=False)
+            s.update_settings({"codex_command": FAKE, "image_workers": 0, "ssh_command": ssh,
+                               "remote_workers": [{"host": "otherbox", "count": 2, "codex_command": FAKE}],
+                               "review_policy": {"reference": "auto", "key": "auto", "inbetween": "auto",
+                                                 "background": "auto"}})
+            eng = s.engine
+            eng.remote_memory = lambda host: 50000
+            bob = s.create_asset("character", "Bob", "courier", request_sheet=True)
+            drain(eng)
+            jobs = [j for j in s.store.list("jobs") if j.get("asset_id") == bob["id"]]
+            self.assertTrue(jobs and all(j["status"] == "approved" for j in jobs), [j["status"] for j in jobs])
+            self.assertTrue(all(j["worker"].startswith("otherbox-") for j in jobs))
+            # The side view was drawn from the approved front view, which the remote worker had to receive.
+            side = next(j for j in jobs if j["view"] == "side")
+            self.assertIn("Image 1: Approved front view", side["frozen"]["prompt"])
+            self.assertTrue(all(w.host == "otherbox" for w in eng.workers.values()))
+            eng.stop()
+
+    def test_slot_hosts(self):
+        from animator.jobs import slot_host
+        self.assertIsNone(slot_host("codex-3"))
+        self.assertEqual(slot_host("qinda-12"), "qinda")

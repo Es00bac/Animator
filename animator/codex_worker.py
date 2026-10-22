@@ -6,12 +6,16 @@ gets no shell, no sub-agents and no approvals: it may only call image generation
 """
 
 import base64
+import io
 import json
 import os
 import queue
+import shlex
 import subprocess
+import tarfile
 import threading
 import time
+import uuid
 from pathlib import Path
 
 INSTRUCTIONS = (
@@ -26,13 +30,19 @@ class CodexError(RuntimeError):
 
 
 class CodexImageWorker:
+    """host: run the app-server on another machine over ssh (`ssh_command host ...`, key auth, no prompts). Each
+    turn's input images are sent there in one tar stream, the result is fetched back, and the remote files are removed.
+    The remote environment drops the API-key variables too."""
+
     def __init__(self, command: str = "codex", model: str = "", effort: str = "", name: str = "codex-1",
-                 extra_args: list | None = None):
+                 extra_args: list | None = None, host: str | None = None, ssh_command: str = "ssh"):
         self.command = command
         self.model = model
         self.effort = effort
         self.name = name
         self.extra_args = extra_args or []
+        self.host = host
+        self.ssh = shlex.split(ssh_command)
         self.proc = None
         self.lines: queue.Queue = queue.Queue()
         self.next_id = 100
@@ -48,10 +58,36 @@ class CodexImageWorker:
         args = [self.command, "app-server", "--listen", "stdio://",
                 "-c", "features.multi_agent=false", "-c", "features.shell_tool=false",
                 "-c", "features.unified_exec=false", *self.extra_args]
+        if self.host:
+            remote = ["env", "-u", "OPENAI_API_KEY", "-u", "CODEX_API_KEY", *args]
+            args = self._ssh_args(" ".join(shlex.quote(a) for a in remote))
         self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.DEVNULL, env=env, text=True, bufsize=1)
         self.lines = queue.Queue()
         threading.Thread(target=self._read, args=(self.proc, self.lines), daemon=True).start()
+
+    def _ssh_args(self, remote_command: str) -> list:
+        return [*self.ssh, "-T", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=30", self.host, remote_command]
+
+    def _remote(self, remote_command: str, data: bytes | None = None, timeout: float = 120) -> bytes:
+        r = subprocess.run(self._ssh_args(remote_command), input=data, capture_output=True, timeout=timeout)
+        if r.returncode != 0:
+            raise CodexError(f"ssh {self.host} failed (exit {r.returncode}): "
+                             + r.stderr.decode("utf-8", "replace").strip()[-300:])
+        return r.stdout
+
+    def _upload(self, images: list) -> tuple:
+        """Send the input images to a fresh directory on the host; returns (remote dir, remote image paths)."""
+        rdir = f"/tmp/animator-{self.name}-{uuid.uuid4().hex[:10]}"
+        buf = io.BytesIO()
+        names = []
+        with tarfile.open(fileobj=buf, mode="w") as tar:
+            for i, p in enumerate(images):
+                name = f"img{i}{Path(p).suffix or '.png'}"
+                tar.add(str(p), arcname=name)
+                names.append(f"{rdir}/{name}")
+        self._remote(f"mkdir -p {shlex.quote(rdir)} && tar xf - -C {shlex.quote(rdir)}", buf.getvalue())
+        return rdir, names
 
     @staticmethod
     def _read(proc, lines):
@@ -164,8 +200,21 @@ class CodexImageWorker:
             raise CodexError("This Codex provider does not offer image generation.")
         out_dir = Path(out_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
+        rdir = None
+        if self.host:
+            rdir, images = self._upload(images)
+        try:
+            return self._turn(prompt, images, out_dir, rdir, on_event, cancel, timeout)
+        finally:
+            if rdir:
+                try:
+                    self._remote(f"rm -rf {shlex.quote(rdir)}", timeout=60)
+                except (CodexError, subprocess.TimeoutExpired):
+                    pass
+
+    def _turn(self, prompt, images, out_dir: Path, rdir, on_event, cancel, timeout) -> dict:
         with self._lock:
-            params = {"cwd": str(out_dir), "ephemeral": True, "approvalPolicy": "never",
+            params = {"cwd": rdir or str(out_dir), "ephemeral": True, "approvalPolicy": "never",
                       "sandbox": "workspace-write", "developerInstructions": INSTRUCTIONS}
             if self.model:
                 params["model"] = self.model
@@ -214,11 +263,14 @@ class CodexImageWorker:
             finally:
                 self.current = None
 
-    @staticmethod
-    def _save(item: dict, out_dir: Path):
+    def _save(self, item: dict, out_dir: Path):
         saved = item.get("savedPath")
-        if saved and Path(saved).exists():
+        if saved and not self.host and Path(saved).exists():
             return Path(saved)
+        if saved and self.host and not item.get("result"):  # the picture is on the other machine: fetch it
+            path = out_dir / ("generated" + (Path(saved).suffix or ".png"))
+            path.write_bytes(self._remote(f"cat {shlex.quote(saved)}", timeout=300))
+            return path
         result = item.get("result") or ""
         if result.startswith("data:"):
             result = result.split(",", 1)[1]

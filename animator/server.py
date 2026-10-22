@@ -305,7 +305,20 @@ def _key_drawing(s, a, q, b, by):
 @route("POST", "/api/shots/{id}/layers/{lid}/inbetweens")
 def _inbetweens(s, a, q, b, by):
     return s.plan_inbetweens(a["id"], a["lid"], int(b["start"]), int(b["end"]), b.get("step"),
-                             b.get("direction", ""), by)
+                             b.get("direction", ""), by, b.get("frames"))
+
+
+@route("POST", "/api/shots/{id}/layers/{lid}/fill")
+def _fill(s, a, q, b, by):
+    return s.fill_motion(a["id"], a["lid"], float(b.get("bound") or 0.03), b.get("direction", ""), by,
+                         b.get("every", 2))
+
+
+@route("GET", "/api/shots/{id}/qa")
+def _qa(s, a, q, b, by):
+    from . import qa
+
+    return qa.report(s.store, s.shot(a["id"]), float(q.get("pose_bound") or 0.06), float(q.get("jump_bound") or 0.05))
 
 
 @route("POST", "/api/shots/{id}/layers/{lid}/reregister")

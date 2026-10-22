@@ -1,6 +1,7 @@
 """Generation queue: promotes jobs whose dependencies are approved, freezes their inputs,
 and runs them on a small pool of Codex image workers."""
 
+import subprocess
 import threading
 import time
 import traceback
@@ -10,7 +11,14 @@ from .codex_worker import CodexError, CodexImageWorker
 
 
 # Codex errors worth retrying automatically (start-up and connection hiccups, not refusals or bad requests).
-TRANSIENT = ("timed out", "timeout", "connection reset", "broken pipe", "temporarily unavailable", "rate limit")
+TRANSIENT = ("timed out", "timeout", "connection reset", "broken pipe", "temporarily unavailable", "rate limit",
+             "connection closed", "stopped responding", "ssh ")
+
+
+def slot_host(slot: str):
+    """The machine a worker slot runs on: None for local slots ("codex-3"), else the host ("qinda-3")."""
+    host = slot.rsplit("-", 1)[0]
+    return None if host == "codex" else host
 
 
 def available_memory_mb():
@@ -38,10 +46,16 @@ class JobEngine:
         self._lock = threading.Lock()
         self._memory_note = False
         self.turns = {}        # slot -> turns its current worker has run
+        self._remote_mem = {}  # host -> (checked at, MB available)
         studio.engine = self
 
     def _codex_worker(self, slot: str):
         s = self.studio.settings()
+        host = slot_host(slot)
+        if host:
+            r = next((r for r in s.get("remote_workers") or [] if r.get("host") == host), {})
+            return CodexImageWorker(r.get("codex_command") or "codex", s["codex_model"], s["codex_effort"], name=slot,
+                                    host=host, ssh_command=s.get("ssh_command") or "ssh")
         return CodexImageWorker(s["codex_command"], s["codex_model"], s["codex_effort"], name=slot)
 
     def start(self):
@@ -75,12 +89,60 @@ class JobEngine:
         if w:
             w.close()
 
-    def _trim_workers(self, limit: int):
-        """Close idle Codex workers in slots above the limit (after the person lowers image_workers)."""
+    def _free_slot(self, limit: int, remotes: dict, floor: int):
+        """A free worker slot: a local one while there is memory for it (one may always run), else one on a remote
+        host that has room and memory; None when everything is busy."""
         busy = {v[0] for v in self.running.values()}
+        local_busy = [b for b in busy if not slot_host(b)]
+        if len(local_busy) < limit:
+            free = self.memory() if floor else None
+            if free is None or free >= floor or not local_busy:
+                self._memory_note = False
+                return next(f"codex-{i}" for i in range(1, limit + 2) if f"codex-{i}" not in busy)
+            if not self._memory_note:
+                self._memory_note = True
+                self.bus.publish("engine.memory", f"Waiting for memory: {free} MB available, {floor} MB needed to "
+                                 "start another Codex worker", "studio", available=free)
+        for host, n in remotes.items():
+            mine = [b for b in busy if slot_host(b) == host]
+            if len(mine) >= n:
+                continue
+            free = self.remote_memory(host) if floor else None
+            if free is not None and free < floor and mine:
+                continue
+            return next(f"{host}-{i}" for i in range(1, n + 2) if f"{host}-{i}" not in busy)
+        return None
+
+    def remote_memory(self, host: str):
+        """Available memory (MB) on a remote worker host, checked over ssh at most every 20 seconds; None if unknown."""
+        now = time.time()
+        hit = self._remote_mem.get(host)
+        if hit and now - hit[0] < 20:
+            return hit[1]
+        free = None
+        try:
+            ssh = (self.studio.settings().get("ssh_command") or "ssh").split()
+            out = subprocess.run([*ssh, "-T", "-o", "BatchMode=yes", host, "awk '/MemAvailable/{print $2}' /proc/meminfo"],
+                                 capture_output=True, text=True, timeout=15).stdout.strip()
+            free = int(out) // 1024 if out.isdigit() else None
+        except (OSError, subprocess.TimeoutExpired, ValueError):
+            free = None
+        self._remote_mem[host] = (now, free)
+        return free
+
+    def _trim_workers(self, limit: int, remotes: dict | None = None):
+        """Close idle Codex workers in slots above the limits (after the person lowers image_workers or a remote
+        host's count)."""
+        remotes = remotes or {}
+        busy = {v[0] for v in self.running.values()}
+
+        def allowed(slot):
+            host = slot_host(slot)
+            n = int(slot.rsplit("-", 1)[-1])
+            return n <= max(1, limit) if not host else n <= remotes.get(host, 0)
+
         with self._lock:
-            extra = [slot for slot in self.workers
-                     if slot not in busy and int(slot.rsplit("-", 1)[-1]) > max(1, limit)]
+            extra = [slot for slot in self.workers if slot not in busy and not allowed(slot)]
             closing = [self.workers.pop(slot) for slot in extra]
         for w in closing:
             w.close()
@@ -125,24 +187,16 @@ class JobEngine:
                 st.set_job(job, "waiting", "studio", f"Blocked: {job['title']} needs a dependency redrawn")
         s = st.settings()
         limit = max(0, int(s["image_workers"]))
-        self._trim_workers(limit)
+        remotes = {r["host"]: max(0, int(r.get("count") or 0)) for r in s.get("remote_workers") or [] if r.get("host")}
+        self._trim_workers(limit, remotes)
         if s["queue_paused"]:
             return
         queued = sorted(self.store.list("jobs", status="queued"), key=lambda j: (j.get("priority", 0), j["created"]))
         floor = int(s.get("min_free_memory_mb") or 0)
         for job in queued:
-            if len(self.running) >= limit:
+            slot = self._free_slot(limit, remotes, floor)
+            if not slot:
                 break
-            free = self.memory() if floor else None
-            if free is not None and free < floor and self.running:  # always allow one worker, never pile on more
-                if not self._memory_note:
-                    self._memory_note = True
-                    self.bus.publish("engine.memory", f"Waiting for memory: {free} MB available, {floor} MB needed to "
-                                     "start another Codex worker", "studio", available=free)
-                break
-            self._memory_note = False
-            slot = next(f"codex-{i}" for i in range(1, limit + 2) if f"codex-{i}" not in
-                        {v[0] for v in self.running.values()})
             cancel = threading.Event()
             self.running[job["id"]] = (slot, cancel)
             st.set_job(job, "running", slot, f"Drawing: {job['title']}", worker=slot)

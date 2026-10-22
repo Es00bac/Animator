@@ -1,0 +1,215 @@
+"""Shot QA: does every frame show each character where, how big and in what pose the rig says?
+
+Measured per cel layer of a cast member and per frame f (docs/design.md "Shot QA"):
+
+  shown     the drawing exposed at f (x-sheet hold, cycles)
+  pose_err  how far the shown drawing's pose is from the rig's pose at f: the rig's joints at the drawing's frame,
+            carried to f exactly as the compositor carries the drawing, against the rig's joints at f, over the
+            figure's screen height (the largest over head, hands, elbows, feet and knees). A held drawing whose limbs
+            the rig has moved on from reads as a slideshow; this is the number that says so.
+  scale     the drawn silhouette's height on screen over the mannequin's at f
+  jump      the frame-to-frame change of the drawn silhouette's box (center, height) that the rig's motion does not
+            explain, over the figure height: a pop in position or size
+
+`report(store, shot)` summarizes every cast layer; `needed_frames` says where new drawings must go so that the pose
+error stays under a bound (auto-timing: ones in fast motion, twos or threes in slower motion, holds when still).
+"""
+
+import math
+
+import numpy as np
+from PIL import Image
+
+from . import compose, rig, timing
+
+JOINTS = ("head", "l_wrist", "r_wrist", "l_elbow", "r_elbow", "l_ankle", "r_ankle", "l_knee", "r_knee")
+
+
+class _Rig:
+    """Projected joints and screen box of one cast member, memoized per frame."""
+
+    def __init__(self, shot: dict, member: dict):
+        self.shot, self.member = shot, member
+        self.W, self.H = int(shot.get("width", 1920)), int(shot.get("height", 1080))
+        self.cache = {}
+
+    def at(self, f: float):
+        if f not in self.cache:
+            cam = rig.camera_at(self.shot, f)
+            world = rig.solve(rig.evaluate(self.member.get("keys") or [], f), self.member.get("body"))
+            pts = {}
+            for j in JOINTS:
+                x, y, z = rig.project(cam, world[j]["pos"], self.W, self.H)
+                if x is not None:
+                    pts[j] = (x, y)
+            box = rig.screen_bounds(self.shot, self.member, f, self.W, self.H)
+            self.cache[f] = (pts, box)
+        return self.cache[f]
+
+
+def _carry(shot, layer, member, d, f):
+    if not layer.get("carry") or d == f:
+        return np.eye(3)
+    c = compose.carry_matrix(shot, member, d, f)
+    return np.eye(3) if c is None else c
+
+
+def pose_error(r: _Rig, shot, layer, member, d, f):
+    """Largest distance between the rig's joints at d (carried to f) and at f, over the rig's screen height at f."""
+    pd, _ = r.at(d)
+    pf, box = r.at(f)
+    if not box:
+        return None
+    h = max(1.0, box[3] - box[1])
+    C = _carry(shot, layer, member, d, f)
+    err = 0.0
+    for j, (x, y) in pd.items():
+        if j not in pf:
+            continue
+        q = C @ np.array([x, y, 1.0])
+        err = max(err, math.hypot(q[0] - pf[j][0], q[1] - pf[j][1]) / h)
+    return err
+
+
+def _alpha_box(store, blob, cache):
+    if blob not in cache:
+        with Image.open(store.blob_path(blob)) as im:
+            a = im.getchannel("A") if "A" in im.getbands() else None
+            cache[blob] = (im.size, a.point(lambda v: 255 if v > 128 else 0).getbbox() if a else (0, 0, *im.size))
+    return cache[blob]
+
+
+def _drawn_box(store, shot, layer, member, d, f, blob, placement, cache):
+    """The drawn silhouette's box on screen at frame f (placement and carry applied)."""
+    (iw, ih), bb = _alpha_box(store, blob, cache)
+    if not bb or not placement:
+        return None
+    x, y, w, h = placement
+    sx, sy = w / iw, h / ih
+    C = _carry(shot, layer, member, d, f)
+    pts = np.array([[x + bb[0] * sx, x + bb[2] * sx, x + bb[2] * sx, x + bb[0] * sx],
+                    [y + bb[1] * sy, y + bb[1] * sy, y + bb[3] * sy, y + bb[3] * sy], [1, 1, 1, 1]], float)
+    q = C @ pts
+    return [float(q[0].min()), float(q[1].min()), float(q[0].max()), float(q[1].max())]
+
+
+def layer_frames(store, shot: dict, layer: dict, member: dict, drawings: dict | None = None, cache=None):
+    """Per-frame measurements for one cast layer: [{f, shown, pose_err, box, rig_box, scale}].
+    drawings: {frame: (blob, placement)} to measure (default: the approved drawings of the layer)."""
+    cache = {} if cache is None else cache
+    if drawings is None:
+        _frames, by = compose._drawings(store, shot["id"], layer["id"], None)
+        drawings = by
+    frames = sorted(drawings)
+    r = _Rig(shot, member)
+    out = []
+    for f in range(int(shot["duration"])):
+        d = timing.exposure(frames, f, layer.get("cycle"))
+        pf, rbox = r.at(f)
+        row = {"f": f, "shown": d, "pose_err": None, "box": None, "rig_box": rbox, "scale": None}
+        if d is not None and rbox:
+            row["pose_err"] = pose_error(r, shot, layer, member, d, f)
+            blob, placement = drawings[d]
+            box = _drawn_box(store, shot, layer, member, d, f, blob, placement, cache)
+            row["box"] = box
+            if box:
+                row["scale"] = (box[3] - box[1]) / max(1.0, rbox[3] - rbox[1])
+        out.append(row)
+    return out
+
+
+def _on_screen(box, W, H):
+    return box and box[2] > 0 and box[0] < W and box[3] > 0 and box[1] < H
+
+
+def summarize(rows, W, H, pose_bound=0.06, jump_bound=0.05) -> dict:
+    """Numbers for a layer: drawings, pose error percentiles, under-drawn frames and runs, scale spread, pops."""
+    seen = [r for r in rows if r["pose_err"] is not None and _on_screen(r["rig_box"], W, H)]
+    errs = np.array([r["pose_err"] for r in seen]) if seen else np.zeros(0)
+    over = [r["f"] for r in seen if r["pose_err"] > pose_bound]
+    runs, run = [], []
+    for f in over:
+        if run and f == run[-1] + 1:
+            run.append(f)
+        else:
+            if run:
+                runs.append(run)
+            run = [f]
+    if run:
+        runs.append(run)
+    jumps = []
+    for a, b in zip(rows, rows[1:]):
+        if not (a["box"] and b["box"] and a["rig_box"] and b["rig_box"]) or not _on_screen(b["rig_box"], W, H):
+            continue
+        h = max(1.0, b["rig_box"][3] - b["rig_box"][1])
+        dc = [((b["box"][i] + b["box"][i + 2]) - (a["box"][i] + a["box"][i + 2])) / 2
+              - ((b["rig_box"][i] + b["rig_box"][i + 2]) - (a["rig_box"][i] + a["rig_box"][i + 2])) / 2 for i in (0, 1)]
+        ha, hb = a["box"][3] - a["box"][1], b["box"][3] - b["box"][1]
+        ra, rb = a["rig_box"][3] - a["rig_box"][1], b["rig_box"][3] - b["rig_box"][1]
+        dh = (hb / max(1.0, ha)) / (rb / max(1.0, ra)) - 1 if ha > 1 and ra > 1 else 0.0
+        jumps.append({"f": b["f"], "move": math.hypot(*dc) / h, "size": dh, "new": a["shown"] != b["shown"]})
+    pops = [j for j in jumps if j["move"] > jump_bound or abs(j["size"]) > jump_bound]
+    scales = np.array([r["scale"] for r in seen if r["scale"]]) if seen else np.zeros(0)
+    shown = sorted({r["shown"] for r in rows if r["shown"] is not None})
+    return {
+        "drawings": len(shown),
+        "frames": len(rows),
+        "pose_err_p50": round(float(np.percentile(errs, 50)), 4) if len(errs) else None,
+        "pose_err_p95": round(float(np.percentile(errs, 95)), 4) if len(errs) else None,
+        "pose_err_max": round(float(errs.max()), 4) if len(errs) else None,
+        "under_drawn_frames": len(over),
+        "longest_under_drawn": [max(runs, key=len)[0], max(runs, key=len)[-1]] if runs else [],
+        "under_drawn_runs": len(runs),
+        "scale_median": round(float(np.median(scales)), 3) if len(scales) else None,
+        "scale_spread": round(float(np.percentile(scales, 90) - np.percentile(scales, 10)), 3) if len(scales) else None,
+        "pops": len(pops),
+        "worst_pops": sorted(pops, key=lambda j: -max(j["move"], abs(j["size"])))[:5],
+        "missing_frames": len([r for r in rows if r["shown"] is None]),
+    }
+
+
+def report(store, shot: dict, pose_bound=0.06, jump_bound=0.05) -> dict:
+    """{layer name: summary} for every cast member's cel layer of a shot."""
+    W, H = int(shot.get("width", 1920)), int(shot.get("height", 1080))
+    out, cache = {}, {}
+    for member in shot.get("cast") or []:
+        layer = next((l for l in shot["layers"] if l["id"] == member.get("layer_id")), None)
+        if not layer or not layer.get("visible", True):
+            continue
+        rows = layer_frames(store, shot, layer, member, cache=cache)
+        out[layer["name"]] = summarize(rows, W, H, pose_bound, jump_bound)
+    return out
+
+
+def needed_frames(store, shot: dict, layer: dict, member: dict, bound=0.04, extra=(), every: int | None = None,
+                  still: float = 0.004) -> list:
+    """Frames where new drawings must go so that the shown drawing never strays more than `bound` (pose error, a
+    fraction of the figure height) from the rig, given the approved drawings plus `extra` planned frames. Greedy:
+    walking forward from each drawing, the next one goes at the first frame whose error would exceed the bound.
+    every: also no drawing is held longer than this many frames while the rig moves at all (pose error above
+    `still`): every=2 animates all motion at least on twos. Frames re-exposed by a cycle are left to the cycle."""
+    _f, by = compose._drawings(store, shot["id"], layer["id"], None)
+    have = set(by) | set(int(x) for x in extra)
+    r = _Rig(shot, member)
+    W, H = int(shot.get("width", 1920)), int(shot.get("height", 1080))
+    need = []
+    cur = None  # the drawing shown at the frame being examined (walking forward)
+    all_frames = list(range(int(shot["duration"]) + 1))
+    for f in range(int(shot["duration"])):
+        if f in have:
+            cur = f
+            continue
+        if timing.exposure(all_frames, f, layer.get("cycle")) != f:
+            continue  # a cycle re-exposes another frame's drawing here
+        _pf, box = r.at(f)
+        if not _on_screen(box, W, H):
+            continue
+        if cur is None:
+            need.append(f)
+            cur = f
+            continue
+        e = pose_error(r, shot, layer, member, cur, f)
+        if e is not None and (e > bound or (every and f - cur >= every and e > still)):
+            need.append(f)
+            cur = f
+    return need

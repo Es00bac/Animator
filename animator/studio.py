@@ -52,7 +52,7 @@ class Studio:
             raise StudioError(f"unknown settings: {', '.join(sorted(bad))}")
         if by != "user" and set(changes) & {"review_policy", "image_workers", "codex_model", "codex_effort",
                                            "max_directors", "claude_command", "codex_command", "min_free_memory_mb",
-                                           "worker_recycle_after"}:
+                                           "worker_recycle_after", "remote_workers", "ssh_command"}:
             raise Forbidden("Only the person running the studio can change limits, models and review policy.")
         with self.lock:
             doc = self.store.get("settings", "studio") or {"id": "studio"}
@@ -721,7 +721,7 @@ class Studio:
         return job
 
     def plan_inbetweens(self, shot_id: str, layer_id: str, start: int, end: int, step: int | None = None,
-                        direction: str = "", by: str = "user") -> dict:
+                        direction: str = "", by: str = "user", frames=None) -> dict:
         """Midpoint-first in-betweening between two drawings on a cel layer.
 
         The breakdown (middle) is drawn first from both ends; each half is then split again,
@@ -739,7 +739,9 @@ class Studio:
         missing = [f for f, d in ends.items() if not d]
         if missing:
             raise StudioError(f"request key drawings at frame(s) {missing} first")
-        slots = timing.slots(start, end, step)
+        # Explicit frames (e.g. from qa.needed_frames: where the rig moves enough to need a drawing) or a cadence.
+        slots = sorted({int(x) for x in frames if start < int(x) < end}) if frames is not None else \
+            timing.slots(start, end, step)
         planned = []
 
         def split(lo: int, hi: int, level: int):
@@ -770,11 +772,54 @@ class Studio:
                     request={"start": lo, "end": hi, "direction": direction, "level": level},
                     review_class="inbetween", priority=10 + level,
                     title=f"{member['name']} · in-between f{mid} ({lo}→{hi})"))
+        cadence = "at the frames the motion needs" if frames is not None else \
+            f"on {['ones', 'twos', 'threes'][min(step, 3) - 1] if step <= 3 else f'{step}s'}"
         self.bus.publish("plan.inbetweens", f"Planned {len(jobs)} in-betweens on “{layer['name']}” from frame "
-                         f"{start} to {end}, on {['ones', 'twos', 'threes'][min(step, 3) - 1] if step <= 3 else f'{step}s'}",
-                         by, shot_id=shot_id, layer_id=layer_id, frames=[p[0] for p in planned])
+                         f"{start} to {end}, {cadence}", by, shot_id=shot_id, layer_id=layer_id,
+                         frames=[p[0] for p in planned])
         return {"step": step, "frames": sorted(p[0] for p in planned), "jobs": [j["id"] for j in jobs],
                 "order": [{"frame": p[0], "between": [p[1], p[2]], "level": p[3]} for p in planned]}
+
+    def fill_motion(self, shot_id: str, layer_id: str, bound: float = 0.03, direction: str = "",
+                    by: str = "user", every: int | None = 2) -> dict:
+        """Time a cast member's cel layer from its rig: find every frame where the shown drawing would stray more
+        than `bound` (pose error, a fraction of the figure height) from the rig (qa.needed_frames), and plan
+        in-betweens there between the approved or planned drawings around them. Fast motion gets ones, slow motion
+        twos or threes, stillness holds. every=2 (default) keeps all motion at least on twos."""
+        from . import qa
+
+        shot = self.shot(shot_id)
+        layer = self._layer(shot, layer_id)
+        member = self._cast(shot, layer["cast_id"]) if layer.get("cast_id") else None
+        if not member:
+            raise StudioError("fill_motion works on a cast member's cel layer")
+        # Drawings that have pixels or are on their way (a cancelled or rejected plan does not count).
+        planned = [d["frame"] for d in self.drawings(shot_id, layer_id)
+                   if d.get("blob") or d.get("status") in ("waiting", "queued", "running", "review")]
+        need = qa.needed_frames(self.store, shot, layer, member, float(bound), extra=planned,
+                                every=int(every) if every else None)
+        if not need:
+            return {"frames": [], "jobs": []}
+        anchors = sorted(set(planned))
+        if not anchors:
+            raise StudioError("draw at least one key on this layer first")
+        jobs, frames = [], []
+        before = [f for f in need if f < anchors[0]]
+        if before:  # frames before the first drawing become keys (nothing to in-between from)
+            for f in before:
+                jobs.append(self.request_key(shot_id, layer_id, f, direction, by)["id"])
+            frames += before
+        after = [f for f in need if f > anchors[-1]]
+        for f in after:
+            jobs.append(self.request_key(shot_id, layer_id, f, direction, by)["id"])
+        frames += after
+        for a, b in zip(anchors, anchors[1:]):
+            inside = [f for f in need if a < f < b]
+            if inside:
+                r = self.plan_inbetweens(shot_id, layer_id, a, b, direction=direction, by=by, frames=inside)
+                jobs += r["jobs"]
+                frames += r["frames"]
+        return {"frames": sorted(frames), "jobs": jobs}
 
     def request_background(self, shot_id: str, layer_id: str | None = None, environment_id: str | None = None,
                            direction: str = "", by: str = "user", extend=None, frame: int | None = None,

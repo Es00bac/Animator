@@ -518,8 +518,20 @@ tool("plan_inbetweens", "Plan in-betweens between two key drawings (`start`, `en
      "neighbors are approved. One image per slot: read the count in the result, and prefer fewer drawings (twos/threes, "
      "holds, cycles) over ones.",
      {"shot_id": SHOT, "layer_id": LAYER, "start": FRAME, "end": FRAME, "step": INT(minimum=1, maximum=4),
-      "direction": DIRECTION}, ["start", "end"],
+      "direction": DIRECTION, "frames": ARR("Explicit frames to draw instead of a cadence", INT())}, ["start", "end"],
      http=("POST", "/api/shots/{shot_id}/layers/{layer_id}/inbetweens"))
+tool("fill_motion", "Time a cast member's cel layer from its rig, the way an animator times a sheet: wherever the "
+     "shown drawing would stray more than `bound` (fraction of the figure height, default 0.03) from the rig's pose, "
+     "a drawing is planned (in-betweens between the drawings around it; keys before the first or after the last). "
+     "Fast motion gets ones, slow motion twos or threes, stillness holds. Run it after the keys are approved, then "
+     "shot_qa to confirm.", {"shot_id": SHOT, "layer_id": LAYER, "bound": NUM(), "direction": DIRECTION},
+     ["shot_id", "layer_id"], http=("POST", "/api/shots/{shot_id}/layers/{layer_id}/fill"))
+tool("shot_qa", "Measure a shot frame by frame against its rig: per cast layer, drawings and frames per drawing, pose error "
+     "percentiles (how far the shown drawing's pose is from the rig's), under-drawn frames (error over pose_bound), "
+     "scale (drawn height / rig height) median and spread, and pops (unexplained jumps in position or size between "
+     "frames). A shot is smooth when under-drawn frames and pops are near zero and the scale spread is small.",
+     {"shot_id": SHOT, "pose_bound": NUM(), "jump_bound": NUM()}, ["shot_id"],
+     http=("GET", "/api/shots/{shot_id}/qa"), ro=True)
 tool("paint_background", "Queue a background plate from the layout guide (staging camera at `frame`, default 0, and the "
      "blocks) and the environment's approved references. One image covering the frame plus a little overscan. For a 2D "
      "camera move, set extend = [left, top, right, bottom] in frame widths/heights to paint beyond the frame (e.g. "

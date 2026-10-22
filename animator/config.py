@@ -35,6 +35,10 @@ DEFAULT_SETTINGS = {
     "min_free_memory_mb": 3000,
     # A worker's app-server grows with every turn: it is replaced by a fresh one after this many drawings (0 = never).
     "worker_recycle_after": 6,
+    # Extra Codex workers on other machines over ssh (key auth): [{"host": "qinda", "count": 10}]. The memory floor
+    # above applies to each host too. Inputs are copied there per turn and results fetched back.
+    "remote_workers": [],
+    "ssh_command": "ssh",
     "queue_paused": False,
     # Director agents that operate the studio through MCP tools.
     "director_backend": "claude",  # "claude" or "codex"
