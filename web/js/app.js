@@ -10,6 +10,8 @@ const ctx = {
     project: null,      // current project (with shot_docs)
     shot: null,         // current shot document
     drawings: [],       // drawings of the current shot
+    frames: {},         // per cel layer of the current shot: {name, states: [state per frame], jobs: {frame: job id}}
+    range: null,        // the frame range selected on the timeline: {start, end, primary, layerId}
     jobs: [],           // recent jobs (all statuses)
     notes: [],          // notes of the current shot
     agents: [],
@@ -18,8 +20,8 @@ const ctx = {
     selection: { assetId: null, castId: null, layerId: null, jobId: null, noteId: null },
   },
   _handlers: {},
-  // Local pub/sub between modules. Events: 'frame', 'select', 'shot', 'assets', 'drawings', 'jobs',
-  // 'notes', 'agents', 'overview', 'event' (raw studio event), 'tab' ({area, tab}).
+  // Local pub/sub between modules. Events: 'frame', 'select', 'shot', 'assets', 'drawings', 'frames', 'jobs',
+  // 'notes', 'agents', 'overview', 'range', 'event' (raw studio event), 'tab' ({area, tab}).
   on(name, fn) { (this._handlers[name] ||= []).push(fn); },
   emit(name, data) { (this._handlers[name] || []).forEach((fn) => { try { fn(data); } catch (e) { console.error(e); } }); },
   setFrame(f) {
@@ -52,6 +54,26 @@ const ctx = {
       if ((what === 'drawings' || what === 'all') && s.shot) { s.drawings = await api.get(`/api/shots/${s.shot.id}/drawings`); this.emit('drawings', s.drawings); }
       if ((what === 'notes' || what === 'all') && s.shot) { s.notes = await api.get(`/api/notes?shot=${s.shot.id}`); this.emit('notes', s.notes); }
     } catch (e) { console.error(e); }
+    if ((what === 'frames' || what === 'all') && s.shot) await this.refreshFrames();
+  },
+  // What each frame of each drawing layer shows. The studio works the answer out from the rig for every held frame, so on a long
+  // shot it is not cheap: one request at a time, and a request that arrives meanwhile is answered by one more run afterwards.
+  async refreshFrames() {
+    const s = this.state, f = (this._frames ||= { busy: false, again: false });
+    if (f.busy) { f.again = true; return; }
+    f.busy = true;
+    try {
+      do {
+        f.again = false;
+        const id = s.shot?.id;
+        if (!id) break;
+        try {
+          const frames = await api.get(`/api/shots/${id}/frames`);
+          if (s.shot?.id === id) { s.frames = frames || {}; this.emit('frames', s.frames); }   // the answer for a shot we have left is dropped
+          else f.again = true;
+        } catch (e) { console.error(e); }
+      } while (f.again);
+    } finally { f.busy = false; }
   },
   async openProject(id) {
     if (!id) { this.state.project = null; this.emit('project', null); return this.openShot(null); }
@@ -67,8 +89,10 @@ const ctx = {
     s.shot = id ? await api.get(`/api/shots/${id}`) : null;
     if (id) localStorage.setItem('animator.shot', id);
     s.frame = 0;
+    s.frames = {};
     s.selection.castId = s.shot?.cast[0]?.id || null;
     s.selection.layerId = null;
+    this.refresh('frames');   // started now, not waited for: on a long shot it takes a moment, and the timeline fills its strips in when it arrives
     await Promise.all([this.refresh('drawings'), this.refresh('notes')]);
     this.emit('shot', s.shot);
     this.emit('frame', 0);
@@ -90,10 +114,10 @@ function onEvent(ev) {
   const t = ev.type;
   const shotId = ctx.state.shot?.id;
   if (t.startsWith('asset.')) schedule('assets');
-  if (t.startsWith('job.') || t === 'plan.inbetweens') { schedule('jobs'); schedule('overview'); if (ev.data.shot_id === shotId) schedule('drawings'); }
+  if (t.startsWith('job.') || t === 'plan.inbetweens') { schedule('jobs'); schedule('overview'); if (ev.data.shot_id === shotId) { schedule('drawings'); schedule('frames'); } }
   if (t.startsWith('job.approved') || t === 'asset.view_approved') schedule('assets');
-  if (t === 'shot.updated' && ev.data.shot_id === shotId) schedule('shot');
-  if ((t === 'drawings.registered' || t === 'drawings.cleared') && ev.data.shot_id === shotId) schedule('drawings');
+  if (t === 'shot.updated' && ev.data.shot_id === shotId) { schedule('shot'); schedule('frames'); }   // a pose or camera edit can make a held drawing stale
+  if (t.startsWith('drawings.') && ev.data.shot_id === shotId) { schedule('drawings'); schedule('frames'); }
   if (t.startsWith('shot.') || t.startsWith('project.')) schedule('project');
   if (t.startsWith('project.') || t.startsWith('shot.created') || t.startsWith('shot.deleted')) { schedule('overview'); renderProjects(); }
   if (t.startsWith('note.')) { schedule('notes'); schedule('overview'); }

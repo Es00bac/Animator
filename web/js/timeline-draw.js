@@ -1,16 +1,20 @@
 // Canvas painting of the timeline: ruler, rows, drawing cells, holds, key diamonds, notes, playhead.
 // Everything is drawn from the model each time, only for the visible frames, so long shots stay fast.
-import { NOTE_Y, RULER_H, SLOT_STATUS, lanes } from './timeline-model.js';
+import { RULER_H, SLOT_STATUS, STRIP_H, lanes } from './timeline-model.js';
+import { drawStrip } from './timeline-strip.js';
+import { drawNoteSpan, drawNotes, drawRangeRows, drawRangeRuler } from './timeline-range.js';
+import { diamond, rr } from './timeline-shapes.js';
 
 export function readTheme(el) {
   const cs = getComputedStyle(el);
   const v = (n, d) => cs.getPropertyValue(n).trim() || d;
   const st = {};
   for (const s of SLOT_STATUS) st[s] = v(`--st-${s}`, '#999');
+  st.stale = v('--st-stale', '#e8702a');   // a held drawing the rig has moved away from
   return {
     st, text: v('--text', '#1d1d1f'), muted: v('--muted', '#6b6a66'), faint: v('--faint', '#9a9892'), line: v('--line', '#e2e0da'),
     line2: v('--line-2', '#d0cdc5'), panel: v('--panel', '#fff'), panel2: v('--panel-2', '#f8f7f4'), accent: v('--accent', '#4f5bd5'),
-    pose: v('--tl-pose', '#c2388f'), cam: v('--tl-cam', '#178a99'), xform: v('--tl-xform', '#8a6d3b'),
+    range: v('--tl-range', '#7a4fd0'), pose: v('--tl-pose', '#c2388f'), cam: v('--tl-cam', '#178a99'), xform: v('--tl-xform', '#8a6d3b'),
     row: v('--tl-row', '#fbfaf8'), rowAlt: v('--tl-row-alt', '#f6f5f1'), sel: v('--tl-sel', 'rgba(79,91,213,.1)'), grid: v('--tl-grid', 'rgba(0,0,0,.055)'),
     note: { good: v('--note-good', '#2f9e62'), fix: v('--note-fix', '#d1453b'), idea: v('--note-idea', '#2f7fc1'), question: v('--note-question', '#c98a12') },
     font: cs.fontFamily || 'system-ui, sans-serif',
@@ -18,15 +22,6 @@ export function readTheme(el) {
 }
 
 const DARK_TEXT = new Set(['planned', 'waiting', 'queued', 'review']);
-
-function rr(g, x, y, w, h, r) {
-  g.beginPath();
-  if (g.roundRect && w > 2 * r) g.roundRect(x, y, w, h, r); else g.rect(x, y, w, h);
-}
-
-function diamond(g, x, y, r) {
-  g.beginPath(); g.moveTo(x, y - r); g.lineTo(x + r, y); g.lineTo(x, y + r); g.lineTo(x - r, y); g.closePath();
-}
 
 export function drawTimeline(g, S, T, t) {
   const { geo, M } = S;
@@ -51,6 +46,8 @@ export function drawTimeline(g, S, T, t) {
   g.fillStyle = 'rgba(0,0,0,.06)';
   g.fillRect(0, RULER_H, Math.max(0, geo.x(0)), H);
   g.fillRect(geo.x(geo.duration), RULER_H, W, H);
+  drawNoteSpan(g, S, T);
+  drawRangeRows(g, S, T);
   // Playhead: a column on the current frame and a line through every row.
   const px = geo.cx(S.frame);
   g.globalAlpha = 0.09; g.fillStyle = T.accent; g.fillRect(geo.x(S.frame), RULER_H, geo.ppf, H); g.globalAlpha = 1;
@@ -198,6 +195,7 @@ function drawCel(g, S, T, row, y, t) {
       g.fillText(key ? 'K' : String((d.level ?? 0) + 1), x + cw / 2, cy + 0.5); g.textAlign = 'left';
     }
   }
+  drawStrip(g, S, T, row, y + L.strip - STRIP_H / 2, STRIP_H, t);
   // Key lane: pose keys of this layer's character, and the layer's own move keys.
   const pose = row.poseKeys;
   g.strokeStyle = T.pose; g.lineWidth = 2; g.globalAlpha = 0.4; g.beginPath();
@@ -239,21 +237,8 @@ function drawRuler(g, S, T) {
     g.globalAlpha = 1;
     if (major) { g.fillStyle = T.muted; g.fillText(String(f), x, 18); }
   }
-  // Notes.
-  S.noteHits = [];
-  const stack = new Map();
-  for (const n of S.notes) {
-    if (n.frame == null || n.frame < 0 || n.frame >= geo.duration) continue;
-    const k = stack.get(n.frame) || 0;
-    stack.set(n.frame, k + 1);
-    const x = geo.cx(n.frame) + k * 6, color = T.note[n.verdict] || T.muted;
-    if (n.frame_end != null && n.frame_end > n.frame) { g.globalAlpha = 0.4; g.fillStyle = color; g.fillRect(geo.cx(n.frame), NOTE_Y + 6, geo.cx(Math.min(n.frame_end, geo.duration - 1)) - geo.cx(n.frame), 3); g.globalAlpha = 1; }
-    g.beginPath(); g.arc(x, NOTE_Y, 5, 0, 6.2832);
-    if (n.status === 'resolved') { g.fillStyle = T.panel2; g.fill(); g.strokeStyle = color; g.lineWidth = 1.5; g.stroke(); }
-    else { g.fillStyle = color; g.fill(); g.strokeStyle = T.panel; g.lineWidth = 1.5; g.stroke(); }
-    if (S.selectedNote === n.id) { g.beginPath(); g.arc(x, NOTE_Y, 8, 0, 6.2832); g.strokeStyle = T.text; g.lineWidth = 1.5; g.stroke(); }
-    S.noteHits.push({ id: n.id, x, y: NOTE_Y });
-  }
+  drawRangeRuler(g, S, T);
+  drawNotes(g, S, T);
   // Playhead flag.
   const px = geo.cx(S.frame);
   const label = `f${S.frame}`;

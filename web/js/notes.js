@@ -4,10 +4,12 @@ import { api } from './api.js';
 import { el, timeAgo } from './ui.js';
 import { avatar, who } from './activity.js';
 import { debounced, img, keepFocus, zoom } from './review.js';
+import { intentPhrase, intentShort } from './intents.js';
 
 const VERDICT = { fix: ['Fix', 'Needs a change'], good: ['Good', 'Keep this as it is'], idea: ['Idea', 'A suggestion, not required'], question: ['Question', 'Needs an answer'] };
 const verdictOptions = () => Object.entries(VERDICT).map(([v, [l, h]]) => [v, `${l}: ${h}`]);
-const range = (n) => (n.frame == null ? 'Whole shot' : n.frame_end != null && n.frame_end !== n.frame ? `Frames ${n.frame}–${n.frame_end}` : `Frame ${n.frame}`);
+const isRange = (n) => n.frame != null && n.frame_end != null && n.frame_end !== n.frame;
+const range = (n) => (n.frame == null ? 'Whole shot' : isRange(n) ? `Frames ${n.frame}–${n.frame_end}` : `Frame ${n.frame}`);
 
 // Who has to act next? Judged from who spoke last.
 function waitingOn(n) {
@@ -91,7 +93,9 @@ export async function mount(container, ctx) {
     const wait = waitingOn(n);
     const layerName = n.layer_id && shot()?.layers.find((l) => l.id === n.layer_id)?.name;
     const head = el('div', { class: 'nt-head' }, el('span', { class: `nt-v v-${n.verdict}`, title: vh }, vl),
-      n.frame != null ? el('button', { class: 'p-chip', title: 'Go to this frame', onclick: (e) => { e.stopPropagation(); ctx.setFrame(n.frame); } }, range(n)) : el('span', { class: 'p-hint' }, range(n)),
+      n.frame != null ? el('button', { class: 'p-chip', title: n.primary != null && isRange(n) ? `Go to the primary frame (${n.primary})` : 'Go to this frame', onclick: (e) => { e.stopPropagation(); ctx.setFrame(n.primary ?? n.frame); } }, range(n)) : el('span', { class: 'p-hint' }, range(n)),
+      n.primary != null && isRange(n) ? el('span', { class: 'p-hint', title: 'The frame this note is mainly about' }, `primary ${n.primary}`) : null,
+      n.intent ? el('span', { class: 'p-pill nt-intent', title: `Asks the director to ${intentPhrase(n.intent)}` }, intentShort(n.intent)) : null,
       layerName ? el('span', { class: 'p-hint' }, `on ${layerName}`) : null, el('span', { class: 'spacer' }),
       n.status === 'resolved' ? el('span', { class: 'p-pill' }, el('i', { class: 'status-dot st-approved' }), 'Resolved') : null,
       avatar(ctx, n.author), el('time', { class: 'p-hint', title: new Date((n.created || 0) * 1000).toLocaleString() }, timeAgo(n.created || 0)));

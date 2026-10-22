@@ -57,7 +57,7 @@ live in the browser.
 | Rig & staging (centre) | The mannequin through the shot camera or an orbit view, onion skin, joint and preset editing, layout blocks |
 | Reference sheet (centre) | Every view of the selected asset, version history and *what was sent to the model* |
 | Director / Activity / Review / Notes / Agents (right) | The conversation; a live feed of every action by every agent; the review queue; notes; agent and queue management |
-| Timeline (bottom) | Transport and a dope sheet: one row per layer, each frame coloured by its drawing's status, pose and transform keys, note markers |
+| Timeline (bottom) | Transport and a dope sheet: one row per layer, each frame coloured by its drawing's status, pose and transform keys, note markers. A strip under each drawing layer shows what every frame shows now (drawn, held, stale, in review, drawing, queued, waiting, failed). Shift-drag selects a range of frames with a primary frame, and **Note on frames…** turns it into a note (with an intent) that can go straight to the director |
 
 ## Who may approve what
 

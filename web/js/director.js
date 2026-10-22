@@ -65,6 +65,11 @@ export function md(text) {
   return out;
 }
 
+// Other modules (the timeline's notes on frame ranges) can ask the open conversation to do something. Resolves true once the
+// studio has taken the message, false when there is no director service or it refused (the reason is shown as a toast).
+let sender = null;
+export const sendToDirector = (text) => (sender ? sender(text) : Promise.resolve(false));
+
 export async function mount(container, ctx) {
   container.classList.add('dir');
   const S = { list: [], id: null, error: null, loaded: false, drafts: {}, sending: false, newBelow: false };
@@ -169,23 +174,31 @@ export async function mount(container, ctx) {
     const st = ctx.state;
     return { project_id: st.project?.id || null, shot_id: st.shot?.id || null, frame: st.frame, selection: { ...st.selection } };
   };
-  async function send(text = input.value) {
+  // external: the text did not come from the message box (another module asks), so a draft being typed there is left alone.
+  async function send(text = input.value, { external = false } = {}) {
     text = text.trim();
-    if (!text) return;
+    if (!text) return false;
     let s = cur() || await newSession(true);
-    if (!s) return;
+    if (!s) return false;
     const m = { role: 'user', text, ts: Date.now() / 1000, _local: true };
-    s.messages.push(m); appendMessage(m); input.value = ''; delete S.drafts[s.id]; grow();
+    s.messages.push(m); appendMessage(m);
+    if (!external) { input.value = ''; delete S.drafts[s.id]; grow(); }
+    let sent = true;
     try {
       await api.post(`/api/directors/${s.id}/message`, { text, context: payload() });
       if (s.state !== 'error') s.state = 'working';
       s.sentAt = Date.now() / 1000;
     } catch (e) {
-      s.messages.splice(s.messages.indexOf(m), 1); input.value = text; grow(); drawLog();
+      sent = false;
+      s.messages.splice(s.messages.indexOf(m), 1);
+      if (!external) { input.value = text; grow(); }
+      drawLog();
       ctx.toast(`Not sent: ${friendly(e.message)}`, 'error');
     }
     drawTop(); drawWorking();
+    return sent;
   }
+  sender = (text) => send(text, { external: true });
   async function stop(s) { try { await api.post(`/api/directors/${s.id}/stop`); ctx.toast('Stopped', 'ok'); loadOne(s.id); ctx.refresh('overview'); } catch (e) { ctx.toast(friendly(e.message), 'error'); } }
 
   // ---- live events -------------------------------------------------------------------------------------------------

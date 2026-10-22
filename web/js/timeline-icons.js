@@ -24,6 +24,7 @@ const ICONS = {
   help: '<circle cx="8" cy="8" r="6"/><path d="M6.2 6.3a1.9 1.9 0 1 1 2.6 1.8c-.6.3-.8.7-.8 1.4M8 11.6v.1"/>',
   pencil: '<path d="M3 13l.8-3.2 7-7 2.4 2.4-7 7z"/>',
   fill: '<path d="M2.5 11.5h2.8M7 11.5h2.8M11.5 11.5H14"/><rect x="2.5" y="4" width="3.2" height="5" rx=".6"/><rect x="9.3" y="4" width="3.2" height="5" rx=".6"/>',
+  note: '<path d="M2.6 3.4h10.8v7H8.6L5.6 13.2v-2.8H2.6z"/><path d="M5.2 6.9h5.6"/>',
 };
 
 export function icon(name, size = 16) {

@@ -3,6 +3,7 @@
 // save shows the reason and restores the studio's version.
 import { STATUS_LABEL, el } from './ui.js';
 import { cadenceName } from './timeline-model.js';
+import { FRAME_STATES } from './timeline-frames.js';
 
 export function createTimelineActions(ctx) {
   const shot = () => ctx.state.shot;
@@ -105,7 +106,11 @@ export function createTimelineActions(ctx) {
 export function legendNode() {
   const chip = (c, label, hint) => el('div', { class: 'tl-leg-row', title: hint }, el('i', { style: { background: c } }), el('span', {}, label));
   const stat = (s, hint) => chip(`var(--st-${s})`, STATUS_LABEL[s], hint);
+  const frameState = ([k, label, hint]) => el('div', { class: 'tl-leg-row', title: `${label}: ${hint}` }, el('i', { class: `tl-fs fs-${k}` }), el('span', {}, label));
   return el('div', { class: 'tl-legend' },
+    el('h4', {}, 'Frame strip'),
+    el('p', { class: 'tl-leg-note' }, 'Under each drawing layer’s drawings: one small cell for every frame, colored by what that frame shows right now. Hover a cell for its job.'),
+    el('div', { class: 'tl-leg-grid cols3' }, FRAME_STATES.map(frameState)),
     el('h4', {}, 'Drawing status'),
     el('div', { class: 'tl-leg-grid' },
       stat('planned', 'Planned, not requested yet'), stat('waiting', 'Waiting for something it depends on'), stat('queued', 'Ready, waiting its turn'), stat('running', 'Being drawn now'),
@@ -117,5 +122,6 @@ export function legendNode() {
       el('div', {}, el('b', {}, 'Outlined box'), ' an empty slot on the layer’s cadence (ones, twos or threes).'),
       el('div', {}, el('span', { class: 'tl-dia pose' }), ' pose key: a pose you set on purpose; the computer fills in between. ', el('span', { class: 'tl-dia xform' }), ' small hollow: a layer move key (slide, scale, rotate, fade).'),
       el('div', {}, el('span', { class: 'tl-dia cam' }), ' staging camera key · ', el('span', { class: 'tl-dia move' }), ' camera move key.'),
-      el('div', {}, 'Colored dots on the ruler are review notes (green good, red fix, blue idea, amber question).')));
+      el('div', {}, 'Colored dots on the ruler are review notes (green good, red fix, blue idea, amber question). A note on several frames is a band, with its dot on the primary frame.'),
+      el('div', {}, el('b', {}, 'Shift-drag'), ' on the ruler or a layer row selects a range of frames (shift-click moves its nearer end). The ', el('span', { class: 'tl-star' }, '★'), ' is its primary frame: the playhead while it is inside the range, otherwise its middle. “Note on frames…” writes a note about the range for the director.')));
 }

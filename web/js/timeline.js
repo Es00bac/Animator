@@ -3,7 +3,10 @@
 import { el } from './ui.js';
 import { createTimelineActions, legendNode } from './timeline-actions.js';
 import { drawTimeline, readTheme } from './timeline-draw.js';
+import { jobAt } from './timeline-frames.js';
 import { icon } from './timeline-icons.js';
+import { noteOnRange } from './timeline-note.js';
+import { createRange, createRangeAction } from './timeline-range.js';
 import { Geo, HEAD_W, KIND_LABEL, PAD, RULER_H, buildModel, cadenceHint, cadenceName, describe, hitTest } from './timeline-model.js';
 import { closeMenu, hideTip, showMenu, showTip, togglePopover } from './timeline-pop.js';
 
@@ -31,7 +34,7 @@ export function mount(container, ctx) {
   const zoomOut = tbtn('minus', 'Zoom out (Ctrl + wheel)', () => zoomBy(1 / 1.4));
   const zoomIn = tbtn('plus', 'Zoom in (Ctrl + wheel)', () => zoomBy(1.4));
   const zoomFit = tbtn('fit', 'Fit the whole shot', () => { autoFit = true; fit(); });
-  const legendBtn = tbtn('help', 'What the colors and shapes mean', () => togglePopover(legendNode(), legendBtn), 'legend');
+  const legendBtn = tbtn('help', 'What the colors and shapes mean', () => togglePopover(legendNode(), legendBtn, 'wide'), 'legend');
   legendBtn.append(el('span', {}, 'Legend'));
   const bar = el('div', { class: 'tl-bar' },
     el('div', { class: 'tl-transport' },
@@ -56,6 +59,17 @@ export function mount(container, ctx) {
   container.replaceChildren(el('div', { class: 'tl-root' }, bar, main));
   const g = canvas.getContext('2d');
 
+  // The selected range of frames (shift-drag) and the floating "Note on frames A–B" action that belongs to it.
+  const rangeAct = createRangeAction(ctx, S, side, () => openRangeNote(), () => range.clear());
+  main.append(rangeAct.node);
+  const range = createRange(ctx, S, () => { rangeAct.update(); draw(); });
+  async function openRangeNote() {
+    if (!S.range) return;
+    if (ctx.state.playing) { ctx.state.playing = false; ctx.emit('playing', false); syncTransport(); }
+    closeMenu(); hideTip();
+    if (await noteOnRange(ctx, { ...S.range })) range.clear();   // a note that was not saved keeps its selection
+  }
+
   // Model, sizes and painting -----------------------------------------------------------------------------
   function rebuild() {
     const shot = ctx.state.shot;
@@ -63,6 +77,7 @@ export function mount(container, ctx) {
     S.notes = ctx.state.notes || [];
     S.fps = shot?.fps || 24;
     geo.duration = shot?.duration || 0;
+    if (S.shotId !== shot?.id) { S.shotId = shot?.id; range.clear(); } else range.fit();
     main.classList.toggle('none', !shot);
     buildHeads();
     layout();
@@ -88,6 +103,7 @@ export function mount(container, ctx) {
   function onScroll() {
     geo.scrollX = scroller.scrollLeft; geo.scrollY = scroller.scrollTop;
     heads.style.transform = `translateY(${-geo.scrollY}px)`;
+    rangeAct.update();
     draw();
   }
 
@@ -104,7 +120,7 @@ export function mount(container, ctx) {
 
   // Pulsing cells for drawings that are being made right now (about 9 frames a second).
   function keepAnimating() {
-    const running = M.rows.some((r) => r.drawings?.some((d) => d.status === 'running') || r.job?.status === 'running');
+    const running = M.rows.some((r) => r.drawings?.some((d) => d.status === 'running') || r.job?.status === 'running' || r.fs?.states.includes('running'));
     if (running && !animTimer) animTimer = setInterval(() => { if (!document.hidden) draw(); }, 110);
     if (!running && animTimer) { clearInterval(animTimer); animTimer = 0; }
   }
@@ -234,13 +250,21 @@ export function mount(container, ctx) {
     closeMenu(); hideTip();
     const [x, y] = local(e);
     const hit = hitTest(M, geo, x, y, S.noteHits);
-    if (hit.area === 'ruler' && hit.note) { openNote(hit.note); return; }
+    if (e.shiftKey && (hit.area === 'ruler' || hit.area === 'row')) {   // select a range of frames: shift-drag, or shift-click to extend
+      if (hit.area === 'row') selectRow(hit.row);
+      range.down(geo.clampFrame(geo.frameAt(x)), hit.area === 'row' ? hit.row.layer?.id || null : null);
+      canvas.setPointerCapture(e.pointerId);
+      return;
+    }
+    if (hit.area === 'ruler' && hit.note) { openNote(hit.note); if (hit.notePin) return; }   // a note's band selects it and still moves the playhead
     if (hit.area === 'row') {
       selectRow(hit.row);
       if (hit.diamond) {
         if (e.altKey) { act.deleteKey(hit.diamond, hit.row); return; }
         ctx.state.playing = false; ctx.setFrame(hit.diamond.f); syncTransport(); return;
       }
+      const job = hit.strip && hit.strip.job_id;   // a cell of the frame strip: its frame, and the job behind it
+      if (job && ctx.state.selection.jobId !== job) ctx.select('jobId', job);
     }
     ctx.state.playing = false;
     scrub = { id: e.pointerId };
@@ -251,29 +275,32 @@ export function mount(container, ctx) {
 
   canvas.addEventListener('pointermove', (e) => {
     const [x, y] = local(e);
-    if (scrub) {
+    if (range.dragging() && !e.buttons) { range.up(); return; }   // the button was let go where no pointerup reached us
+    if (range.dragging() || scrub) {
       if (x < 30) scroller.scrollLeft -= 14; else if (x > geo.viewW - 30) scroller.scrollLeft += 14;
-      ctx.setFrame(geo.clampFrame(geo.frameAt(x)));
+      const f = geo.clampFrame(geo.frameAt(x));
+      if (scrub) ctx.setFrame(f); else range.move(f);
       return;
     }
     const hit = hitTest(M, geo, x, y, S.noteHits);
-    const key = JSON.stringify([hit.area, hit.row?.id, hit.frame, hit.diamond && [hit.diamond.kind, hit.diamond.f], hit.drawing?.id, hit.note]);
+    const key = JSON.stringify([hit.area, hit.row?.id, hit.frame, hit.diamond && [hit.diamond.kind, hit.diamond.f], hit.drawing?.id, hit.note, !!hit.strip]);
     if (key !== S.hoverKey) {
       S.hoverKey = key;
-      S.hover = hit.area === 'row' ? { row: hit.row, frame: hit.frame, diamond: hit.diamond, drawing: hit.drawing, cx: hit.diamond ? geo.cx(hit.diamond.f) : 0 } : null;
-      canvas.style.cursor = hit.diamond || hit.note ? 'pointer' : 'default';
+      S.hover = hit.area === 'row' ? { row: hit.row, frame: hit.frame, diamond: hit.diamond, drawing: hit.drawing, strip: !!hit.strip, cx: hit.diamond ? geo.cx(hit.diamond.f) : 0 } : null;
       draw();
     }
+    canvas.style.cursor = e.shiftKey && (hit.area === 'ruler' || hit.area === 'row') ? 'crosshair' : hit.diamond || hit.note ? 'pointer' : 'default';
     showTip(describe(hit, M, ctx.state), e.clientX, e.clientY);
   });
-  const endScrub = () => { scrub = null; };
+  const endScrub = () => { scrub = null; range.up(); };
   canvas.addEventListener('pointerup', endScrub);
   canvas.addEventListener('pointercancel', endScrub);
   canvas.addEventListener('pointerleave', () => { hideTip(); if (S.hover) { S.hover = null; S.hoverKey = ''; draw(); } });
   canvas.addEventListener('dblclick', (e) => {
     const [x, y] = local(e);
     const hit = hitTest(M, geo, x, y, S.noteHits);
-    if (hit.drawing) act.openInReview(hit.drawing);
+    const job = hit.row?.type === 'cel' && !hit.diamond ? jobAt(hit.row, hit.frame) : null;
+    if (job) act.openInReview({ job_id: job });
   });
   canvas.addEventListener('contextmenu', (e) => {
     e.preventDefault();
@@ -284,7 +311,8 @@ export function mount(container, ctx) {
     if (!hit.outside) { ctx.state.playing = false; ctx.setFrame(hit.frame); }
     const items = layerItems(hit.row);
     if (hit.diamond) items.unshift({ label: 'Delete this key', hint: 'same as Alt-click', run: () => act.deleteKey(hit.diamond, hit.row) }, { sep: true });
-    if (hit.drawing?.job_id) items.push({ sep: true }, { label: 'Show this drawing in Review', run: () => act.openInReview(hit.drawing) });
+    const job = hit.row.type === 'cel' && !hit.diamond ? jobAt(hit.row, hit.frame) : null;
+    if (job) items.push({ sep: true }, { label: 'Show this drawing in Review', run: () => act.openInReview({ job_id: job }) });
     const title = hit.row.layer ? `${hit.row.layer.name} · frame ${hit.frame}` : `frame ${hit.frame}`;
     if (items.length) showMenu(items, e.clientX, e.clientY, title);
   });
@@ -305,6 +333,7 @@ export function mount(container, ctx) {
     else if (e.key === 'ArrowRight' || e.key === '.' || e.key === '>') step(big);
     else if (e.key === 'Home') ctx.setFrame(0);
     else if (e.key === 'End') ctx.setFrame(1e9);
+    else if (e.key === 'Escape' && S.range) range.clear();
     else return;
     e.preventDefault();
   });
@@ -312,6 +341,7 @@ export function mount(container, ctx) {
 
   // Shared state ---------------------------------------------------------------------------------------------------
   ctx.on('frame', (f) => {
+    range.follow(f);
     syncTransport(); syncSelection(); draw();
     if (ctx.state.playing && !loop && f >= (ctx.state.shot?.duration || 1) - 1) { ctx.state.playing = false; ctx.emit('playing', false); syncTransport(); }
     ensureVisible(f);
@@ -319,6 +349,10 @@ export function mount(container, ctx) {
   ctx.on('shot', rebuild);
   ctx.on('drawings', rebuild);
   ctx.on('jobs', rebuild);
+  ctx.on('frames', () => {   // only the strips changed: no need to rebuild the row headers
+    for (const r of M.rows) if (r.type === 'cel') r.fs = ctx.state.frames?.[r.id] || null;
+    keepAnimating(); draw();
+  });
   ctx.on('notes', () => { S.notes = ctx.state.notes || []; draw(); });
   ctx.on('select', () => { buildHeads(); syncSelection(); draw(); });
   ctx.on('tab', draw);
