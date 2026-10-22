@@ -237,6 +237,11 @@ def _obj_patch(s, a, q, b, by):
     return s.update_object(a["id"], a["oid"], b, by)
 
 
+@route("POST", "/api/shots/{id}/objects/{oid}/draw")
+def _obj_draw(s, a, q, b, by):
+    return s.request_prop(a["id"], a["oid"], b.get("direction", ""), bool(b.get("front", True)), by)
+
+
 @route("DELETE", "/api/shots/{id}/objects/{oid}")
 def _obj_del(s, a, q, b, by):
     return s.delete_object(a["id"], a["oid"], by)

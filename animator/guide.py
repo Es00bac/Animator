@@ -619,3 +619,10 @@ def render_mannequins(shot: dict, f: float, size=(1536, 1024), cast_ids=None, wi
     cam = _camera(shot, f, size, window)
     return _render(shot, f, size, [_Figure(c, f, cam) for c in chosen], floor=False, blocks=False, transparent=True,
                    cam=cam)
+
+
+def block_bounds(shot: dict, obj: dict, f: float, W: int, H: int):
+    """[x0, y0, x1, y1] in shot-frame pixels covering a layout block (None if it is partly behind the camera)."""
+    b = _Block(obj)
+    b.prepare(_camera(shot, f, (W, H), [0, 0, W, H]))
+    return list(b.rect) if b.rect else None

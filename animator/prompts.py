@@ -166,3 +166,26 @@ def background(shot: dict, images: list, env: dict | None, project=None, style=N
         lines.append(f"Correct these problems from the previous attempt: {note}")
     lines.append("Output exactly one image. No text, labels or watermark.")
     return "\n\n".join(lines)
+
+
+def prop_cutout(item: dict, obj: dict, shot: dict, images: list, project=None, style=None, direction: str = "",
+                note: str = "", size=(1024, 1024)) -> str:
+    """Prompt for one set piece drawn as a cut-out layer of a shot."""
+    shape = "portrait" if size[1] > size[0] else "landscape" if size[0] > size[1] else "square"
+    lines = [
+        f"Draw {item['name']} ({item['kind']}) as a cut-out set piece for the shot \"{shot['name']}\".",
+        f"Design description: {item.get('description') or item['name']}",
+        "The placement guide shows the shot camera's exact viewpoint; the gray block marks where the piece stands. "
+        "Draw the finished piece filling exactly that block's position, size and angle, in the camera's perspective. "
+        "Never draw the block, the floor grid or any floor.",
+        image_list(images),
+        f"Canvas: {size[0]}x{size[1]} ({shape}), exactly the canvas of the placement guide. Draw only this piece.",
+        _cutout_rule(item.get("key_color", "#00ff00")),
+        _style_line(project, style),
+    ]
+    if direction:
+        lines.append(f"Additional direction: {direction}")
+    if note:
+        lines.append(f"Correct these problems from the previous attempt: {note}")
+    lines.append("Output exactly one image. No text, labels or watermark.")
+    return "\n\n".join(lines)

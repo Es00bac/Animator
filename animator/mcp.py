@@ -476,6 +476,13 @@ tool("paint_background", "Queue the background plate of a shot from the layout g
                                          "description": "[left, top, right, bottom] extra coverage, fractions of the frame"}},
      http=("POST", "/api/shots/{shot_id}/background"), post=lambda r, a: _job(r))
 
+tool("draw_prop", "Queue a layout block's linked library item (furniture, prop, architecture; set object asset_id) as "
+     "its own cut-out layer of the shot, drawn from the camera exactly where the block stands. Use it for set pieces a "
+     "character passes behind or in front of; front=true (default) stacks it above the characters, false just above "
+     "the background. Everything else in the set belongs in the background plate.",
+     {"shot_id": SHOT, "object_id": STR("Layout block id"), "direction": DIRECTION, "front": BOOL()},
+     ["shot_id", "object_id"], http=("POST", "/api/shots/{shot_id}/objects/{object_id}/draw"), post=lambda r, a: _job(r))
+
 # Tools: jobs and review ---------------------------------------------------------------------------------------------
 tool("jobs_list", "Recent image jobs (digest, newest last). status: waiting, queued, running, review, approved, rejected, "
      "failed, cancelled (comma-separated for several). `blob` is the result image: look with view_image.",

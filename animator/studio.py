@@ -661,12 +661,27 @@ class Studio:
                              review_class="background",
                              title=f"{shot['name']} · background")
 
+    def request_prop(self, shot_id: str, object_id: str, direction: str = "", front: bool = True,
+                     by: str = "user") -> dict:
+        """Draw a layout block's library item (furniture, prop, architecture) as its own cut-out layer, so characters
+        can pass behind or in front of it. front=True stacks the new layer above the characters."""
+        shot = self.shot(shot_id)
+        obj = self._find(shot["objects"], object_id, "layout block")
+        if not obj.get("asset_id"):
+            raise StudioError(f"link “{obj['name']}” to a library item first (layout block asset_id)")
+        item = self.asset(obj["asset_id"])
+        deps = [{"view": [item["id"], v]} for v in model.view_keys(item["kind"])[:1]
+                if not item["views"][v].get("approved")]
+        return self._new_job("prop", by, shot_id=shot_id, object_id=object_id, frame=0, deps=deps,
+                             request={"direction": direction, "front": bool(front)}, review_class="background",
+                             title=f"{shot['name']} · {obj['name']} cut-out")
+
     def redraw(self, job_id: str, note: str, by: str = "user") -> dict:
         """Queue a new attempt of a job with correction notes."""
         old = self._get("jobs", job_id)
         request = dict(old.get("request") or {})
         request["note"] = note
-        fields = {k: old.get(k) for k in ("shot_id", "layer_id", "drawing_id", "asset_id", "view", "frame")}
+        fields = {k: old.get(k) for k in ("shot_id", "layer_id", "drawing_id", "asset_id", "view", "frame", "object_id")}
         job = self._new_job(old["type"], by, deps=old.get("deps") or [], request=request,
                             review_class=old.get("review_class"), title=old.get("title"), priority=old.get("priority", 0),
                             attempt=old.get("attempt", 1) + 1, previous=job_id, **fields)
@@ -776,6 +791,22 @@ class Studio:
                 layer["blob"] = blob
                 layer["placement"] = (job.get("frozen") or {}).get("placement")
                 self._save_shot(shot, by, f"New background on “{layer['name']}”", layer_id=layer["id"])
+            elif job["type"] == "prop":
+                shot = self.shot(job["shot_id"])
+                obj = self._find(shot["objects"], job["object_id"], "layout block")
+                layer = next((l for l in shot["layers"] if l.get("object_id") == obj["id"]), None)
+                if layer is None:
+                    layer = model.new_layer("image", obj["name"], fit="none", step=0, object_id=obj["id"])
+                    if job["request"].get("front", True):
+                        shot["layers"].append(layer)
+                    else:  # just above the backgrounds, behind the characters
+                        at = max((i + 1 for i, l in enumerate(shot["layers"]) if l["kind"] == "background"), default=0)
+                        shot["layers"].insert(at, layer)
+                elif layer.get("blob"):
+                    layer.setdefault("history", []).append(layer["blob"])
+                layer["blob"] = blob
+                layer["placement"] = (job.get("frozen") or {}).get("placement")
+                self._save_shot(shot, by, f"“{obj['name']}” drawn as its own layer", layer_id=layer["id"])
             self.set_job(job, "approved", by, f"Approved: {job['title']}" + (f" — {note}" if note else ""))
         if self.engine:
             self.engine.wake()
@@ -949,6 +980,31 @@ class Studio:
                                         job["request"].get("note", ""), size, furnished)
             frozen = {"prompt": prompt, "images": images, "size": list(size), "cutout": False,
                       "key_color": "#00ff00", "fit": "cover", "guide": lblob, "placement": window}
+        elif job["type"] == "prop":
+            from . import framing, guide
+
+            shot = self.shot(job["shot_id"])
+            obj = self._find(shot["objects"], job["object_id"], "layout block")
+            item = self.asset(obj["asset_id"])
+            style = self.store.get("assets", project.get("style_id")) if project and project.get("style_id") else None
+            W, H = shot["width"], shot["height"]
+            box = guide.block_bounds(shot, obj, job.get("frame") or 0, W, H)
+            if not box:
+                raise StudioError(f"“{obj['name']}” is not in front of the staging camera")
+            window, size = framing.fit_window(box, margin=0.12)
+            alone = {**shot, "objects": [obj]}
+            gblob = self.store.put_blob_image(guide.render_layout(alone, job.get("frame") or 0, size=size, window=window))
+            for v in model.view_keys(item["kind"]):
+                add((item["views"][v].get("approved") or {}).get("blob"),
+                    f"Design of {item['name']}, {v.replace('_', ' ')} view — exact design to follow")
+            add(gblob, "PLACEMENT GUIDE: the gray block shows exactly where, how large and at what angle to draw it")
+            if style:
+                add((style["views"]["sample"].get("approved") or {}).get("blob"), "Art style reference (style only)")
+            prompt = prompts.prop_cutout(item, obj, shot, images, project, style, job["request"].get("direction", ""),
+                                         job["request"].get("note", ""), size)
+            frozen = {"prompt": prompt, "images": images, "size": list(size), "cutout": True,
+                      "key_color": item.get("key_color", "#00ff00"), "fit": "contain", "guide": gblob,
+                      "placement": window}
         else:
             raise StudioError(f"unknown job type {job['type']}")
         return frozen
@@ -958,8 +1014,9 @@ class Studio:
         mannequin and, for an in-between, around its end drawings too, so all of them line up inside it."""
         from . import framing
 
+        # End drawings are registered to the rig, so the mannequin's bounds at their frames already cover them;
+        # their own (padded) windows would only make this canvas roomier and the character smaller on it.
         boxes = [rig.screen_bounds(shot, member, x, shot["width"], shot["height"]) for x in [f, *onion]]
-        boxes += [framing.rect_box(d["placement"]) for d in ends if d and d.get("placement")]
         if not any(boxes):
             raise StudioError(f"{member['name']} is not in front of the staging camera at frame {f}")
         # A generous margin: the image model tends to draw a little large, and registration needs the whole

@@ -195,6 +195,12 @@ class BackgroundFreezeTest(unittest.TestCase):
             frozen = s.freeze(s._get("jobs", job["id"]))
             self.assertIn("Design of the box block “Bench”: Depot bench", frozen["prompt"])
             self.assertIn("These layout blocks stand for specific library designs", frozen["prompt"])
+            # The bench can also be drawn as its own cut-out layer, in front of the characters.
+            prop = s.request_prop(shot["id"], s.shot(shot["id"])["objects"][0]["id"])
+            pf = s.freeze(s._get("jobs", prop["id"]))
+            self.assertIn("Depot bench", pf["prompt"])
+            self.assertTrue(pf["cutout"])
+            self.assertGreater(pf["placement"][0], 960)  # the bench stands right of center
             # A plate extended for a pan to the right reaches past the frame's right edge.
             x, y, w, h = frozen["placement"]
             self.assertGreater(x + w, 1920 * 1.45)
