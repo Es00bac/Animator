@@ -390,6 +390,34 @@ def reach(pose: dict, body: dict | None, side: str, target, joint: str = "wrist"
     return {sh: [round(vec[0], 2), round(vec[1], 2), round(vec[2], 2)], el: [round(vec[3], 2), 0, 0]}
 
 
+def flat_feet(pose: dict, body: dict | None = None, sides=("l", "r")) -> dict:
+    """Ankle bends that lay each foot flat (heel and toe at the same height), whatever the knee and hip are doing: a
+    planted foot never tips its toes into the floor or lifts them off it. Returns {"<side>_ankle": [x, y, z]}."""
+    h = float((body or {}).get("height_m", 1.7))
+    joints = {k: list(v) for k, v in (pose.get("joints") or {}).items()}
+    out = {}
+    for side in sides:
+        name = f"{side}_ankle"
+        cur = list(joints.get(name, [0, 0, 0]))
+        lo, hi = LIMITS["ankle"][0]
+
+        def drop(x):
+            w = solve({**pose, "joints": {**joints, name: [x, cur[1], cur[2]]}}, body)
+            return w[f"{side}_toe"]["pos"][1] - (w[name]["pos"][1] - 0.03 * h)  # 0 when the sole is level
+
+        a, b = lo, hi
+        for _ in range(30):  # the toe height rises monotonically with the bend over the ankle's range
+            mid = (a + b) / 2
+            if (drop(mid) > 0) == (drop(a) > 0):
+                a = mid
+            else:
+                b = mid
+        x = round((a + b) / 2, 2)
+        joints[name] = [x, cur[1], cur[2]]
+        out[name] = joints[name]
+    return out
+
+
 def face_point(pose: dict, body: dict | None = None, where: str = "lips", out: float = 0.0) -> list:
     """A point on the front of the head in world space ("lips", "eyes", "chin", "nose"), `out` meters further along
     where the face points (e.g. a finger's length in front of the lips)."""
