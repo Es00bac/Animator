@@ -335,7 +335,8 @@ class Studio:
         return shot
 
     def update_shot(self, id: str, changes: dict, by: str = "user") -> dict:
-        allowed = {"name", "action", "duration", "fps", "environment_id", "transition_in", "transition_out"}
+        allowed = {"name", "action", "duration", "fps", "environment_id", "transition_in", "transition_out",
+                   "depth_sort"}
         with self.lock:
             shot = self.shot(id)
             for k, v in changes.items():

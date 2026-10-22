@@ -290,6 +290,12 @@ ellipsoid with its face disc and nose cone.
   (the guide uses a depth buffer; the browser sorts faces far to near).
 - Joint markers in the interface are drawn on top; the image sent to the model has no markers or text.
 
+## Depth sort (`compose.plate_order`, `web/js/compositor-plate.js` plateOrder)
+With `shot.depth_sort`, the cast's cel layers and the set pieces' cut-out layers (image layers with `object_id`) are
+re-stacked on every frame, farthest first, in the slots those layers occupy (other layers keep their places). A cel's
+depth is its pelvis's camera depth minus 0.25 m (a head part right after its body); a set piece's is the camera depth of
+its block's nearest corner. Use it when the camera turns around set pieces or characters pass in front of and behind them.
+
 ## Guide mannequin (`guide_mesh.py`, images sent to the image model)
 The interface keeps the diamond bones above; the pose guides, layout figures and registration targets the image model
 sees use the **body** mannequin, which reads as a figure in 3D at a glance:

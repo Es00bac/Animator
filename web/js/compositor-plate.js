@@ -114,11 +114,43 @@ export function platePlan(camAt, layer, iw, ih, f, W, H, cap = 8) {
 // The layers in drawing order (compose.plate_order): within the run of background layers at the bottom of the stack, the
 // camera-mapped plates painted for frame f (projection.cover = [a, b] holds f) are drawn after (over) the others, so the plate
 // made for this moment wins where neighboring plates overlap. Everything else keeps its order (the sort is stable).
-export function plateOrder(layers, f) {
+export function plateOrder(layers, f, shot = null, rig = null) {
   let n = 0;
   while (n < layers.length && layers[n].kind === 'background') n++;
   const now = (l) => { const c = l.projection && l.projection.cover; return Array.isArray(c) && c.length > 1 && c[0] <= f && f <= c[1] ? 1 : 0; };
-  return [...layers.slice(0, n).sort((a, b) => now(a) - now(b)), ...layers.slice(n)];
+  const out = [...layers.slice(0, n).sort((a, b) => now(a) - now(b)), ...layers.slice(n)];
+  if (shot && shot.depth_sort && rig) {   // compose.plate_order: cast and set pieces re-stacked by camera depth each frame
+    const keys = depthKeys(rig, shot, f);
+    const slots = out.map((l, i) => (keys.has(l.id) ? i : -1)).filter((i) => i >= 0);
+    const movers = slots.map((i) => out[i]).sort((a, b) => (keys.get(b.id)[0] - keys.get(a.id)[0]) || (keys.get(a.id)[1] - keys.get(b.id)[1]));
+    slots.forEach((i, k) => { out[i] = movers[k]; });
+  }
+  return out;
+}
+
+// compose.depth_keys: layer id -> [camera depth, tie order]; a cel by its pelvis depth less 0.25 m, a head part after its
+// body, a set piece's cut-out by its block's nearest corner.
+export function depthKeys(rig, shot, f) {
+  const cam = cameraAt(shot, f), [, , fw] = cameraBasis(cam);
+  const depth = (p) => (p[0] - cam.pos[0]) * fw[0] + (p[1] - cam.pos[1]) * fw[1] + (p[2] - cam.pos[2]) * fw[2];
+  const cast = new Map((shot.cast || []).map((c) => [c.id, c]));
+  const objs = new Map((shot.objects || []).map((o) => [o.id, o]));
+  const out = new Map();
+  for (const l of shot.layers || []) {
+    if (l.kind === 'cel' && cast.has(l.cast_id)) {
+      const m = cast.get(l.cast_id);
+      const w = solve(rig, evaluatePose(m.keys || [], f), m.body || {});
+      out.set(l.id, [depth(w.pelvis.pos) - 0.25, l.part === 'head' ? 1 : 0]);
+    } else if (l.kind === 'image' && objs.has(l.object_id)) {
+      const o = objs.get(l.object_id), [sx, sy, sz] = o.size, a = ((o.rot_y || 0) * Math.PI) / 180;
+      let best = Infinity;
+      for (const dx of [-sx / 2, sx / 2]) for (const dy of [0, sy]) for (const dz of [-sz / 2, sz / 2]) {
+        best = Math.min(best, depth([o.pos[0] + dx * Math.cos(a) + dz * Math.sin(a), o.pos[1] + dy, o.pos[2] - dx * Math.sin(a) + dz * Math.cos(a)]));
+      }
+      out.set(l.id, [best, 0]);
+    }
+  }
+  return out;
 }
 
 // The torso of a cast member (the midpoint of its pelvis and neck) as the staging camera sees it at d and at f -> the

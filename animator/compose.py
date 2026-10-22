@@ -597,10 +597,12 @@ def _blend(out: np.ndarray, px: np.ndarray, opacity: float, mode: str, flashes):
         out += p
 
 
-def plate_order(layers: list, f: float) -> list:
+def plate_order(layers: list, f: float, shot: dict | None = None) -> list:
     """Layers in drawing order: within the run of background layers at the bottom, camera-mapped plates painted for
     frame f (projection.cover contains f) are drawn after (over) the others, so the plate made for this moment wins
-    where neighboring plates overlap. Everything else keeps its order."""
+    where neighboring plates overlap. With shot["depth_sort"], the cast's cel layers and the set pieces' cut-out layers
+    are re-stacked every frame by their distance from the staging camera (depth_keys). Everything else keeps its
+    order."""
     n = 0
     while n < len(layers) and layers[n].get("kind") == "background":
         n += 1
@@ -609,7 +611,44 @@ def plate_order(layers: list, f: float) -> list:
         cover = (layer.get("projection") or {}).get("cover")
         return 1 if cover and cover[0] <= f <= cover[1] else 0
 
-    return sorted(layers[:n], key=now) + list(layers[n:])
+    out = sorted(layers[:n], key=now) + list(layers[n:])
+    if shot and shot.get("depth_sort"):
+        keys = depth_keys(shot, f)
+        slots = [i for i, l in enumerate(out) if l.get("id") in keys]
+        movers = sorted((out[i] for i in slots), key=lambda l: (-keys[l["id"]][0], keys[l["id"]][1]))
+        for i, l in zip(slots, movers):
+            out[i] = l
+    return out
+
+
+def depth_keys(shot: dict, f: float) -> dict:
+    """{layer id: (camera depth, tie order)} for depth sorting: a cast member's cel layer by its pelvis depth less
+    0.25 m (someone on a stool or at a counter goes in front of it), a head part right after its body, a set piece's
+    cut-out by the camera depth of its block's nearest corner."""
+    import math as _m
+    cam = rig.camera_at(shot, f)
+    _r, _u, fw = rig.camera_basis(cam)
+
+    def depth(p):
+        return sum((p[i] - cam["pos"][i]) * fw[i] for i in range(3))
+
+    cast = {c["id"]: c for c in shot.get("cast") or []}
+    objs = {o["id"]: o for o in shot.get("objects") or []}
+    out = {}
+    for l in shot.get("layers") or []:
+        if l.get("kind") == "cel" and l.get("cast_id") in cast:
+            m = cast[l["cast_id"]]
+            w = rig.solve(rig.evaluate(m.get("keys") or [], f), m.get("body"))
+            out[l["id"]] = (depth(w["pelvis"]["pos"]) - 0.25, 1 if l.get("part") == "head" else 0)
+        elif l.get("kind") == "image" and l.get("object_id") in objs:
+            o = objs[l["object_id"]]
+            sx, sy, sz = o["size"]
+            a = _m.radians(float(o.get("rot_y") or 0))
+            corners = [[o["pos"][0] + dx * _m.cos(a) + dz * _m.sin(a), o["pos"][1] + dy,
+                        o["pos"][2] - dx * _m.sin(a) + dz * _m.cos(a)]
+                       for dx in (-sx / 2, sx / 2) for dy in (0, sy) for dz in (-sz / 2, sz / 2)]
+            out[l["id"]] = (min(depth(c) for c in corners), 0)
+    return out
 
 
 def render_frame(store, shot: dict, f: float, mode: str = "animatic", size=None, cache: dict | None = None,
@@ -631,7 +670,7 @@ def render_frame(store, shot: dict, f: float, mode: str = "animatic", size=None,
     cam = timing.keyed((shot.get("camera") or {}).get("keys") or [], f, CAMERA2D_PROPS, CAMERA_DEFAULT)
     to_out = _S(ow / W, oh / H)
     out = np.zeros((oh, ow, 3), np.float32)
-    layers = [(layer, None) for layer in plate_order(shot.get("layers") or [], f)]
+    layers = [(layer, None) for layer in plate_order(shot.get("layers") or [], f, shot)]
     if rig > 0:  # the rig overlay: each cast member's mannequin, on top, through its cel layer's placement
         for layer in shot.get("layers") or []:
             if layer.get("kind") == "cel" and layer.get("cast_id") and layer.get("visible", True):

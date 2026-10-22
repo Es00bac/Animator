@@ -554,3 +554,26 @@ class ContinuousYawTest(unittest.TestCase):
             yaws = [rig.evaluate(m["keys"], f)["root"]["yaw"] for f in range(0, 40)]
             self.assertLess(max(abs(b - a) for a, b in zip(yaws, yaws[1:])), 20)
             s.engine.stop()
+
+
+
+class DepthSortTest(unittest.TestCase):
+    def test_order_follows_the_camera_each_frame(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = server.build(tmp, start_engine=False)
+            bob = s.create_asset("character", "Bob", "runner")
+            shot = _shot(s, seconds=2)
+            cast = s.add_cast(shot["id"], bob["id"], pos=[0, 0, 0])
+            box = s.add_object(shot["id"], "Crate", "box", [0, 0, -2.0], [1, 1, 1])
+            sh = s.shot(shot["id"])
+            crate = model.new_layer("image", "Crate", fit="none", object_id=box["id"])
+            sh["layers"].append(crate)
+            sh["depth_sort"] = True
+            s.store.put("shots", sh)
+            s.set_camera3d_key(shot["id"], 0, pos=[0, 1.5, 5], target=[0, 1, 0], fov=40)    # looking at Bob, crate behind
+            s.set_camera3d_key(shot["id"], 40, pos=[0, 1.5, -7], target=[0, 1, 0], fov=40)  # from the other side
+            sh = s.shot(shot["id"])
+            names = lambda f: [l["name"] for l in compose.plate_order(sh["layers"], f, sh) if l["name"] in ("Bob", "Crate")]
+            self.assertEqual(names(0), ["Crate", "Bob"])
+            self.assertEqual(names(40), ["Bob", "Crate"])
+            s.engine.stop()

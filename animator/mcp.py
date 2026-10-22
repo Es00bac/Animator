@@ -398,7 +398,9 @@ tool("shot_get", "Compact shot summary: cast with pose-key frames, layers with d
 tool("shot_update", "Change name, action, duration (frames), fps, environment_id, or transition_in / transition_out "
      "({type, frames}; default cut).",
      {"shot_id": SHOT, "name": STR(), "action": STR(), "duration": INT(), "fps": INT(), "environment_id": STR(),
-      "transition_in": OBJ(), "transition_out": OBJ()}, http=("PATCH", "/api/shots/{shot_id}"), post=lambda r, a: _shot(r))
+      "transition_in": OBJ(), "transition_out": OBJ(),
+      "depth_sort": BOOL("Re-stack characters and set-piece cut-outs by camera depth on every frame (for a camera "
+                         "that turns around them or characters that pass in front of and behind set pieces)")}, http=("PATCH", "/api/shots/{shot_id}"), post=lambda r, a: _shot(r))
 
 # Tools: cast and rig ------------------------------------------------------------------------------------------------
 tool("cast_add", "Put a character or composite in a shot; creates its mannequin pose track and cel layer. pos = [x, y, z] "

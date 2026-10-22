@@ -579,7 +579,7 @@ export function createCompositor(options = {}) {
       mode: opts.mode === 'final' ? 'final' : 'animatic', cam: cameraValues(shot, f), index: drawingIndex(opts.drawings),
       smoothing: opts.smoothing || 'high', standCast: new Set(), camAt: staging(shot),
     };
-    for (const layer of plateOrder(shot.layers || [], f)) {   // bottom plates painted for this frame are drawn last of their run
+    for (const layer of plateOrder(shot.layers || [], f, shot, opts.rig)) {   // bottom plates painted for this frame are drawn last of their run
       if (layer.visible === false) continue;
       try { drawLayer(env, layer); } catch (e) { console.error('layer', layer.id, e); }
     }
