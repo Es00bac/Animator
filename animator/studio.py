@@ -189,7 +189,7 @@ class Studio:
             try:
                 glb = hi3d.image_to_model(views)
                 digest = self.store.put_model(glb)
-                self.update_asset(asset_id, {"model": {"id": digest, "yaw": float(yaw)}}, by)
+                self.update_asset(asset_id, {"model": {"id": digest, "yaw": float(yaw), "kind": asset["kind"]}}, by)
                 self.bus.publish("asset.model", f"3D reference model of “{asset['name']}” is ready", by, asset_id=asset_id)
             except Exception as e:  # noqa: BLE001 - reported to the person
                 self.bus.publish("asset.model_failed", f"Could not build a model of “{asset['name']}”: {e}", by,

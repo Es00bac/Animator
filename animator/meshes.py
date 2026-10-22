@@ -122,15 +122,27 @@ def load(path: str, target: int = 6000):
     return v, f, (hi - lo) / max(1e-9, hi[1] - lo[1])
 
 
-def fit(model, block: dict, yaw: float = 0.0):
+def fit(model, block: dict, yaw: float = 0.0, stretch: bool = False):
     """World-space triangles (M, 3, 3) of a normalized model placed in a layout block: scaled to the block's height
     (and no wider or deeper than the block), turned by the block's rot_y plus the model's own `yaw`, standing on the
     block's base center."""
     import math
     v, f, ext = model
     w, h, d = (float(c) for c in block["size"])
-    k = min(h, w / max(1e-6, ext[0]), d / max(1e-6, ext[2]))
-    a = math.radians(float(block.get("rot_y") or 0) + yaw)
+    # The model's long side goes along the block's long side (a counter modeled front-on still fills a long block).
+    if yaw:  # the model's own turn (its front toward the block's front)
+        ca, sa = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
+        v = v @ np.array([[ca, 0, sa], [0, 1, 0], [-sa, 0, ca]]).T
+        lo, hi = v.min(0), v.max(0)
+        ext = (hi - lo) / max(1e-9, hi[1] - lo[1])
+    if (ext[0] - ext[2]) * (w - d) < 0 and abs(ext[0] - ext[2]) > 0.15 * max(ext[0], ext[2]):
+        ext = (ext[2], ext[1], ext[0])
+        v = v[:, [2, 1, 0]] * [1, 1, -1]
+    if stretch:  # furniture: fill the block exactly (the block is the set piece's true size)
+        k = np.array([w / max(1e-6, ext[0]), h, d / max(1e-6, ext[2])])
+    else:
+        k = min(h, w / max(1e-6, ext[0]), d / max(1e-6, ext[2]))
+    a = math.radians(float(block.get("rot_y") or 0))
     c, s = math.cos(a), math.sin(a)
     rot = np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]])
     pts = (v * k) @ rot.T + np.asarray(block["pos"], float)
@@ -159,4 +171,4 @@ def for_object(obj: dict):
     path = os.path.join(str(ROOT), "models", f"{m['id']}.glb")
     if not os.path.exists(path):
         return None
-    return fit(load(path), obj, float(m.get("yaw", 0)))
+    return fit(load(path), obj, float(m.get("yaw", 0)), stretch=m.get("kind") == "furniture")
