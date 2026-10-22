@@ -106,9 +106,10 @@ class Studio:
         return shot
 
     def mannequin_preview(self, asset_id: str, view: str = "front", preset: str = "stand", size=(768, 1024),
-                          body: dict | None = None):
+                          body: dict | None = None, markers: list | None = None):
         """The character's own guide mannequin (body shape, proportions, markers) in a pose preset, from the front, side,
-        back or three-quarter, exactly as the image model sees mannequins. body: unsaved body changes to preview."""
+        back or three-quarter, exactly as the image model sees mannequins. body, markers: unsaved changes to preview
+        (body keys are merged into the saved body; markers replace the saved list)."""
         from . import guide
         asset = self.asset(asset_id)
         if asset["kind"] not in ("character", "composite"):
@@ -116,18 +117,27 @@ class Studio:
         member = model.new_cast(asset)
         if body:
             member["body"] = {**member["body"], **self._check_body(body)}
+        if markers is not None:
+            member["markers"] = self._check_markers(markers)
         if preset not in rig.PRESETS:
             raise StudioError(f"unknown pose preset {preset!r}")
         p = rig.preset(preset)
         h = float(member["body"].get("height_m", 1.7))
         member["keys"] = [{"f": 0, "root": {"pos": [0, 0, 0], "yaw": 0}, "joints": p["joints"], "ease": "linear"}]
         pose = rig.evaluate(member["keys"], 0)
-        member["keys"][0]["root"]["pos"][1] = -rig.lowest_point(pose, member["body"])
-        yaw = {"front": 0, "three_quarter": 35, "side": 90, "back": 180}.get(view, 0)
+        low = rig.lowest_point(pose, member["body"])
+        member["keys"][0]["root"]["pos"][1] = -low
+        # Frame the figure: a human fits the usual framing (about 1.4 h tall); a big head or tall shape (a chibi's head
+        # rises above height_m) backs the camera off so nothing is cut at the top.
+        parts = rig.bones(rig.solve(pose, member["body"]), member["body"])
+        top = max((max(b["a"][1], b["b"][1]) + b["radius"]) if b["kind"] == "bone" else b["center"][1] + max(b["radii"]) for b in parts) - low
         import math
-        d = h * 2.6
+        half = max(h * 0.6967, top * 0.56)
+        mid = h * 0.5 if top <= h * 1.19 else top / 2          # the usual frame spans -0.2 h .. 1.2 h
+        d = half / math.tan(math.radians(15))
+        yaw = {"front": 0, "three_quarter": 35, "side": 90, "back": 180}.get(view, 0)
         a = math.radians(yaw)
-        cam = {"pos": [math.sin(a) * d, h * 0.55, math.cos(a) * d], "target": [0, h * 0.5, 0], "fov": 30}
+        cam = {"pos": [math.sin(a) * d, mid + h * 0.05, math.cos(a) * d], "target": [0, mid, 0], "fov": 30}
         shot = {"id": "preview", "width": size[0], "height": size[1], "duration": 1, "objects": [], "cast": [member],
                 "layers": [], "camera3d": {"keys": [{"f": 0, **cam, "ease": "linear"}]}}
         return guide.render_pose_guide(shot, 0, size=size, window=[0, 0, size[0], size[1]])

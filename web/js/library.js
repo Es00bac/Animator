@@ -1,5 +1,6 @@
 // Library (left tab): every character, outfit, prop and place the studio can draw from.
 // Pick one to see its reference sheet; the card shows how far the sheet is and what is still being drawn.
+// A design workspace mounts the same list for its own kinds: mount(container, ctx, { kinds, embedded, newLabel, onNew, search, empty }).
 import { api } from './api.js';
 import { el } from './ui.js';
 import { KIND_HINT, KIND_LABEL, PENDING, afterChange, ask, debounced, img, policyOf, viewLabel } from './review.js';
@@ -18,21 +19,24 @@ const isPerson = (a) => a.kind === 'character' || a.kind === 'composite';
 const field = (label, input, help) => el('label', { class: 'field' }, el('span', {}, label), input, help ? el('small', {}, help) : null);
 const num = (value, step = 0.05) => el('input', { type: 'number', step, min: 0.1, value });
 
-export async function mount(container, ctx) {
+// opts: kinds (the kinds listed, default all), embedded (outside the Studio tabs: no tab switching, no remembered item),
+// newLabel and onNew (the "+ New" button; the default opens the form), search (placeholder), empty() (node shown when none exist).
+export async function mount(container, ctx, opts = {}) {
   container.classList.add('lib');
-  const S = { kind: 'all', q: '', restored: false, sig: '' };
-  const search = el('input', { type: 'search', placeholder: 'Search the library…', 'aria-label': 'Search the library', oninput: (e) => { S.q = e.target.value.trim().toLowerCase(); drawList(); } });
+  const kinds = opts.kinds || KINDS;
+  const S = { kind: 'all', q: '', restored: !!opts.embedded, sig: '' };
+  const search = el('input', { type: 'search', placeholder: opts.search || 'Search the library…', 'aria-label': opts.search || 'Search the library', oninput: (e) => { S.q = e.target.value.trim().toLowerCase(); drawList(); } });
   const chips = el('div', { class: 'p-chips' });
   const list = el('div', { class: 'lib-list p-scroll' });
   container.replaceChildren(
-    el('div', { class: 'lib-head' }, search, el('button', { class: 'primary', onclick: () => createAsset(), title: 'Add something new to the library' }, '+ New…')), chips, list);
+    el('div', { class: 'lib-head' }, search, el('button', { class: 'primary', onclick: () => (opts.onNew ? opts.onNew() : createAsset()), title: opts.onNew ? 'Describe it to the director' : 'Add something new to the library' }, opts.newLabel || '+ New…')), chips, list);
 
-  const assets = () => ctx.state.assets;
-  const byId = (id) => assets().find((a) => a.id === id);
+  const assets = () => ctx.state.assets.filter((a) => kinds.includes(a.kind));
+  const byId = (id) => ctx.state.assets.find((a) => a.id === id);
   const choose = (id, openSheet = true) => {
-    try { localStorage.setItem('animator.asset', id || ''); } catch { /* private mode */ }
+    if (!opts.embedded) { try { localStorage.setItem('animator.asset', id || ''); } catch { /* private mode */ } }
     ctx.select('assetId', id);
-    if (openSheet && id) ctx.showTab('center', 'sheet');
+    if (openSheet && id && !opts.embedded) ctx.showTab('center', 'sheet');
   };
 
   // --- cards --------------------------------------------------------------------------------------------------
@@ -64,7 +68,7 @@ export async function mount(container, ctx) {
         el('div', { class: 'lib-prog' }, el('div', { class: 'p-seg' }, keys.map((k) => el('i', { class: a.views[k].approved ? 'st-approved' : j(k) ? `st-${j(k).status}` : '', title: `${viewLabel(k)}: ${a.views[k].approved ? `approved v${a.views[k].approved.version}` : j(k) ? j(k).status : 'not drawn yet'}` }))),
           el('span', { class: 'p-hint' }, `${done}/${keys.length} views`)),
         ...pendingLines(a).map(([st, text, review]) => el('div', { class: 'lib-st' }, el('i', { class: `status-dot st-${st}` }),
-          review ? el('button', { class: 'p-link', onclick: (e) => { e.stopPropagation(); ctx.showTab('right', 'review'); } }, text) : text)),
+          review ? el('button', { class: 'p-link', onclick: (e) => { e.stopPropagation(); if (opts.embedded) choose(a.id, false); else ctx.showTab('right', 'review'); } }, text) : text)),
         parents.length ? el('div', { class: 'lib-par' }, el('span', { class: 'p-hint' }, 'from'), parents.map((p) => el('button', { class: 'p-chip', title: `${KIND_LABEL[p.kind]}: open its sheet`, onclick: (e) => { e.stopPropagation(); choose(p.id); } }, p.name))) : null,
         sel ? actions(a) : null));
   }
@@ -87,7 +91,9 @@ export async function mount(container, ctx) {
 
   function drawChips() {
     const count = (k) => assets().filter((a) => k === 'all' || a.kind === k).length;
-    chips.replaceChildren(...['all', ...KINDS].filter((k) => k === 'all' || count(k) || S.kind === k).map((k) =>
+    const few = kinds.length < 2 || (opts.embedded && kinds.filter((k) => count(k)).length < 2); // one kind to tell apart: no chips
+    chips.hidden = few;
+    chips.replaceChildren(...(few ? [] : ['all', ...kinds]).filter((k) => k === 'all' || count(k) || S.kind === k).map((k) =>
       el('button', { class: `p-chip${S.kind === k ? ' on' : ''}`, title: k === 'all' ? 'Everything' : KIND_HINT[k], onclick: () => { S.kind = k; drawChips(); drawList(); } },
         k === 'all' ? 'All' : PLURAL[k], ' ', el('span', { class: 'n' }, count(k)))));
   }
@@ -102,14 +108,15 @@ export async function mount(container, ctx) {
     const kids = [];
     if (!found.length) {
       kids.push(assets().length ? el('div', { class: 'empty' }, 'Nothing matches. Try another word or a different kind.')
+        : ctx.state.overview && opts.empty ? opts.empty()
         : ctx.state.overview ? el('div', { class: 'empty' }, el('p', {}, 'The library is empty.'),
           el('p', { class: 'p-hint' }, 'Start by describing a character. Codex draws its reference sheet (front, side, back, head), and every later drawing is copied from it.'),
           el('button', { class: 'primary', onclick: () => createAsset('character') }, '+ New character')) : el('div', { class: 'empty' }, 'Loading…'));
     } else {
-      for (const k of KINDS) {
+      for (const k of kinds) {
         const group = found.filter((a) => a.kind === k).sort((x, y) => x.name.localeCompare(y.name));
         if (!group.length) continue;
-        if (S.kind === 'all') kids.push(el('div', { class: 'section-title', title: KIND_HINT[k] }, PLURAL[k]));
+        if (S.kind === 'all' && kinds.length > 1) kids.push(el('div', { class: 'section-title', title: KIND_HINT[k] }, PLURAL[k]));
         kids.push(...group.map(card));
       }
     }
@@ -134,8 +141,8 @@ export async function mount(container, ctx) {
 
   // --- dialogs --------------------------------------------------------------------------------------------------
   function assetFields(a) {
-    const kind = el('select', {}, KINDS.filter((k) => k !== 'composite').map((k) => el('option', { value: k, selected: k === (a?.kind || (KINDS.includes(S.kind) && S.kind !== 'composite' ? S.kind : 'character')) }, `${KIND_LABEL[k]}: ${KIND_HINT[k].split(':')[0].split('.')[0]}`)),
-      a ? null : el('option', { value: 'composite' }, 'Dressed character: a character wearing outfits'));
+    const kind = el('select', {}, kinds.filter((k) => k !== 'composite').map((k) => el('option', { value: k, selected: k === (a?.kind || (kinds.includes(S.kind) && S.kind !== 'composite' ? S.kind : kinds[0])) }, `${KIND_LABEL[k]}: ${KIND_HINT[k].split(':')[0].split('.')[0]}`)),
+      a || !kinds.includes('composite') ? null : el('option', { value: 'composite' }, 'Dressed character: a character wearing outfits'));
     const name = el('input', { value: a?.name || '', placeholder: 'A short name' });
     const desc = el('textarea', { rows: 4, placeholder: EXAMPLE.character }, a?.description || '');
     const height = num(a?.body?.height_m ?? 1.7, 0.05), head = num(a?.body?.head_scale ?? 1, 0.05);
@@ -174,7 +181,7 @@ export async function mount(container, ctx) {
 
   async function edit(a) {
     const f = assetFields(a);
-    const styles = assets().filter((s) => s.kind === 'style' && s.id !== a.id);
+    const styles = ctx.state.assets.filter((s) => s.kind === 'style' && s.id !== a.id);
     const style = el('select', {}, el('option', { value: '' }, 'None'), styles.map((s) => el('option', { value: s.id, selected: s.id === a.style_id }, s.name)));
     const body = el('div', { class: 'form' }, field('Name', f.name), field('Description', f.desc, 'Changing this does not redraw anything. Use "Redo a view" afterwards.'), a.kind === 'style' ? null : field('Art style to follow', style), f.body, field('Tags', f.tags));
     const v = await ask(ctx, `Edit “${a.name}”`, body, () => {
@@ -220,7 +227,7 @@ export async function mount(container, ctx) {
   }
 
   async function dress(base, wearing) {
-    const people = assets().filter(isPerson), wear = assets().filter((a) => a.kind === 'outfit' || a.kind === 'accessory');
+    const people = ctx.state.assets.filter(isPerson), wear = ctx.state.assets.filter((a) => a.kind === 'outfit' || a.kind === 'accessory');
     if (!people.length) return ctx.toast('Add a character first.', 'warn');
     if (!wear.length) return ctx.toast('Add an outfit or accessory to the library first, then dress a character in it.', 'warn');
     const who = el('select', {}, people.map((p) => el('option', { value: p.id, selected: p.id === (base || people[0]).id }, p.name)));
@@ -246,4 +253,5 @@ export async function mount(container, ctx) {
   }
 
   drawChips(); drawList();
+  return { create: createAsset };
 }

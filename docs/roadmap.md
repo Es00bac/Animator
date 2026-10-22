@@ -46,6 +46,9 @@ workspace they came from.
 - **Environment:** a **floor-plan editor** (top-down grid: walls, rooms, streets, terrain patches, trees, open space or
   an asteroid field) that builds the 3D layout blocks, linked to library props; camera positions placed on the plan.
 - **Prop / object / outfit / accessory:** sheet, optional cheap 3D reference model (Hi3D), size on a human-scale grid.
+- *Interface status:* the switcher and a screen per workspace exist (list, item header, reference sheet, scoped director
+  conversation); characters have Body & rig and Markers with the live mannequin preview; environments have the Floor plan
+  area (`#plan-editor-host`) waiting for the editor module. The 3D reference model and the size grid are not in the interface yet.
 
 ## Phase 5 — Previs before generation
 - A shot is staged and animated completely in 3D (cast, props, cameras, lights) and plays as a full animatic; nothing

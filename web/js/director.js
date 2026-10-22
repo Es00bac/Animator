@@ -1,10 +1,14 @@
 // Director (right tab, default): the conversation with the agent that operates the studio for you.
 // Contract: GET/POST /api/directors, GET /api/directors/{id}, POST .../message and .../stop; live updates arrive as the studio
 // events "director.message" {director_id, role, text, tool?, input?, blob?} and "director.state" {director_id, state}.
+//
+// `mount` is the Studio's Director tab. `createChat` is the same conversation view for any other host: the design workspaces
+// (workspaces.js) mount it scoped to one item by choosing which conversations it lists and how a new one is made.
 import { api } from './api.js';
 import { el, timeAgo } from './ui.js';
 import { STATE_WORD, avatar } from './activity.js';
 import { ask, debounced, elapsed, img, zoom } from './review.js';
+import { WORKSPACES } from './wsdata.js';
 
 // [button label, text it fills in, what must be open for it to make sense]
 const QUICK = [
@@ -13,6 +17,22 @@ const QUICK = [
   ['Plan in-betweens for the selected layer', 'Plan the in-betweens for the selected layer. Tell me which key drawings are needed first and how many drawings it will take on twos.', 'layer'],
   ['Review open notes', 'Go through the open notes on this shot, fix what you can, and reply to each one.', 'shot'],
 ];
+// Why a Studio shortcut cannot be used right now ('' when it can).
+function studioNeed(ctx, need) {
+  const sel = ctx.state.selection, layer = sel.layerId || ctx.state.shot?.cast.find((c) => c.id === sel.castId)?.layer_id;
+  return need === 'shot' && !ctx.state.shot ? 'Open a shot first' : need === 'layer' && !layer ? 'Select a layer in the timeline first' : '';
+}
+// What the Studio director is told is open: [[label, value]].
+function studioPills(ctx) {
+  const st = ctx.state, sel = st.selection, bits = [];
+  if (st.project) bits.push(['Project', st.project.name]);
+  if (st.shot) bits.push(['Shot', st.shot.name], ['Frame', st.frame]);
+  const cast = st.shot?.cast.find((c) => c.id === sel.castId), layer = st.shot?.layers.find((l) => l.id === sel.layerId), asset = st.assets.find((a) => a.id === sel.assetId);
+  if (cast) bits.push(['Character', cast.name]);
+  if (layer) bits.push(['Layer', layer.name]);
+  if (asset) bits.push(['Library', asset.name]);
+  return bits;
+}
 const ICONS = [[/pose|rig|joint|walk|preset|expression/, '🦴'], [/camera|stage|shot|object|layout|layer|cast|transition/, '🎬'], [/note|reply/, '📝'],
   [/approve|reject|review|cancel|retry/, '✅'], [/key|draw|inbetween|sheet|background|redraw|variant|composite|generate|image/, '✏️'],
   [/asset|library|style|import/, '📚'], [/guide|frame|render|export|summary|get|list|read|state/, '🔎']];
@@ -65,12 +85,40 @@ export function md(text) {
   return out;
 }
 
+// The Studio's Director tab: every conversation, the open project and shot as context.
 export async function mount(container, ctx) {
+  return createChat(container, ctx, {
+    key: 'animator.director',
+    // Conversations made in a design workspace carry its name and are never opened here on their own: their director may
+    // only design its kind of item, so it could not do the Studio's work. They stay in the picker for anyone who wants one.
+    label: (d, title) => (d.workspace ? `${WORKSPACES[d.workspace]?.label || d.workspace} · ${title}` : title),
+    auto: (list) => list.filter((d) => !d.workspace),
+  });
+}
+
+// opts (all optional; the defaults are the Studio tab):
+//   key           localStorage key that remembers the open conversation (none: do not remember)
+//   visible(d)    is this conversation listed here (default: all of them)
+//   auto(list)    the conversations that may be opened without being asked, newest first wins (default: all of them)
+//   label(d, t)   picker text for conversation d whose own title is t
+//   scope()       extra fields of POST /api/directors (default: the open project and shot)
+//   newHint       help text of the "New conversation" dialog (a string, or a function that returns it)
+//   payload()     the context object sent with every message
+//   pills()       [[label, value]] shown after "The director also sees:"
+//   quick         [[label, text, need]] shortcut buttons; need(key) says why one cannot be used ('' when it can)
+//   empty({start})  nodes shown while no conversation is open
+//   placeholder   hint in the message box
+//   wait          show the "Waiting on you" strip (default true)
+//   follow        react to the Director tab and to "director-open" (default true)
+// Returns { open(id), sync(), refresh(), reload(), current(), list(), create(auto), setQuick(defs), fill(text), focus() }.
+export async function createChat(container, ctx, opts = {}) {
+  const cfg = { key: null, visible: () => true, wait: true, follow: true, need: (n) => studioNeed(ctx, n), pills: () => studioPills(ctx), quick: QUICK, ...opts };
   container.classList.add('dir');
   const S = { list: [], id: null, error: null, loaded: false, drafts: {}, sending: false, newBelow: false };
   const settings = () => ctx.state.overview?.settings || {};
   const cur = () => S.list.find((d) => d.id === S.id) || null;
-  const label = (d) => d.title || `Conversation ${S.list.indexOf(d) + 1}`;
+  const shown = () => S.list.filter((d) => cfg.visible(d));
+  const label = (d) => { const t = d.title || `Conversation ${S.list.indexOf(d) + 1}`; return cfg.label ? cfg.label(d, t) : t; };
 
   const picker = el('select', { 'aria-label': 'Conversation', onchange: (e) => open(e.target.value) });
   const dot = el('i', { class: 'p-state-dot' });
@@ -81,17 +129,23 @@ export async function mount(container, ctx) {
   const scroll = el('div', { class: 'dir-scroll p-scroll', onscroll: () => { if (near()) { S.newBelow = false; jump.hidden = true; } } }, log, working);
   const jump = el('button', { class: 'dir-jump primary sm', hidden: true, onclick: () => stick(true) }, 'New messages ↓');
   const ctxBox = el('div', { class: 'dir-ctx' });
-  const quickBtns = QUICK.map(([l, t, need]) => ({ need, btn: el('button', { class: 'sm ghost', onclick: () => fill(t) }, l) }));
-  const quick = el('div', { class: 'dir-quick' }, quickBtns.map((q) => q.btn));
+  let quickBtns = [];
+  const quick = el('div', { class: 'dir-quick' });
+  function setQuick(defs) {
+    quickBtns = (defs || []).map(([l, t, need]) => ({ need, btn: el('button', { class: 'sm ghost', onclick: () => fill(t) }, l) }));
+    quick.replaceChildren(...quickBtns.map((q) => q.btn));
+    quick.hidden = !quickBtns.length;
+    syncQuick();
+  }
   function syncQuick() {
     for (const { need, btn } of quickBtns) {
-      const sel = ctx.state.selection, layer = sel.layerId || ctx.state.shot?.cast.find((c) => c.id === sel.castId)?.layer_id;
-      const why = need === 'shot' && !ctx.state.shot ? 'Open a shot first' : need === 'layer' && !layer ? 'Select a layer in the timeline first' : '';
+      const why = need ? cfg.need(need) : '';
       btn.disabled = !!why;
       btn.title = why || 'Fills the message box so you can add details; press Enter to send';
     }
   }
-  const input = el('textarea', { rows: 2, class: 'dir-input', 'aria-label': 'Message to the director', 'data-fk': 'dir-input', placeholder: 'Tell the director what you want…  (Enter sends, Shift+Enter adds a line)' });
+  setQuick(cfg.quick);
+  const input = el('textarea', { rows: 2, class: 'dir-input', 'aria-label': 'Message to the director', 'data-fk': 'dir-input', placeholder: cfg.placeholder || 'Tell the director what you want…  (Enter sends, Shift+Enter adds a line)' });
   const sendBtn = el('button', { class: 'primary', onclick: () => send() }, 'Send');
   const body = el('div', { class: 'dir-body' }, scroll, jump);
   container.replaceChildren(top, wait, body, el('div', { class: 'dir-foot' }, quick, ctxBox, el('div', { class: 'dir-compose' }, input, sendBtn)));
@@ -105,9 +159,12 @@ export async function mount(container, ctx) {
 
   // ---- data ----------------------------------------------------------------------------------------------------
   function pickDefault() {
-    let saved = null; try { saved = localStorage.getItem('animator.director'); } catch { /* private mode */ }
-    if (S.list.some((d) => d.id === S.id)) return;
-    S.id = S.list.find((d) => d.id === saved)?.id || S.list.reduce((best, d) => ((d.updated || d.created || 0) >= (best?.updated || best?.created || 0) ? d : best), null)?.id || null;
+    const list = shown();
+    if (list.some((d) => d.id === S.id)) return;
+    let saved = null; try { if (cfg.key) saved = localStorage.getItem(cfg.key); } catch { /* private mode */ }
+    const pool = cfg.auto ? cfg.auto(list) : list;
+    S.id = list.find((d) => d.id === saved)?.id
+      || pool.reduce((best, d) => ((d.updated || d.created || 0) >= (best?.updated || best?.created || 0) ? d : best), null)?.id || null;
   }
   async function loadList() {
     const prev = S.list;
@@ -134,6 +191,10 @@ export async function mount(container, ctx) {
       d.messages = Array.isArray(d.messages) ? d.messages : [];
       d.fetchMax = d.messages.reduce((t, m) => Math.max(t, m.ts || 0), 0);
       const i = S.list.findIndex((x) => x.id === id);
+      // A reply can overtake this fetch, and a message just typed may not be stored yet: keep what we heard or typed after the
+      // transcript was written instead of letting the fetched copy wipe it out.
+      const same = (a, b) => a.role === b.role && a.text === b.text && (a.tool || '') === (b.tool || '') && Math.abs((a.ts || 0) - (b.ts || 0)) < 2;
+      if (i >= 0 && !S.list[i].stub) d.messages.push(...S.list[i].messages.filter((m) => (m._local || (m.ts || 0) > d.fetchMax) && !d.messages.some((h) => same(h, m))));
       if (i >= 0) S.list[i] = d; else S.list.push(d);
       if (id === S.id) { drawTop(); drawLog(); drawWorking(); }
     } catch (e) { console.warn('director', e.message); }
@@ -141,7 +202,7 @@ export async function mount(container, ctx) {
   function open(id) {
     if (S.id) S.drafts[S.id] = input.value;
     S.id = id;
-    try { localStorage.setItem('animator.director', id); } catch { /* ignore */ }
+    try { if (cfg.key) localStorage.setItem(cfg.key, id); } catch { /* ignore */ }
     drawAll(true);
     loadOne(id);
   }
@@ -150,13 +211,13 @@ export async function mount(container, ctx) {
     if (!auto) {
       const title = el('input', { placeholder: 'e.g. Rooftop scene, first pass (optional)' });
       const backend = el('select', {}, [['claude', 'Claude Code'], ['codex', 'Codex']].map(([k, l]) => el('option', { value: k, selected: k === v.backend }, l)));
-      const hint = el('p', { class: 'p-hint' }, 'The new conversation starts on the project and shot you have open. Each conversation is a separate agent with its own memory.');
+      const hint = el('p', { class: 'p-hint' }, (typeof cfg.newHint === 'function' ? cfg.newHint() : cfg.newHint) || 'The new conversation starts on the project and shot you have open. Each conversation is a separate agent with its own memory.');
       v = await ask(ctx, 'New conversation', el('div', { class: 'form' }, hint, el('label', { class: 'field' }, el('span', {}, 'Name'), title), el('label', { class: 'field' }, el('span', {}, 'Which agent'), backend)),
         () => ({ title: title.value.trim(), backend: backend.value }), 'Start');
       if (!v) return null;
     }
     try {
-      const d = await api.post('/api/directors', { ...v, project_id: ctx.state.project?.id || null, shot_id: ctx.state.shot?.id || null });
+      const d = await api.post('/api/directors', { ...v, ...(cfg.scope ? cfg.scope() : { project_id: ctx.state.project?.id || null, shot_id: ctx.state.shot?.id || null }) });
       d.messages ||= [];
       const at = S.list.findIndex((x) => x.id === d.id); // the live "state" event may already have listed it
       if (at >= 0) S.list[at] = d; else S.list.push(d);
@@ -166,6 +227,7 @@ export async function mount(container, ctx) {
     } catch (e) { S.error = friendly(e.message); ctx.toast(S.error, 'error'); drawAll(); return null; }
   }
   const payload = () => {
+    if (cfg.payload) return cfg.payload();
     const st = ctx.state;
     return { project_id: st.project?.id || null, shot_id: st.shot?.id || null, frame: st.frame, selection: { ...st.selection } };
   };
@@ -214,8 +276,10 @@ export async function mount(container, ctx) {
   }
   const reload = debounced(loadList, 300);
   ctx.on('event', (ev) => { if (ev.type === 'director.message') onMessage(ev); else if (ev.type === 'director.state') onState(ev); });
-  ctx.on('director-open', (id) => { if (S.list.some((d) => d.id === id)) open(id); else loadList().then(() => open(id)); });
-  ctx.on('tab', ({ tab }) => { if (tab === 'director') { if (S.id) loadOne(S.id); stick(); } });
+  if (cfg.follow) {
+    ctx.on('director-open', (id) => { if (S.list.some((d) => d.id === id)) open(id); else loadList().then(() => open(id)); });
+    ctx.on('tab', ({ tab }) => { if (tab === 'director') { if (S.id) loadOne(S.id); stick(); } });
+  }
 
   // ---- drawing ---------------------------------------------------------------------------------------------------
   function summarize(m) {
@@ -277,7 +341,7 @@ export async function mount(container, ctx) {
     if (!s) {
       log.replaceChildren(el('div', { class: 'dir-empty' }, S.error ? [el('h3', {}, 'The director is not available'), el('p', {}, S.error),
         el('p', { class: 'p-hint' }, 'The library, shots, review and notes still work. Conversations will appear here once the studio’s director service is running.'), el('button', { onclick: loadList }, 'Try again')]
-        : !S.loaded ? 'Loading…' : [el('h3', {}, 'Talk to your director'),
+        : !S.loaded ? 'Loading…' : cfg.empty ? cfg.empty({ start: () => newSession(false) }) : [el('h3', {}, 'Talk to your director'),
           el('p', {}, 'Say what you want in plain words, like “create a tired detective called Mara” or “push the camera slowly in on her face”.'),
           el('p', { class: 'p-hint' }, 'The director builds the library, stages shots, poses the mannequin and asks Codex to draw. Everything it does shows in the Activity tab, and every drawing waits for your approval.'),
           el('button', { class: 'primary', onclick: () => newSession(false) }, 'Start a conversation')]));
@@ -291,8 +355,11 @@ export async function mount(container, ctx) {
   }
   function drawTop() {
     const s = cur();
-    picker.replaceChildren(...(S.list.length ? S.list.map((d) => el('option', { value: d.id, selected: d.id === S.id }, `${label(d)} · ${d.backend || 'claude'}${d.state === 'working' ? ' (working)' : ''}`)) : [el('option', {}, 'No conversations yet')]));
-    picker.disabled = !S.list.length;
+    const listed = shown();
+    if (s && !listed.includes(s)) listed.push(s); // the open one is always in the picker
+    picker.replaceChildren(...(listed.length ? [...(s ? [] : [el('option', { value: '', selected: true, disabled: true }, 'Choose a conversation…')]),
+      ...listed.map((d) => el('option', { value: d.id, selected: d.id === S.id }, `${label(d)} · ${d.backend || 'claude'}${d.state === 'working' ? ' (working)' : ''}`))] : [el('option', {}, 'No conversations yet')]));
+    picker.disabled = !listed.length;
     dot.className = `p-state-dot state-${s?.state || 'idle'}`;
     dot.title = s ? STATE_WORD[s.state] || s.state : '';
   }
@@ -319,7 +386,7 @@ export async function mount(container, ctx) {
   // Whatever is waiting on the person, so a long chat never hides an approval that is holding the director up.
   function drawWait() {
     const o = ctx.state.overview, r = o?.jobs?.review || 0, n = o?.open_notes || 0;
-    wait.hidden = !(r || n);
+    wait.hidden = !cfg.wait || !(r || n);
     if (wait.hidden) return;
     const link = (count, one, many, tab) => (count ? el('button', { class: 'p-link', onclick: () => ctx.showTab('right', tab) }, `${count} ${count === 1 ? one : many}`) : null);
     wait.replaceChildren(el('b', {}, 'Waiting on you: '), ...[link(r, 'drawing to review', 'drawings to review', 'review'), link(n, 'open note', 'open notes', 'notes')].filter(Boolean)
@@ -329,13 +396,7 @@ export async function mount(container, ctx) {
 
   function drawCtx() {
     syncQuick();
-    const st = ctx.state, sel = st.selection, bits = [];
-    if (st.project) bits.push(['Project', st.project.name]);
-    if (st.shot) bits.push(['Shot', st.shot.name], ['Frame', st.frame]);
-    const cast = st.shot?.cast.find((c) => c.id === sel.castId), layer = st.shot?.layers.find((l) => l.id === sel.layerId), asset = st.assets.find((a) => a.id === sel.assetId);
-    if (cast) bits.push(['Character', cast.name]);
-    if (layer) bits.push(['Layer', layer.name]);
-    if (asset) bits.push(['Library', asset.name]);
+    const bits = cfg.pills();
     ctxBox.replaceChildren(el('span', { class: 'p-hint' }, 'The director also sees:'), ...(bits.length ? bits.map(([k, v]) => el('span', { class: 'p-pill', title: k }, el('span', { class: 'p-hint' }, `${k} `), String(v))) : [el('span', { class: 'p-hint' }, 'nothing open yet')]));
   }
   function drawAll(switched) {
@@ -355,4 +416,21 @@ export async function mount(container, ctx) {
   drawAll(true);
   await loadList();
   input.value = S.drafts[S.id] || ''; grow();
+
+  return {
+    open, reload: loadList, current: cur, list: () => S.list, create: newSession, setQuick, fill,
+    focus: () => input.focus(),
+    // The host changed what it lists (another item, another workspace): keep the open conversation when it still belongs,
+    // otherwise open the preferred one (or none), and redraw what depends on the host (shortcuts, "also sees").
+    sync() {
+      if (S.id) S.drafts[S.id] = input.value;
+      const before = S.id;
+      pickDefault();
+      if (before === S.id) { drawTop(); drawCtx(); if (!S.id) drawLog(); return; } // with none open, the empty state depends on the host
+      drawAll(true);
+      if (S.id && (cur()?.stub || cur()?.stale)) loadOne(S.id);
+    },
+    // The host became visible again: fetch the open transcript and show its end.
+    refresh() { if (S.id) loadOne(S.id); stick(); },
+  };
 }

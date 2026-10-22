@@ -5,14 +5,26 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Animator Studio</title>
 <link rel="stylesheet" href="/style.css">
+<script>
+// A link such as /#ws=character&asset=… opens a design workspace: switch the layout before the modules load so Studio never flashes.
+try { var w = new URLSearchParams(location.hash.slice(1)).get('ws'); if (['character', 'outfit', 'accessory', 'prop', 'environment'].indexOf(w) >= 0) document.documentElement.dataset.ws = w; } catch (e) { /* no hash */ }
+</script>
 </head>
 <body>
 <header id="topbar">
   <div class="brand">Animator</div>
-  <select id="project-select" title="Project"></select>
-  <select id="shot-select" title="Shot"></select>
-  <button id="new-project" class="ghost" title="New project">+ Project</button>
-  <button id="new-shot" class="ghost" title="New shot">+ Shot</button>
+  <nav id="ws-switch" class="ws-switch" aria-label="Workspace">
+    <button data-ws="studio" class="on" aria-pressed="true" title="Stage and animate shots">Studio</button>
+    <button data-ws="character" aria-pressed="false" title="Design characters: description, reference sheet, body and markers">Characters</button>
+    <button data-ws="outfit" aria-pressed="false" title="Design outfits">Outfits</button>
+    <button data-ws="accessory" aria-pressed="false" title="Design accessories: hats, glasses, bags">Accessories</button>
+    <button data-ws="prop" aria-pressed="false" title="Design props and furniture">Props</button>
+    <button data-ws="environment" aria-pressed="false" title="Design places and their floor plans">Environments</button>
+  </nav>
+  <select id="project-select" class="studio-only" title="Project"></select>
+  <select id="shot-select" class="studio-only" title="Shot"></select>
+  <button id="new-project" class="ghost studio-only" title="New project">+ Project</button>
+  <button id="new-shot" class="ghost studio-only" title="New shot">+ Shot</button>
   <div id="agent-chips" class="chips"></div>
   <button id="why-chip" class="ghost why-chip" title="The reason sent with your edits; click to change it" hidden></button>
   <div class="spacer"></div>
@@ -54,6 +66,7 @@
     <section data-pane="agents" class="pane" id="agents-pane"></section>
   </aside>
 </main>
+<main id="design" class="ws-main"><div class="empty ws-loading">Opening the workspace…</div></main>
 <footer id="timeline"></footer>
 <div id="modal-root"></div>
 <div id="toasts"></div>

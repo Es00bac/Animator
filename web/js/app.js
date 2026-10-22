@@ -134,8 +134,14 @@ function renderQueue() {
   $('#review-count').textContent = j.review || '';
   $('#notes-count').textContent = o.open_notes || '';
   const chips = $('#agent-chips');
-  chips.replaceChildren(...(o.agents || []).filter((a) => a.state !== 'stopped').map((a) =>
-    el('span', { class: `chip state-${a.state}`, title: a.task || a.state }, el('i'), a.name)));
+  // Busy agents always show; idle ones only while there is room for three chips (every conversation is an agent, and the
+  // design workspaces open one per item), the rest as one "+N idle" chip.
+  const live = (o.agents || []).filter((a) => a.state !== 'stopped');
+  const busy = live.filter((a) => a.state !== 'idle'), idle = live.filter((a) => a.state === 'idle');
+  const room = idle.slice(0, Math.max(0, 3 - busy.length)), hidden = idle.slice(room.length);
+  chips.replaceChildren(...[...busy, ...room].map((a) =>
+    el('span', { class: `chip state-${a.state}`, title: a.task || a.state }, el('i'), a.name)),
+  ...(hidden.length ? [el('span', { class: 'chip state-idle', title: `Idle: ${hidden.map((a) => a.name).join(', ')}` }, el('i'), `+${hidden.length} idle`)] : []));
 }
 
 function wireTopbar() {
@@ -199,6 +205,7 @@ const MODULES = [
   ['notes.js', '#notes-pane'],
   ['agents.js', '#agents-pane'],
   ['timeline.js', '#timeline'],
+  ['workspaces.js', '#design'], // the design workspaces (hidden until the top bar's switcher or a #ws= link opens one)
 ];
 
 async function boot() {

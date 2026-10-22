@@ -1,5 +1,7 @@
 // Reference sheet (center tab): the selected library item's approved views, the drawings still on their way,
 // and exactly what was sent to the model for each. Also exports the sheet actions the Library panel reuses.
+// A design workspace mounts it under its own item header: mount(container, ctx, { embedded: true }) leaves out the name,
+// description and body line, and the link to the Studio's Review tab (the tiles below carry the approve buttons).
 import { api } from './api.js';
 import { el, timeAgo } from './ui.js';
 import { KIND_HINT, KIND_LABEL, PENDING, afterChange, ask, debounced, elapsed, img, jobSince, jobWait, pill, sentToModel, statusLine,
@@ -52,7 +54,7 @@ async function redoDialog(ctx, asset, view) {
   if (v) await requestViews(ctx, asset, [view], v.note);
 }
 
-export async function mount(container, ctx) {
+export async function mount(container, ctx, opts = {}) {
   container.classList.add('sh-pane');
   const root = el('div', { class: 'sh' });
   container.replaceChildren(root);
@@ -141,15 +143,15 @@ export async function mount(container, ctx) {
     const waitingReview = jobs.filter((j) => j.status === 'review').length;
     root.replaceChildren(
       el('header', { class: 'sh-head' },
-        el('div', { class: 'row' }, el('h2', {}, a.name), el('span', { class: 'p-pill', title: KIND_HINT[a.kind] }, KIND_LABEL[a.kind] || a.kind)),
-        a.description ? el('p', { class: 'sh-desc' }, a.description) : null,
-        a.body && (a.kind === 'character' || a.kind === 'composite') ? el('p', { class: 'p-hint' }, `${a.body.height_m} m tall · head size ×${a.body.head_scale}`) : null,
+        opts.embedded ? null : el('div', { class: 'row' }, el('h2', {}, a.name), el('span', { class: 'p-pill', title: KIND_HINT[a.kind] }, KIND_LABEL[a.kind] || a.kind)),
+        !opts.embedded && a.description ? el('p', { class: 'sh-desc' }, a.description) : null,
+        !opts.embedded && a.body && (a.kind === 'character' || a.kind === 'composite') ? el('p', { class: 'p-hint' }, `${a.body.height_m} m tall · head size ×${a.body.head_scale}`) : null,
         parents.length ? el('div', { class: 'row sh-parents' }, el('span', { class: 'p-hint' }, 'Made from'), parents.map((p) => el('button', { class: 'p-chip', title: KIND_LABEL[p.kind], onclick: () => ctx.select('assetId', p.id) }, p.name))) : null,
         el('div', { class: 'row' }, el('div', { class: 'p-seg', title: `${done} of ${keys.length} views approved` }, keys.map((k) => {
           const j = jobs.filter((x) => x.view === k && PENDING.includes(x.status))[0];
           return el('i', { class: a.views[k].approved ? 'st-approved' : j ? `st-${j.status}` : '', title: `${viewLabel(k)}: ${a.views[k].approved ? 'approved' : j ? j.status : 'not drawn'}` });
         })), el('b', {}, `${done} of ${keys.length} views approved`),
-        waitingReview ? el('button', { class: 'p-link', onclick: () => ctx.showTab('right', 'review') }, `${waitingReview} waiting for your review →`) : null),
+        waitingReview && !opts.embedded ? el('button', { class: 'p-link', onclick: () => ctx.showTab('right', 'review') }, `${waitingReview} waiting for your review →`) : null),
         el('div', { class: 'p-btns' },
           miss.length ? el('button', { class: 'primary', onclick: () => requestViews(ctx, a, miss) },
             `Draw ${miss.length === keys.length ? 'the sheet' : `${miss.length} missing view${miss.length === 1 ? '' : 's'}`}`) : null,

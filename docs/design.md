@@ -80,6 +80,25 @@ blocks, trees, rocks, asteroids, ground surfaces, named cameras); `stage_plan` t
 layout blocks (`from_plan` marks them, so staging again replaces rather than duplicates; hand-placed blocks stay),
 carrying linked library items and their 3D models, and `plan_camera` keys the staging camera from a plan camera.
 
+**In the interface** (`web/js/workspaces.js`) the top bar's switcher (Studio, Characters, Outfits, Accessories, Props,
+Environments) swaps the shot view for one screen per workspace: the Library list narrowed to the workspace's kinds (left), the
+open item (centre: name and description, tabs for its reference sheet, and for characters **Body & rig** with **Markers**, for
+environments **Floor plan**) and a director conversation scoped to the workspace and item (right: `createChat` of
+`director.js`, the same view as the Studio's Director tab). The URL hash keeps the place, `#ws=character&asset=ast_…&tab=body`
+(`#ws=character&new=1` while a new item is being described); Studio has no `ws` in it.
+- Conversations are filed by `workspace` and `asset_id` (`GET /api/directors` rows carry both). One that created an item
+  (`asset.created_by` is the director's agent id) also belongs to it, so the conversation in which a character was described
+  stays beside it; when an `asset.created` event from the open conversation arrives, the new item opens.
+- The body editor (`ws-bodymodel.js`, checked against `rig.body_shape` by `tests/test_workspaces.py`) shows the resolved value
+  of every key (preset first, explicit keys over it) and saves only what differs from it. Its previews are
+  `GET /api/assets/{id}/mannequin.png?body=…&markers=…` with the unsaved body and markers: the route merges `body` into the
+  saved one, so a key the draft dropped is sent empty (`proportions: {}`, `preset: ""`), never left out. The camera backs off
+  for a body taller than `height_m` (a chibi's head), so nothing is cut at the top.
+- **Floor-plan hook:** for an environment `ws-center.js` imports `./plan-editor.js` if it exists and calls
+  `mount(host, {asset, api, ctx})` with the empty `#plan-editor-host` element; it may return `{update(asset), destroy()}`
+  (`update` runs whenever the library refreshes the asset, `destroy` before another environment is mounted). Without the
+  module, or if it throws, the host shows a placeholder with a summary of the saved plan.
+
 ## Coordinates and math (Python `compose.py` and the browser compositor must match)
 
 ### World and rig

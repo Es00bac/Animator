@@ -51,7 +51,8 @@ live in the browser.
 
 | Area | What it shows |
 |---|---|
-| Top bar | Project and shot, live agent chips, queue summary, pause/resume, settings |
+| Top bar | Workspace switcher (Studio, Characters, Outfits, Accessories, Props, Environments), project and shot, live agent chips, queue summary, pause/resume, settings |
+| Design workspaces | Each kind of thing is designed in its own place: its items (left), the open item's description and reference sheet (centre; for characters also **Body & rig** with a live mannequin preview, and **Markers**; for environments the **Floor plan** area), and a director conversation scoped to that workspace and item (right). `#ws=character&asset=…` in the URL returns to one |
 | Library / Shot (left) | Asset cards with sheet progress and lineage; the shot, cast, layer and camera inspector |
 | Composite (centre) | Live layered playback, animatic/final, onion skin, safe areas, click-to-pin notes |
 | Rig & staging (centre) | The mannequin through the shot camera or an orbit view, onion skin, joint and preset editing, layout blocks |
