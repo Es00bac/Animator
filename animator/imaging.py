@@ -76,7 +76,9 @@ def silhouette(alpha, threshold: int = 128):
     H, W = a.shape
     return {"top": top, "bottom": bottom, "left": left, "right": right, "height": height,
             "foot_x": round(float(xs[feet].mean()), 2),
-            "edge": left <= 1 or top <= 1 or right >= W - 2 or bottom >= H - 2}
+            # Height is only trustworthy when the top and bottom of the figure are on the canvas; a hand touching
+            # a side does not matter.
+            "edge": top <= 1 or bottom >= H - 2}
 
 
 def register(img: Image.Image, target: dict | None, k: float = 1.0, max_change: float = 0.35):
@@ -91,7 +93,7 @@ def register(img: Image.Image, target: dict | None, k: float = 1.0, max_change: 
     if not own:
         return img, {"skipped": "no drawing found"}
     if own["edge"]:
-        return img, {"skipped": "the drawing touches the frame edge"}
+        return img, {"skipped": "the drawing is cut off at the top or bottom of its canvas"}
     s = k * target["height"] / own["height"]
     if abs(s - 1) > max_change:
         return img, {"skipped": f"a {s:.2f}x correction is too large to trust"}

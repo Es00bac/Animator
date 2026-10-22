@@ -950,7 +950,9 @@ class Studio:
         boxes += [framing.rect_box(d["placement"]) for d in ends if d and d.get("placement")]
         if not any(boxes):
             raise StudioError(f"{member['name']} is not in front of the staging camera at frame {f}")
-        return framing.fit_window(framing.union(*boxes))
+        # A generous margin: the image model tends to draw a little large, and registration needs the whole
+        # figure on the canvas to measure it.
+        return framing.fit_window(framing.union(*boxes), margin=0.16)
 
     # Notes ----------------------------------------------------------------------------------------
     def list_notes(self, shot_id: str | None = None, status: str | None = None) -> list:

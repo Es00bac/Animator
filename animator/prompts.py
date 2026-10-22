@@ -126,8 +126,9 @@ def cel_drawing(subject: dict, shot: dict, frame: int, images: list, *, mode: st
     lines.append(
         f"Canvas: {size[0]}x{size[1]} ({shape}), exactly the canvas of the pose guide. This drawing is a cut-out "
         "layer that the studio places into the scene, so the character must have exactly the mannequin's size and "
-        "position on this canvas. Draw only this character, nothing else: no background, no other characters, no "
-        "props unless they are worn or held."
+        "position on this canvas: head where the mannequin's head is, feet where its feet are, and the same empty "
+        "margin all around. Do not enlarge the character to fill the canvas. Draw only this character, nothing "
+        "else: no background, no other characters, no props unless they are worn or held."
     )
     lines.append(_cutout_rule(subject.get("key_color", "#00ff00")))
     lines.append(_style_line(project, style))
