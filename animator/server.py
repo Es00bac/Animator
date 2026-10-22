@@ -209,7 +209,7 @@ def _pose(s, a, q, b, by):
 @route("PUT", "/api/shots/{id}/camera3d/keys")
 def _cam3d(s, a, q, b, by):
     return s.set_camera3d_key(a["id"], int(b.get("f", 0)), b.get("pos"), b.get("target"), b.get("fov"),
-                              b.get("ease"), by)
+                              b.get("ease"), by, b.get("roll"), b.get("look_at"), b.get("follow"))
 
 
 @route("PUT", "/api/shots/{id}/camera/keys")

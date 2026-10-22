@@ -160,8 +160,31 @@ export function bones(rig, world, body = {}) {
 
 // Staging camera ----------------------------------------------------------------------------------
 export const CAMERA_DEFAULT = { pos: [0, 1.4, 6], target: [0, 1, 0], fov: 35 };
+
+// World position of a cast member's joint at frame f plus an offset ({cast_id, joint, offset}). Needs loadRig().
+function jointWorld(shot, rel, f) {
+  const member = (shot.cast || []).find((c) => c.id === rel.cast_id);
+  if (!member || !RIG) return null;
+  const w = solve(RIG, evaluatePose(member.keys, f), member.body);
+  const p = (w[rel.joint || 'chest'] || w.chest).pos, o = rel.offset || [0, 0, 0];
+  return [p[0] + o[0], p[1] + o[1], p[2] + o[2]];
+}
+
+// A camera key's values at frame f: look_at aims it at a joint, follow carries it along (chase camera).
+function cameraKeyAt(shot, key, f) {
+  const out = { pos: [...(key.pos || CAMERA_DEFAULT.pos)], target: [...(key.target || CAMERA_DEFAULT.target)], fov: key.fov ?? CAMERA_DEFAULT.fov, roll: key.roll ?? 0 };
+  if (key.follow) { const p = jointWorld(shot, key.follow, f); if (p) out.pos = p; }
+  if (key.look_at) { const p = jointWorld(shot, key.look_at, f); if (p) out.target = p; }
+  return out;
+}
+
+// The staging camera at frame f: {pos, target, fov, roll} (same rules as animator/rig.py camera_at).
 export function cameraAt(shot, f) {
-  return keyed(shot?.camera3d?.keys || [], f, ['pos', 'target', 'fov'], CAMERA_DEFAULT);
+  const keys = shot?.camera3d?.keys || [];
+  if (!keys.length) return { ...CAMERA_DEFAULT, roll: 0 };
+  const [k0, k1, t] = segment(keys, f);
+  const a = cameraKeyAt(shot, k0, f);
+  return k1 ? lerp(a, cameraKeyAt(shot, k1, f), t) : a;
 }
 
 const norm = (v) => { const n = Math.hypot(...v) || 1; return v.map((c) => c / n); };
@@ -170,8 +193,13 @@ const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a
 export function cameraBasis(cam) {
   const fwd = norm(cam.target.map((t, i) => t - cam.pos[i]));
   const up0 = Math.abs(fwd[1]) < 0.999 ? [0, 1, 0] : [0, 0, -1];
-  const right = norm(cross(fwd, up0));
-  const up = cross(right, fwd);
+  let right = norm(cross(fwd, up0));
+  let up = cross(right, fwd);
+  const roll = rad(cam.roll || 0);
+  if (roll) {
+    const c = Math.cos(roll), s = Math.sin(roll);
+    [right, up] = [right.map((v, i) => v * c + up[i] * s), up.map((v, i) => v * c - right[i] * s)];
+  }
   return { right, up, fwd };
 }
 

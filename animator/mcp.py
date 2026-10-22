@@ -408,10 +408,16 @@ tool("rig_info", "Rig reference: full conventions text, posable joints, the join
      fn=_rig_info, ro=True)
 
 # Tools: cameras and layout blocks -----------------------------------------------------------------------------------
-tool("camera3d_key", "Key the STAGING camera (3D): the viewpoint of pose guides and so of the drawings. pos/target in meters, "
-     "fov = vertical degrees; omitted values keep the current ones. Default pos [0,1.4,6], target [0,1,0], fov 35.",
-     {"shot_id": SHOT, "frame": FRAME, "pos": VEC(), "target": VEC(), "fov": NUM(), "ease": EASE}, ["frame"],
-     http=("PUT", "/api/shots/{shot_id}/camera3d/keys"), ren={"frame": "f"})
+REL = {"type": "object", "description": "{cast_id, joint (default chest for look_at, pelvis for follow), offset [x,y,z] "
+       "meters}; false clears it", "properties": {"cast_id": STR(), "joint": STR(), "offset": VEC()}}
+tool("camera3d_key", "Key the STAGING camera (3D): the viewpoint of pose guides, drawings and the rig. pos/target in meters, "
+     "fov = vertical degrees of the shot frame (wide 50-70 for action, 20-30 for telephoto), roll = dutch angle in degrees "
+     "(positive tilts the picture clockwise). look_at aims the camera at a character's joint every frame (tracking); "
+     "follow carries the camera with a joint plus offset (chase cam). Keys blend with the key's ease, so combine a fixed "
+     "key, a tracking key and a chase key for moves like a character running at the lens and leaping over it. Omitted "
+     "values keep the current ones. Default pos [0,1.4,6], target [0,1,0], fov 35.",
+     {"shot_id": SHOT, "frame": FRAME, "pos": VEC(), "target": VEC(), "fov": NUM(), "roll": NUM(), "look_at": REL,
+      "follow": REL, "ease": EASE}, ["frame"], http=("PUT", "/api/shots/{shot_id}/camera3d/keys"), ren={"frame": "f"})
 tool("camera_key", "Key the 2D compositing camera: pan_x/pan_y in pixels (positive pan_x moves the view right, content slides "
      "left), zoom (1 = none), rotation in degrees. Layers with parallax < 1 move less, which gives depth for free. Pans, "
      "push-ins and shakes cost no images: prefer them to redrawing.",

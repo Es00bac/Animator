@@ -402,13 +402,29 @@ class Studio:
                 "screen": screen, "camera": cam}
 
     # Cameras, layout objects -------------------------------------------------------------------
-    def set_camera3d_key(self, shot_id: str, f: int, pos=None, target=None, fov=None, ease=None, by="user") -> dict:
+    def set_camera3d_key(self, shot_id: str, f: int, pos=None, target=None, fov=None, ease=None, by="user",
+                         roll=None, look_at=None, follow=None) -> dict:
+        """Key the staging camera. roll: degrees (dutch angle, positive tilts the picture clockwise). look_at /
+        follow: {cast_id, joint, offset} to aim at, or ride along with, a character's joint (None keeps the current
+        setting, False clears it)."""
         with self.lock:
             shot = self.shot(shot_id)
             cur = rig.camera_at(shot, f)
+            existing = next((k for k in shot["camera3d"]["keys"] if k["f"] == int(f)), {})
             key = {"f": int(f), "pos": [float(c) for c in (pos or cur["pos"])],
                    "target": [float(c) for c in (target or cur["target"])],
-                   "fov": float(fov if fov is not None else cur["fov"]), "ease": ease or "ease_in_out"}
+                   "fov": float(fov if fov is not None else cur["fov"]),
+                   "roll": float(roll if roll is not None else cur.get("roll", 0.0)),
+                   "ease": ease or existing.get("ease") or "ease_in_out"}
+            for name, rel in (("look_at", look_at), ("follow", follow)):
+                rel = existing.get(name) if rel is None else rel
+                if rel:
+                    member = self._cast(shot, rel.get("cast_id", ""))
+                    joint = rel.get("joint") or ("chest" if name == "look_at" else "pelvis")
+                    if joint not in rig.JOINT_INDEX:
+                        raise StudioError(f"unknown joint {joint!r}")
+                    key[name] = {"cast_id": member["id"], "joint": joint,
+                                 "offset": [float(c) for c in (rel.get("offset") or [0, 0, 0])][:3]}
             shot["camera3d"]["keys"] = timing.upsert_key(shot["camera3d"]["keys"], key)
             self._save_shot(shot, by, f"Set staging camera at frame {f}", frame=f)
         return key

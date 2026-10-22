@@ -140,6 +140,26 @@ where the rig's feet are. Corrections over 35 % or silhouettes touching the fram
 and reported. The unregistered pixels are kept as `result.raw_blob`. Layers can turn this off with
 `register: false`.
 
+## Mannequin look (shared by `guide.py` and `web/js/rig3d.js`)
+The mannequin is drawn with **octahedral ("diamond") bones** so the shape itself shows direction and depth, plus the head
+ellipsoid with its face disc and nose cone.
+- A bone runs from its parent joint P to its joint C (every entry of `rig.JOINTS` with a parent and radius > 0).
+  `L = |C − P|`, `d = (C − P)/L`. The square cross-section sits **closer to the parent**: center `S = P + 0.22·L·d`.
+  Half-width `w = min(radius·height·build, 0.35·L)` (the bone radius in meters, as in `rig.bones`).
+- Square axes: `a` = the parent joint's world x axis (`R_parent·[1,0,0]`) made perpendicular to `d` and normalized
+  (if that degenerates, use `R_parent·[0,0,1]`); `b = d × a`. Corners `Q0..Q3 = S + w·a, S + w·b, S − w·a, S − w·b`.
+  Because `a` follows the parent's rotation, the square also shows twist.
+- Eight triangles: `(P, Qi, Qi+1)` and `(C, Qi+1, Qi)` for i = 0..3.
+- Color per vertex: side color (center `#8a8f98`, character-left `#3b7bd9`, character-right `#d9483b`) × face light ×
+  depth factor. Face light = `0.55 + 0.45·max(0, n·l)` with `n` the face normal and `l` the unit vector toward a light
+  above-left of the camera, `l = normalize(−fwd + 0.6·up − 0.35·right)`. Depth factor per vertex
+  `k = 1.18 − 0.5·clamp((z − z_min)/max(z_max − z_min, 0.6 m), 0, 1)` where z is camera depth and z_min/z_max span the
+  figure being drawn: near parts brighter, far parts darker, so a limb reaching at the lens shades from bright to dark
+  along its length.
+- Thin darker edges (≈ 0.55 × the face color) outline each facet. Occluded parts (other bones, layout blocks) are hidden
+  (the guide uses a depth buffer; the browser sorts faces far to near).
+- Joint markers in the interface are drawn on top; the image sent to the model has no markers or text.
+
 ## Pose guide image (`guide.py`)
 Light neutral background (#f2f1ee); floor grid every 0.5 m (thin, light gray) to ±12 m with a
 slightly darker horizon-facing fade; layout blocks as flat-shaded light-gray solids with darker

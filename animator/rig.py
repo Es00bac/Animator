@@ -302,9 +302,43 @@ def walk_keys(start: int, end: int, a, b, height_m: float = 1.7, stride: float |
 CAMERA_DEFAULT = {"pos": [0, 1.4, 6.0], "target": [0, 1.0, 0], "fov": 35}
 
 
+def _joint_world(shot: dict, rel: dict, f: float):
+    """World position of a cast member's joint at frame f plus an offset ({cast_id, joint, offset})."""
+    member = next((c for c in shot.get("cast") or [] if c["id"] == rel.get("cast_id")), None)
+    if not member:
+        return None
+    world = solve(evaluate(member.get("keys") or [], f), member.get("body"))
+    p = world.get(rel.get("joint") or "chest", world["chest"])["pos"]
+    o = rel.get("offset") or [0, 0, 0]
+    return [p[0] + o[0], p[1] + o[1], p[2] + o[2]]
+
+
+def _camera_key_at(shot: dict, key: dict, f: float) -> dict:
+    """A camera key's values at frame f. look_at aims it at a character's joint and follow carries it along with one
+    (a chase camera), both evaluated at f, so a key keeps tracking its subject through its segment."""
+    out = {"pos": list(key.get("pos") or CAMERA_DEFAULT["pos"]), "target": list(key.get("target") or CAMERA_DEFAULT["target"]),
+           "fov": key.get("fov", CAMERA_DEFAULT["fov"]), "roll": key.get("roll", 0.0)}
+    if key.get("follow"):
+        p = _joint_world(shot, key["follow"], f)
+        if p:
+            out["pos"] = p
+    if key.get("look_at"):
+        p = _joint_world(shot, key["look_at"], f)
+        if p:
+            out["target"] = p
+    return out
+
+
 def camera_at(shot: dict, f: float) -> dict:
+    """The staging camera at frame f: {pos, target, fov, roll} (roll in degrees, positive tilts the picture clockwise)."""
     keys = (shot.get("camera3d") or {}).get("keys") or []
-    return timing.keyed(keys, f, ["pos", "target", "fov"], CAMERA_DEFAULT)
+    if not keys:
+        return {**CAMERA_DEFAULT, "roll": 0.0}
+    k0, k1, t = timing.segment(keys, f)
+    a = _camera_key_at(shot, k0, f)
+    if k1 is None:
+        return a
+    return timing.lerp(a, _camera_key_at(shot, k1, f), t)
 
 
 def camera_basis(cam: dict):
@@ -317,6 +351,10 @@ def camera_basis(cam: dict):
     n = math.sqrt(sum(c * c for c in right)) or 1.0
     right = [c / n for c in right]
     up = [right[1] * fwd[2] - right[2] * fwd[1], right[2] * fwd[0] - right[0] * fwd[2], right[0] * fwd[1] - right[1] * fwd[0]]
+    roll = math.radians(cam.get("roll") or 0.0)
+    if roll:
+        c, s = math.cos(roll), math.sin(roll)
+        right, up = [right[i] * c + up[i] * s for i in range(3)], [up[i] * c - right[i] * s for i in range(3)]
     return right, up, fwd
 
 
