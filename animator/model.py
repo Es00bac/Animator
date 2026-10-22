@@ -173,6 +173,9 @@ def new_layer(kind: str, name: str, **extra) -> dict:
         "cycle": None,   # {start, end, until}: re-expose drawings in [start,end) repeatedly until `until`
         "blob": None,    # background/image layers: a still image
         "cast_id": None,  # cel layers: the cast member drawn on this layer
+        # Cel layers: conform each new drawing to the rig's size and foot position (times register_k).
+        "register": True,
+        "register_k": 1.0,
         "shapes": [],    # vector layers
     }
     layer.update({k: v for k, v in extra.items() if v is not None})

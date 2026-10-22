@@ -113,12 +113,17 @@ class JobEngine:
             result = worker.generate(frozen["prompt"], paths, out_dir, on_event=progress, cancel=cancel)
             img = imaging.prepare(result["path"], cutout=frozen["cutout"], key_color=frozen["key_color"],
                                   size=frozen.get("size"), fit=frozen.get("fit", "contain"))
+            extra = {}
+            if frozen.get("register"):
+                raw = img
+                img, info = imaging.register(img, frozen["register"].get("target"), frozen["register"].get("k", 1.0))
+                extra = {"raw_blob": self.store.put_blob_image(raw), "registration": info}
             blob = self.store.put_blob_image(img)
             job = self.store.get("jobs", job_id)
             if job["status"] == "cancelled":
                 return
             job["result"] = {"blob": blob, "revised_prompt": result.get("revised_prompt", ""),
-                             "text": result.get("text", "")[-600:]}
+                             "text": result.get("text", "")[-600:], **extra}
             st.set_job(job, "review", slot, f"Ready for review: {job['title']}")
             policy = st.settings()["review_policy"].get(job.get("review_class") or "key", "human")
             if policy == "auto":

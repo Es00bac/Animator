@@ -61,3 +61,42 @@ def prepare(path, *, cutout: bool, key_color: str, size=None, fit: str = "contai
     if size:
         img = fit_canvas(img, size, fit)
     return img
+
+
+def silhouette(alpha, threshold: int = 128):
+    """Extent of an alpha mask: top, bottom, height, horizontal center of the lowest 12% (the feet),
+    and whether it touches the image border (then it cannot be measured reliably)."""
+    a = np.asarray(alpha)
+    ys, xs = np.nonzero(a > threshold)
+    if len(xs) < 50:
+        return None
+    top, bottom, left, right = int(ys.min()), int(ys.max()), int(xs.min()), int(xs.max())
+    height = bottom - top + 1
+    feet = ys >= bottom - max(2, int(height * 0.12))
+    H, W = a.shape
+    return {"top": top, "bottom": bottom, "left": left, "right": right, "height": height,
+            "foot_x": round(float(xs[feet].mean()), 2),
+            "edge": left <= 1 or top <= 1 or right >= W - 2 or bottom >= H - 2}
+
+
+def register(img: Image.Image, target: dict | None, k: float = 1.0, max_change: float = 0.35):
+    """Scale and move a drawing so its silhouette has the rig's height (times k) and stands where the rig's feet are.
+
+    The image model drifts in size and placement from frame to frame; the pose guide fixes both, so each drawing is
+    conformed to the mannequin it was drawn from. Returns (image, info); info is None or says why it was skipped.
+    """
+    if not target or target.get("edge"):
+        return img, {"skipped": "the rig is cut off by the frame edge"} if target else None
+    own = silhouette(img.getchannel("A"))
+    if not own:
+        return img, {"skipped": "no drawing found"}
+    if own["edge"]:
+        return img, {"skipped": "the drawing touches the frame edge"}
+    s = k * target["height"] / own["height"]
+    if abs(s - 1) > max_change:
+        return img, {"skipped": f"a {s:.2f}x correction is too large to trust"}
+    dx = target["foot_x"] - s * own["foot_x"]
+    dy = target["bottom"] - s * own["bottom"]
+    data = (1 / s, 0, -dx / s, 0, 1 / s, -dy / s)
+    out = img.convert("RGBa").transform(img.size, Image.AFFINE, data, resample=Image.BICUBIC).convert("RGBA")
+    return out, {"scale": round(s, 4), "dx": round(dx, 1), "dy": round(dy, 1)}

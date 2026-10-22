@@ -160,6 +160,15 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(statuses, {0: "approved", 2: "approved", 4: "approved", 6: "approved", 8: "approved",
                                     10: "approved", 12: "approved"})
         mid = s._get("jobs", plan["jobs"][0])
+        # Each drawing is conformed to the rig: same height as the mannequin, standing where its feet are.
+        reg = mid["result"]["registration"]
+        self.assertIn("scale", reg)
+        from animator import imaging
+        drawn = imaging.silhouette(Image.open(s.store.blob_path(mid["result"]["blob"])).getchannel("A"))
+        target = mid["frozen"]["register"]["target"]
+        self.assertAlmostEqual(drawn["height"], target["height"], delta=target["height"] * 0.02)
+        self.assertAlmostEqual(drawn["bottom"], target["bottom"], delta=3)
+        self.assertTrue(s.store.has_blob(mid["result"]["raw_blob"]))
         labels = [i["label"] for i in mid["frozen"]["images"]]
         self.assertTrue(labels[0].startswith("START drawing (frame 0)"))
         self.assertTrue(labels[1].startswith("END drawing (frame 12)"))

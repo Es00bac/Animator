@@ -29,7 +29,9 @@ live in the browser.
 3. **Keys, then in-betweens midpoint first.** Key drawings are made at the extremes. Between two
    approved drawings the studio draws the middle frame first from both ends, plus the
    onion-skinned guide, then splits each half again until the layer's cadence is filled (on ones,
-   twos or threes). A drawing never starts before both of its end drawings are approved.
+   twos or threes). A drawing never starts before both of its end drawings are approved. Every
+   new drawing is then registered to the rig (scaled and placed to match the mannequin's height
+   and feet), so the character doesn't pulse in size or slide between frames.
 4. **Layers and cheap motion.** Background, character cels, vector effects and stills each have
    their own frame rate, keyframed position/scale/rotation/skew/opacity, blend mode, shake and
    flash effects, and cycles (blinks, walk loops). A 2D camera pans, zooms and rolls over them

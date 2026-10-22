@@ -481,7 +481,7 @@ class Studio:
         return layer
 
     LAYER_FIELDS = {"name", "visible", "opacity", "blend", "parallax", "step", "fit", "anchor", "effects",
-                    "cycle", "blob", "shapes", "transform"}
+                    "cycle", "blob", "shapes", "transform", "register", "register_k"}
 
     def _apply_layer_props(self, layer: dict, props: dict):
         for k, v in props.items():
@@ -878,6 +878,11 @@ class Studio:
                                          note=job["request"].get("note", ""), size=size)
             frozen = {"prompt": prompt, "images": images, "size": list(size), "cutout": True,
                       "key_color": subject.get("key_color", "#00ff00"), "fit": "contain", "guide": gblob}
+            if layer.get("register", True):
+                from . import imaging
+
+                rig_alpha = guide.render_mannequins(shot, f, size, [member["id"]]).getchannel("A")
+                frozen["register"] = {"target": imaging.silhouette(rig_alpha), "k": float(layer.get("register_k", 1.0))}
         elif job["type"] == "background":
             from . import guide
 

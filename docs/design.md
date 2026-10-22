@@ -110,6 +110,15 @@ pixel coordinates. Types: `rect {x,y,w,h,radius}`, `ellipse {cx,cy,rx,ry}`, `lin
 cadence step of the layer). `keys` animates numeric fields: `{field: [{f, v, ease}]}`. `from`/`to`
 limit the frames where the shape is visible. Colors are `#rrggbb`; `fill`/`stroke` may be null.
 
+## Registration (drift correction)
+The image model drifts in size and placement between drawings even with a pose guide. When a cel
+drawing arrives, the studio measures its alpha silhouette (height, lowest point, horizontal center
+of the lowest 12 %, the feet) and the mannequin silhouette it was drawn from (frozen with the job),
+then scales and moves the drawing so its height equals `register_k ×` the rig's and its feet stand
+where the rig's feet are. Corrections over 35 % or silhouettes touching the frame edge are skipped
+and reported. The unregistered pixels are kept as `result.raw_blob`. Layers can turn this off with
+`register: false`.
+
 ## Pose guide image (`guide.py`)
 Light neutral background (#f2f1ee); floor grid every 0.5 m (thin, light gray) to ±12 m with a
 slightly darker horizon-facing fade; layout blocks as flat-shaded light-gray solids with darker
