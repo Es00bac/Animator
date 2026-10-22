@@ -67,7 +67,7 @@ class JobEngine:
     def stop(self):
         self._stop.set()
         self._wake.set()
-        for w in self.workers.values():
+        for w in list(self.workers.values()):
             w.close()
 
     def wake(self):

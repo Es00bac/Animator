@@ -316,7 +316,7 @@ def _clear(s, a, q, b, by):
 @route("POST", "/api/shots/{id}/layers/{lid}/fill")
 def _fill(s, a, q, b, by):
     return s.fill_motion(a["id"], a["lid"], float(b.get("bound") or 0.03), b.get("direction", ""), by,
-                         b.get("every", 2))
+                         b.get("every", 2), int(b.get("key_every") or 8))
 
 
 @route("GET", "/api/shots/{id}/qa")

@@ -36,7 +36,7 @@ LOCKDOWN = ("features.multi_agent=false", "features.shell_tool=false", "features
             "features.browser_use=false", "features.browser_use_external=false", "features.in_app_browser=false",
             "features.hooks=false", "features.tool_suggest=false", "features.skill_search=false",
             "features.skill_mcp_dependency_install=false", "features.sleep_tool=false", "features.goals=false",
-            'web_search="disabled"')
+            "features.shell_snapshot=false", 'web_search="disabled"')
 MCP_NAMES = ("import os, tomllib\n"
              "p = os.path.join(os.environ.get('CODEX_HOME') or os.path.expanduser('~/.codex'), 'config.toml')\n"
              "try:\n    c = tomllib.load(open(p, 'rb'))\nexcept Exception:\n    c = {}\n"

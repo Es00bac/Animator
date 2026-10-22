@@ -314,13 +314,15 @@ def evaluate(keys: list, f: float) -> dict:
 
 
 def reach(pose: dict, body: dict | None, side: str, target, joint: str = "wrist", iters: int = 6) -> dict:
-    """Shoulder and elbow angles that put a hand (the `side` "l" or "r" wrist, or hand) at the world point `target`,
-    starting from the pose's current arm and changing it as little as needed: coordinate descent over shoulder flex,
-    spread and twist and elbow flex. Returns {"<side>_shoulder": [x, y, z], "<side>_elbow": [x, 0, 0]}."""
-    sh, el = f"{side}_shoulder", f"{side}_elbow"
+    """Angles that put a hand or foot (the `side` "l" or "r" `joint`: wrist or hand for the arm, ankle or toe for the
+    leg) at the world point `target`, starting from the pose's current limb and changing it as little as needed:
+    coordinate descent over the shoulder's (hip's) three angles and the elbow's (knee's) bend. Returns
+    {"<side>_shoulder": [x, y, z], "<side>_elbow": [x, 0, 0]} (or _hip and _knee)."""
+    leg = joint in ("ankle", "toe")
+    sh, el = (f"{side}_hip", f"{side}_knee") if leg else (f"{side}_shoulder", f"{side}_elbow")
     joints = {k: list(v) for k, v in (pose.get("joints") or {}).items()}
     vec = list(joints.get(sh, [0, 0, 0])) + [joints.get(el, [0, 0, 0])[0]]
-    limits = [(-60, 175), (-80, 80), (-20, 120), (0, 150)]
+    limits = [(-40, 150), (-50, 50), (-30, 70), (0, 160)] if leg else [(-60, 175), (-80, 80), (-20, 120), (0, 150)]
     end = f"{side}_{joint}"
 
     def err(v):
@@ -343,6 +345,26 @@ def reach(pose: dict, body: dict | None, side: str, target, joint: str = "wrist"
                         vec, best, improved = v, e, True
         step /= 2
     return {sh: [round(vec[0], 2), round(vec[1], 2), round(vec[2], 2)], el: [round(vec[3], 2), 0, 0]}
+
+
+def sit(pose: dict, body: dict | None = None, seat: float = 0.0, forward: float = 0.3, apart: float = 0.09) -> dict:
+    """The pose seated on a surface `seat` meters high (0: the floor): the root moves so the hip joints rest just above
+    the surface, and each foot is solved (reach) onto the floor `forward` meters in front of its hip and `apart` meters
+    out to its side. Distances are for a 1.7 m figure and scale with the body. Returns {"root", "joints"}."""
+    k = float((body or {}).get("height_m", 1.7)) / 1.7
+    root = {**pose.get("root", {}), "pos": list((pose.get("root") or {}).get("pos", [0, 0, 0]))}
+    joints = {j: list(v) for j, v in (pose.get("joints") or {}).items()}
+    w = solve({"root": root, "joints": joints}, body)
+    root["pos"][1] += seat + 0.1 * k - (w["l_hip"]["pos"][1] + w["r_hip"]["pos"][1]) / 2
+    yaw = math.radians(root.get("yaw", 0))
+    fwd, left = (math.sin(yaw), math.cos(yaw)), (math.cos(yaw), -math.sin(yaw))
+    w = solve({"root": root, "joints": joints}, body)
+    for side, sign in (("l", 1), ("r", -1)):
+        h = w[f"{side}_hip"]["pos"]
+        target = [h[0] + forward * k * fwd[0] + sign * apart * k * left[0], 0.075 * k,
+                  h[2] + forward * k * fwd[1] + sign * apart * k * left[1]]
+        joints.update(reach({"root": root, "joints": joints}, body, side, target, joint="ankle"))
+    return {"root": root, "joints": joints}
 
 
 def lowest_point(pose: dict, body: dict | None = None) -> float:

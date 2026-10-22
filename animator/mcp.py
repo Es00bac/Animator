@@ -522,12 +522,16 @@ tool("plan_inbetweens", "Plan in-betweens between two key drawings (`start`, `en
      http=("POST", "/api/shots/{shot_id}/layers/{layer_id}/inbetweens"))
 tool("fill_motion", "Time a cast member's cel layer from its rig, the way an animator times a sheet: wherever the "
      "shown drawing would stray more than `bound` (fraction of the figure height, default 0.03) from the rig's pose, "
-     "a drawing is planned (in-betweens between the drawings around it; keys before the first or after the last). "
-     "Fast motion gets ones, slow motion twos or threes, stillness holds. Run it after the keys are approved, then "
-     "shot_qa to confirm.", {"shot_id": SHOT, "layer_id": LAYER, "bound": NUM(), "direction": DIRECTION},
+     "a drawing is planned (in-betweens between the drawings around it; before the first or after the last drawing, "
+     "a key about every `key_every` frames and in-betweens between). Fast motion gets ones, slow motion twos or "
+     "threes, stillness holds; `every` (default 2) keeps all motion at least on twos. Run it after the keys are "
+     "approved, then shot_qa to confirm.",
+     {"shot_id": SHOT, "layer_id": LAYER, "bound": NUM(), "direction": DIRECTION,
+      "every": INT("Longest hold while the rig moves (default 2)"), "key_every": INT("Key spacing (default 8)")},
      ["shot_id", "layer_id"], http=("POST", "/api/shots/{shot_id}/layers/{layer_id}/fill"))
 tool("clear_drawings", "Take drawings off a cast member's cel layer (all, or `frames`, except `keep`) after "
-     "re-animating it, so old poses do not show; pending jobs for them are cancelled and the pictures stay in history.",
+     "re-animating it, so old poses do not show; pending jobs for them are cancelled and approved pictures stay on "
+     "their jobs.",
      {"shot_id": SHOT, "layer_id": LAYER, "frames": ARR("Frames to remove (default all)", INT()),
       "keep": ARR("Frames to keep", INT())}, ["shot_id", "layer_id"],
      http=("POST", "/api/shots/{shot_id}/layers/{layer_id}/clear"))

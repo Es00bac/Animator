@@ -440,6 +440,17 @@ class ReachAndClearTest(unittest.TestCase):
             w = rig.solve({**pose, "joints": {**pose["joints"], **arm}}, body)[f"{side}_wrist"]["pos"]
             self.assertLess(math.dist(w, target), 0.02, (target, arm))
 
+    def test_reach_puts_a_foot_on_the_floor(self):
+        body = {"height_m": 1.5, "head_scale": 1.0, "build": 0.95}
+        joints = {**rig.preset("stand")["joints"], "l_hip": [110, 0, 10], "l_knee": [120, 0, 0]}
+        pose = {"root": {"pos": [0, -0.6, 0], "yaw": 0}, "joints": joints}
+        hip = rig.solve(pose, body)["l_hip"]["pos"]
+        target = [hip[0] + 0.04, 0.08, hip[2] + 0.3]
+        leg = rig.reach(pose, body, "l", target, joint="ankle")
+        self.assertEqual(set(leg), {"l_hip", "l_knee"})
+        a = rig.solve({**pose, "joints": {**joints, **leg}}, body)["l_ankle"]["pos"]
+        self.assertLess(math.dist(a, target), 0.02)
+
     def test_fill_motion_keys_sparsely_and_clear_drawings(self):
         with tempfile.TemporaryDirectory() as tmp:
             s = server.build(tmp, start_engine=False)
