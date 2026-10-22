@@ -454,6 +454,36 @@ def _export(s, a, q, b, by):
     return s.exports[task]
 
 
+@route("POST", "/api/projects/{id}/export")
+def _export_project(s, a, q, b, by):
+    from . import compose
+
+    project = s.project(a["id"])
+    task = new_id("exp")
+    mode = b.get("mode", "final")
+    name = f"{re.sub(r'[^A-Za-z0-9_-]+', '_', project['name'])}_{task}.mp4"
+    out = s.store.root / "exports" / name
+    s.exports[task] = {"id": task, "project_id": project["id"], "status": "running", "progress": 0, "file": name}
+
+    def run():
+        try:
+            def progress(done, total):
+                s.exports[task]["progress"] = round(done / max(1, total), 3)
+                if done % 24 == 0 or done == total:
+                    s.bus.publish("export.progress", f"Exporting “{project['name']}”: {done}/{total} frames", by,
+                                  export_id=task, done=done, total=total)
+            compose.export_project(s.store, project, out, mode=mode, progress=progress)
+            s.exports[task].update(status="done", progress=1.0, url=f"/exports/{name}")
+            s.bus.publish("export.done", f"Exported the whole of “{project['name']}” → {name}", by, export_id=task,
+                          url=f"/exports/{name}")
+        except Exception as e:  # noqa: BLE001
+            s.exports[task].update(status="failed", error=str(e))
+            s.bus.publish("export.failed", f"Export failed: {e}", by, export_id=task)
+
+    threading.Thread(target=run, daemon=True).start()
+    return s.exports[task]
+
+
 @route("GET", "/api/exports/{id}")
 def _export_status(s, a, q, b, by):
     if a["id"] not in s.exports:

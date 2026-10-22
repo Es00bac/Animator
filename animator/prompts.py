@@ -25,10 +25,11 @@ def _style_line(project: dict | None, style_asset: dict | None) -> str:
 
 
 def _cutout_rule(key_color: str) -> str:
+    # Asking for alpha first made the model redraw on a key color anyway; the studio keys it out itself.
     return (
-        "Background: fully transparent (alpha) around the subject. If you cannot produce transparency, use a "
-        f"perfectly flat, uniform {key_color} background with no gradient, texture, floor, cast shadow or "
-        f"vignette, and never use {key_color} anywhere on the subject."
+        f"Background: a perfectly flat, uniform chroma-key {key_color} everywhere around the subject, including "
+        "gaps between limbs, with no gradient, texture, floor, cast shadow, halo or vignette. The studio removes "
+        f"it, so do not attempt transparency, and never use {key_color} anywhere on the subject."
     )
 
 

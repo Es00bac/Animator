@@ -13,10 +13,11 @@ export function createExports(kit) {
   function paint() {
     if (!listEl) return;
     const shotId = ctx.state.shot?.id;
-    const mine = [...items.values()].filter((x) => x.shot_id === shotId).slice(-3).reverse();
+    const projectId = ctx.state.project?.id;
+    const mine = [...items.values()].filter((x) => x.shot_id === shotId || (x.project_id && x.project_id === projectId)).slice(-3).reverse();
     listEl.replaceChildren(...mine.map((x) => {
       const pct = x.status === 'done' ? 100 : x.total ? Math.round((x.done / x.total) * 100) : 0;
-      const what = `${x.format === 'mp4' ? 'MP4' : 'PNG frames'} · ${x.mode === 'final' ? 'Final' : 'Animatic'}`;
+      const what = `${x.project_id ? 'Whole project · ' : ''}${x.format === 'mp4' ? 'MP4' : 'PNG frames'} · ${x.mode === 'final' ? 'Final' : 'Animatic'}`;
       return el('div', { class: `sp-export ${x.status}` },
         el('div', { class: 'sp-export-h' }, el('span', {}, what),
           x.status === 'done' && x.url ? el('a', { href: x.url, download: '', class: 'sp-dl' }, 'Download')
@@ -57,13 +58,25 @@ export function createExports(kit) {
     } catch (e) { ctx.toast(e.message, 'error'); }
   }
 
+  async function startProject() {
+    const project = ctx.state.project;
+    if (!project) return ctx.toast('Open a project first', 'warn');
+    try {
+      const x = await ctx.api.post(`/api/projects/${project.id}/export`, { mode: opt.mode });
+      items.set(x.id, { done: 0, total: 0, format: 'mp4', mode: opt.mode, ...x });
+      paint();
+      ctx.toast('Exporting every shot as one video — it keeps running while you work', 'ok');
+    } catch (e) { ctx.toast(e.message, 'error'); }
+  }
+
   function build() {
     listEl = el('div', { class: 'sp-exports', 'aria-live': 'polite' });
     const node = el('div', { class: 'sp-exportbox' },
       el('div', { class: 'sp-export-opts' },
         segmented([['mp4', 'MP4 video', 'A single video file'], ['png', 'PNG frames', 'A zip of numbered pictures']], () => opt.format, (v) => { opt.format = v; remember(); }, 'Format'),
         segmented([['animatic', 'Animatic', 'Stand-ins for unfinished pieces'], ['final', 'Final', 'Only approved art']], () => opt.mode, (v) => { opt.mode = v; remember(); }, 'Quality')),
-      el('div', { class: 'sp-actions' }, btn('Export', start, 'primary', 'Render this shot to a file')), listEl);
+      el('div', { class: 'sp-actions' }, btn('Export', start, 'primary', 'Render this shot to a file'),
+        btn('Whole project', startProject, '', 'Join every shot of the project into one MP4 (uses the Quality choice)')), listEl);
     paint();
     return node;
   }

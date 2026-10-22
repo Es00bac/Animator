@@ -27,8 +27,8 @@ claude                      # approve the project MCP server "animator" the firs
 
 Allow the tools once with `/permissions` (add `mcp__animator`) so it does not ask before every call, then talk to it:
 "Create Bob, a tall man in his thirties with short brown hair, and make his reference sheet." The server's usage hints
-load automatically; `studio_guide` returns the full director's guide. The config pins `PYTHONPATH` to this checkout; for
-another checkout run `python3 -m animator mcp-config` and paste the output.
+load automatically; `studio_guide` returns the full director's guide. Start `claude` from the repository root: the server runs as
+`python3 -m animator mcp` from there, so the same file works in any checkout (laptop or qinda).
 
 ## From Codex in a terminal
 

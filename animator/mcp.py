@@ -270,8 +270,11 @@ def _export(api, a):
         st = api.get(f"/api/exports/{a['export_id']}")
     elif a.get("shot_id"):
         st = api.post(f"/api/shots/{a['shot_id']}/export", {"format": a.get("format", "mp4"), "mode": a.get("mode", "final")})
+    elif a.get("project_id"):
+        st = api.post(f"/api/projects/{a['project_id']}/export", {"mode": a.get("mode", "final")})
     else:
-        raise ToolError("give shot_id to start an export, or export_id to check on one")
+        raise ToolError("give shot_id (one shot) or project_id (every shot joined) to start an export, or export_id to "
+                        "check on one")
     end = time.time() + min(float(a.get("wait_s", 20)), 90)
     while st.get("status") == "running" and time.time() < end:
         time.sleep(1.0)
@@ -517,9 +520,11 @@ tool("render_frame", "SEE the composite of all layers at a frame (animatic = fas
 tool("view_image", "SEE any stored image by blob id: an approved view's `blob` (library_get), a job's `blob` (jobs_list, "
      "review_queue), a drawing's or layer's `blob`. Transparent areas show on light gray.",
      {"blob": STR("64-hex blob id"), "width": WIDTH}, ["blob"], fn=_view_image, ro=True)
-tool("export_shot", "Render a shot to video (mp4) or a PNG-sequence zip (png); mode final = approved pixels, animatic = "
-     "preview. Waits up to wait_s seconds (default 20, max 90); if still running, call again with export_id.",
-     {"shot_id": SHOT, "format": STR(enum=["mp4", "png"]), "mode": STR(enum=["final", "animatic"]), "wait_s": NUM(),
+tool("export_shot", "Render a shot to video (mp4) or a PNG-sequence zip (png), or pass project_id instead to join every "
+     "shot of the project into one mp4 (the episode cut). mode final = approved pixels, animatic = preview with "
+     "mannequin stand-ins. Waits up to wait_s seconds (default 20, max 90); if still running, call again with export_id.",
+     {"shot_id": SHOT, "project_id": STR("Export all shots of this project as one mp4"),
+      "format": STR(enum=["mp4", "png"]), "mode": STR(enum=["final", "animatic"]), "wait_s": NUM(),
       "export_id": STR("Check an earlier export")}, fn=_export)
 
 

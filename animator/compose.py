@@ -454,3 +454,54 @@ def export(store, shot: dict, out_path, fmt: str = "mp4", mode: str = "final", p
         tmp.unlink(missing_ok=True)
         raise
     return out_path
+
+
+def export_project(store, project: dict, out_path, mode: str = "final", progress=None) -> Path:
+    """Render every shot of a project in order and join them into one H.264 mp4 (the episode cut).
+
+    Shots are conformed to the project's size and frame rate. progress(done, total) counts frames
+    across all shots.
+    """
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise ExportError("ffmpeg was not found; install it to export mp4 video")
+    shots = [s for s in (store.get("shots", i) for i in project.get("shots", [])) if s and int(s.get("duration") or 0) > 0]
+    if not shots:
+        raise ExportError("the project has no shots with frames to export")
+    W, H = int(project.get("width", 1920)), int(project.get("height", 1080))
+    W, H = W + W % 2, H + H % 2
+    fps = project.get("fps") or 24
+    total = sum(int(s["duration"]) for s in shots)
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out_path.parent) as tmpdir:
+        parts, done = [], 0
+        for n, shot in enumerate(shots):
+            part = Path(tmpdir) / f"shot_{n:03d}.mp4"
+            base = done
+
+            def step(i, _t, base=base):
+                if progress:
+                    progress(base + i, total)
+
+            export(store, shot, part, "mp4", mode, step)
+            parts.append(part)
+            done += int(shot["duration"])
+        inputs, chains = [], []
+        for i, part in enumerate(parts):
+            inputs += ["-i", str(part)]
+            chains.append(f"[{i}:v]scale={W}:{H}:force_original_aspect_ratio=decrease,"
+                          f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,fps={fps},setsar=1[v{i}]")
+        graph = ";".join(chains) + ";" + "".join(f"[v{i}]" for i in range(len(parts))) + \
+            f"concat=n={len(parts)}:v=1:a=0,format=yuv420p[out]"
+        tmp = out_path.with_name(out_path.name + ".part")
+        cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", *inputs, "-filter_complex", graph,
+               "-map", "[out]", "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-movflags", "+faststart",
+               "-f", "mp4", str(tmp)]
+        with tempfile.TemporaryFile() as log:
+            code = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=log).returncode
+            if code != 0:
+                tmp.unlink(missing_ok=True)
+                raise ExportError(f"ffmpeg failed joining shots (exit {code}): {_ffmpeg_tail(log)}")
+        os.replace(tmp, out_path)
+    return out_path
