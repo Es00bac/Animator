@@ -2,7 +2,7 @@
 // Two views of the same scene: "Shot camera" (through the staging camera, letterboxed to the pose
 // guide frame) and "Orbit" (a free camera). Math and mannequin drawing come from rig3d.js.
 import { el } from './ui.js';
-import { cameraAt, cameraBasis, drawMannequins, evaluatePose, loadRig, project } from './rig3d.js';
+import { cameraAt, cameraBasis, drawMannequins, evaluatePose, loadRig, project, rigDef, solve } from './rig3d.js';
 import { createActions } from './viewport-actions.js';
 import { JOINT_LABEL, keyState, makeKey, onionFrames, upsertKey } from './viewport-data.js';
 import { showGuide } from './viewport-guide.js';
@@ -60,6 +60,7 @@ export async function mount(container, ctx) {
     endPreview() { S.pv = { cast: null, cam: null }; schedule(); },
     orbitCam: () => orbitCamera(S.orbit, ORBIT_FOV),
     effectiveCamera: () => cameraAt(effectiveShot(), ctx.state.frame),
+    jointWorld: (member, joint) => solve(rigDef(), evaluatePose(member.keys, ctx.state.frame), member.body)[joint].pos,
     orbitPreset(k) { [S.orbit.az, S.orbit.el] = PRESETS[k]; changed(); },
     fitOrbit: () => fitOrbit(), frameCamera,
     setOnion(p) { Object.assign(S.onion, p); store.set('onion', S.onion); changed(); },

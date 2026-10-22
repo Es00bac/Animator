@@ -12,6 +12,27 @@ export function cameraSection(H) {
     title: 'A small angle is zoomed in (telephoto); a large angle shows more of the scene (wide)',
     onInput: (v) => { H.stopPlayback(); H.previewCamera({ fov: v }); },
     onChange: (v) => { H.act.setCamera(H.frame, { fov: v }); H.endPreview(); } });
+  const roll = sliderField({ label: 'Dutch angle (roll)', min: -45, max: 45, step: 1, unit: '°',
+    title: 'Tilt the picture: positive turns it clockwise. Swing it during action for energy',
+    onInput: (v) => { H.stopPlayback(); H.previewCamera({ roll: v }); },
+    onChange: (v) => { H.act.setCamera(H.frame, { roll: v }); H.endPreview(); } });
+  // Track (aim at the character's chest every frame) and Chase (ride along at the current distance).
+  const keyAt = () => (H.shot?.camera3d?.keys || []).find((k) => k.f === H.frame);
+  const track = el('input', { type: 'checkbox', onchange: (e) => {
+    if (!H.member && e.target.checked) { e.target.checked = false; return H.ctx.toast('Select a character first', 'warn'); }
+    H.act.setCamera(H.frame, { look_at: e.target.checked ? { cast_id: H.member.id, joint: 'chest' } : false });
+  } });
+  const chase = el('input', { type: 'checkbox', onchange: (e) => {
+    if (!H.member && e.target.checked) { e.target.checked = false; return H.ctx.toast('Select a character first', 'warn'); }
+    if (!e.target.checked) return H.act.setCamera(H.frame, { follow: false });
+    const cam = H.effectiveCamera();
+    const pelvis = H.jointWorld(H.member, 'pelvis');
+    const offset = cam.pos.map((c, i) => +(c - pelvis[i]).toFixed(3));
+    H.act.setCamera(H.frame, { follow: { cast_id: H.member.id, joint: 'pelvis', offset } });
+  } });
+  const followRow = el('div', { class: 'rg-row' },
+    el('label', { class: 'rg-check', title: 'From this key on, the camera keeps aiming at the selected character' }, track, el('span', {}, 'Track the character')),
+    el('label', { class: 'rg-check', title: 'From this key on, the camera rides along with the selected character at its current distance (a chase camera)' }, chase, el('span', {}, 'Chase the character')));
   const setFromOrbit = button('Set camera key from this orbit view', { cls: 'primary', ico: 'camera',
     title: 'Make the staging camera look exactly as the Orbit view does now, at this frame (keeps the current lens)',
     onclick: () => {
@@ -30,7 +51,7 @@ export function cameraSection(H) {
     const f = H.frame;
     if (await confirmBox(H.ctx, 'Delete camera key?', `Remove the staging camera key at frame ${f}? The camera will move smoothly between its other keys instead.`)) H.act.deleteCameraKey(f);
   } });
-  const body = el('div', { class: 'rg-stack' }, status, readout, fov.el,
+  const body = el('div', { class: 'rg-stack' }, status, readout, fov.el, roll.el, followRow,
     setFromOrbit,
     el('div', { class: 'rg-field' }, el('span', {}, 'Quick framing of the selected character'), el('div', { class: 'rg-row' }, frameBtns)),
     del);
@@ -53,6 +74,11 @@ export function cameraSection(H) {
       const text = `At ${p(cam.pos)}  ·  looking at ${p(cam.target)}`;
       if (readout.textContent !== text) readout.textContent = text;
       fov.set(cam.fov);
+      roll.set(cam.roll || 0);
+      const k = keyAt();
+      track.checked = !!k?.look_at; chase.checked = !!k?.follow;
+      track.disabled = chase.disabled = !k;
+      followRow.title = k ? '' : 'Key the camera at this frame first (any change above makes a key)';
       del.hidden = !key; del.disabled = keys.length <= 1;
       frameBtns.forEach((b) => { b.disabled = !H.member; });
     },

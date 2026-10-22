@@ -54,15 +54,22 @@ export function createActions(ctx) {
       return save('Could not remove the key', () => ctx.api.del(url));
     },
 
-    setCamera(f, { pos, target, fov }) {
+    // look_at / follow: {cast_id, joint, offset} to track or ride along with a character; false clears it.
+    setCamera(f, { pos, target, fov, roll, look_at, follow }) {
       const s = shot();
       const cur = cameraAt(s, f);
-      const existing = s.camera3d.keys.find((k) => k.f === f);
-      const key = { f, pos: pos || cur.pos, target: target || cur.target, fov: fov ?? cur.fov, ease: existing?.ease || 'ease_in_out' };
+      const existing = s.camera3d.keys.find((k) => k.f === f) || {};
+      const key = { f, pos: pos || cur.pos, target: target || cur.target, fov: fov ?? cur.fov, roll: roll ?? cur.roll ?? 0, ease: existing.ease || 'ease_in_out' };
+      const body = { ...key };
+      for (const [name, v] of [['look_at', look_at], ['follow', follow]]) {
+        const keep = v === undefined ? existing[name] : v;
+        if (keep) key[name] = keep;
+        if (v !== undefined) body[name] = v;
+      }
       s.camera3d.keys = upsertKey(s.camera3d.keys, key);
       publish();
       const url = `${base()}/camera3d/keys`;
-      return save('Could not save the camera', () => ctx.api.put(url, key));
+      return save('Could not save the camera', () => ctx.api.put(url, body));
     },
 
     deleteCameraKey(f) {
