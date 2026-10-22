@@ -173,26 +173,43 @@ class JobEngine:
 
     def _tick(self):
         st = self.studio
-        for job in self.store.list("jobs", status="waiting"):
-            state = st.deps_state(job)
-            if state == "ready":
-                try:
-                    job["frozen"] = st.freeze(job)
-                except Exception as e:  # noqa: BLE001
-                    st.set_job(job, "failed", "studio", f"Could not prepare {job['title']}: {e}", error=str(e))
-                    continue
-                st.set_job(job, "queued", "studio", f"Ready to draw: {job['title']}")
-            elif state == "blocked" and not job.get("blocked"):
-                job["blocked"] = True
-                st.set_job(job, "waiting", "studio", f"Blocked: {job['title']} needs a dependency redrawn")
         s = st.settings()
         limit = max(0, int(s["image_workers"]))
         remotes = {r["host"]: max(0, int(r.get("count") or 0)) for r in s.get("remote_workers") or [] if r.get("host")}
         self._trim_workers(limit, remotes)
-        if s["queue_paused"]:
-            return
-        queued = sorted(self.store.list("jobs", status="queued"), key=lambda j: (j.get("priority", 0), j["created"]))
         floor = int(s.get("min_free_memory_mb") or 0)
+        if not s["queue_paused"]:
+            self._start(limit, remotes, floor)
+        # Promote waiting jobs whose inputs are approved, highest priority first, in short slices (freezing renders
+        # guides): workers are never kept waiting behind a long queue being prepared.
+        queued = len(self.store.list("jobs", status="queued"))
+        capacity = limit + sum(remotes.values())
+        if queued < capacity * 2 + 4:
+            deadline = time.time() + 4.0
+            waiting = sorted(self.store.list("jobs", status="waiting"),
+                             key=lambda j: (j.get("priority", 0), j["created"]))
+            for job in waiting:
+                if time.time() > deadline:
+                    self.wake()  # more to prepare: come straight back
+                    break
+                state = st.deps_state(job)
+                if state == "ready":
+                    try:
+                        job["frozen"] = st.freeze(job)
+                    except Exception as e:  # noqa: BLE001
+                        st.set_job(job, "failed", "studio", f"Could not prepare {job['title']}: {e}", error=str(e))
+                        continue
+                    st.set_job(job, "queued", "studio", f"Ready to draw: {job['title']}")
+                elif state == "blocked" and not job.get("blocked"):
+                    job["blocked"] = True
+                    st.set_job(job, "waiting", "studio", f"Blocked: {job['title']} needs a dependency redrawn")
+        if not s["queue_paused"]:
+            self._start(limit, remotes, floor)
+
+    def _start(self, limit: int, remotes: dict, floor: int):
+        """Start queued jobs on free worker slots, highest priority first."""
+        st = self.studio
+        queued = sorted(self.store.list("jobs", status="queued"), key=lambda j: (j.get("priority", 0), j["created"]))
         for job in queued:
             slot = self._free_slot(limit, remotes, floor)
             if not slot:

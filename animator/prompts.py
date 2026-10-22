@@ -177,7 +177,7 @@ def camera_words(cam: dict, window, frame) -> str:
 
 
 def background(shot: dict, images: list, env: dict | None, project=None, style=None, direction: str = "",
-               note: str = "", size=(1536, 1024), furnished=(), camera: str = "") -> str:
+               note: str = "", size=(1536, 1024), furnished=(), camera: str = "", people=()) -> str:
     lines = [f"Paint the background plate for the shot \"{shot['name']}\"."]
     if env:
         lines.append(f"Location: {env['name']}. {env.get('description', '')}")
@@ -191,6 +191,14 @@ def background(shot: dict, images: list, env: dict | None, project=None, style=N
     )
     if camera:
         lines.append(camera)
+    if people:
+        tall = " and ".join(f"{h:.2f} m" for h in people)
+        lines.append(
+            f"SCALE: the plain gray human figures in the layout guide are the people who will be in this place "
+            f"({tall} tall), standing exactly where they will be. Paint every door, counter, machine, vehicle, step "
+            "and railing at true size next to them (a door is a little taller than a tall person, a counter reaches "
+            "the hip, an arcade cabinet is about head height). Do not paint the figures themselves: leave the "
+            "places where they stand as empty set.")
     if furnished:
         lines.append("These layout blocks stand for specific library designs shown in the attached images: "
                      + ", ".join(furnished) + ". Paint each one as its design, at that block's position, size and angle.")

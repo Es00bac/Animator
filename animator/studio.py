@@ -1333,7 +1333,15 @@ class Studio:
             shown = req.get("blocks")
             seen_shot = shot if shown is None else {**shot, "objects": [o for o in shot.get("objects") or []
                                                                        if o["id"] in shown]}
-            layout = guide.render_layout(seen_shot, f, size=size, window=window, camera=cam)
+            # Scale figures: the cast as gray mannequins where they stand during the frames this plate serves.
+            figures = []
+            if req.get("figures", True) and req.get("context", True):
+                span = req.get("cover") or [f, f]
+                pick = sorted({int(span[0]), int((span[0] + span[1]) // 2), int(span[1])})
+                for m in shot.get("cast") or []:
+                    for x in pick:
+                        figures.append((m, x))
+            layout = guide.render_layout(seen_shot, f, size=size, window=window, camera=cam, figures=figures)
             lblob = self.store.put_blob_image(layout)
             add(lblob, "LAYOUT GUIDE: the exact camera, horizon and block placement")
             if req.get("mapped"):  # neighboring mapped plates seen through this plate's camera: paint a continuation
@@ -1363,10 +1371,11 @@ class Studio:
                     furnished.append(obj["name"])
             if style:
                 add((style["views"]["sample"].get("approved") or {}).get("blob"), "Art style reference (style only)")
+            heights = sorted({round(float((m.get("body") or {}).get("height_m", 1.7)), 2) for m, _x in figures})
             prompt = prompts.background(shot if req.get("context", True) else {**shot, "action": ""}, images, env,
                                         project, style, req.get("direction", ""),
                                         req.get("note", ""), size, furnished,
-                                        camera=prompts.camera_words(cam, window, (W, H)))
+                                        camera=prompts.camera_words(cam, window, (W, H)), people=heights)
             frozen = {"prompt": prompt, "images": images, "size": list(size), "cutout": False,
                       "key_color": "#00ff00", "fit": "cover", "guide": lblob, "placement": window,
                       "projection": {"camera": cam, "depth": req.get("depth"), "feather": self.PLATE_FEATHER,

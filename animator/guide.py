@@ -446,10 +446,15 @@ def render_pose_guide(shot: dict, f: float, size=(1536, 1024), cast_ids=None, on
     return _render(shot, f, size, figures, floor=True, blocks=True, cam=cam, occlude=occlude)
 
 
-def render_layout(shot: dict, f: float, size=(1536, 1024), window=None, camera=None) -> Image.Image:
-    """Floor grid and layout blocks only, from the staging camera (RGB): the guide for background art. camera
-    overrides the staging camera at f (e.g. a plate painted with a level horizon)."""
-    return _render(shot, f, size, [], floor=True, blocks=True, cam=_camera(shot, f, size, window, camera))
+def render_layout(shot: dict, f: float, size=(1536, 1024), window=None, camera=None, figures=()) -> Image.Image:
+    """Floor grid and layout blocks, from the staging camera (RGB): the guide for background art. camera overrides
+    the staging camera at f (e.g. a plate painted with a level horizon). figures: (cast member, frame) pairs drawn as
+    plain gray mannequins, so the painter sees how big people are in this place and paints the set to scale."""
+    cam = _camera(shot, f, size, window, camera)
+    figs = [guide_mesh.Figure(m, x, cam, "gray") for m, x in figures]
+    for fg in figs:
+        fg.ghost = None  # solid, not faint: a scale reference
+    return _render(shot, f, size, figs, floor=True, blocks=True, cam=cam)
 
 
 def render_mannequins(shot: dict, f: float, size=(1536, 1024), cast_ids=None, window=None,
