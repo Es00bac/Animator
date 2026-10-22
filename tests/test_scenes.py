@@ -73,3 +73,41 @@ class SceneTest(unittest.TestCase):
         names = [l["name"] for l in self.s.shot(out["shots"][0])["layers"]]
         self.assertIn("Ann", names)
         self.assertTrue(all(scenes.link(self.s.store.get("shots", x)) for x in out["shots"]))
+
+
+class ActingToolsTest(unittest.TestCase):
+    def test_reach_look_sit_plant(self):
+        import math
+        with tempfile.TemporaryDirectory() as tmp:
+            s = server.build(Path(tmp) / "data", start_engine=False)
+            p = s.create_project("Film")
+            shot = s.create_shot(p["id"], "Kitchen", duration=24)
+            bob = s.create_asset("character", "Bob", "cook")
+            ann = s.create_asset("character", "Ann", "guest")
+            b = s.add_cast(shot["id"], bob["id"], pos=[0, 0, 0])
+            a = s.add_cast(shot["id"], ann["id"], pos=[1.5, 0, 0])
+            stool = s.add_object(shot["id"], "Stool", "cylinder", [1.5, 0, 0.8], [0.4, 0.7, 0.4])
+            s.pose_reach(shot["id"], b["id"], 6, "r", target=[-0.3, 1.1, 0.4])   # his right is -x, facing us
+            sh = s.shot(shot["id"])
+            w = rig.solve(rig.evaluate(sh["cast"][0]["keys"], 6), sh["cast"][0]["body"])
+            self.assertLess(math.dist(w["r_hand"]["pos"], [-0.3, 1.1, 0.4]), 0.02)
+            s.pose_look(shot["id"], b["id"], 6, other=a["id"], joint="head")
+            sh = s.shot(shot["id"])
+            pose = rig.evaluate(sh["cast"][0]["keys"], 6)
+            w = rig.solve(pose, sh["cast"][0]["body"])
+            R = w["head"]["rot"]
+            fwd = [R[0][2], R[1][2], R[2][2]]
+            self.assertGreater(fwd[0], 0.6)                       # Ann stands to his left on screen (+x): he looks at her
+            s.pose_sit(shot["id"], a["id"], 0, object_id=stool["id"])
+            sh = s.shot(shot["id"])
+            m = sh["cast"][1]
+            w = rig.solve(rig.evaluate(m["keys"], 0), m["body"])
+            hips = (w["l_hip"]["pos"][1] + w["r_hip"]["pos"][1]) / 2
+            self.assertAlmostEqual(hips, 0.7 + 0.1 * m["body"].get("height_m", 1.7) / 1.7, delta=0.03)
+            self.assertLess(min(w["l_ankle"]["pos"][1], w["r_ankle"]["pos"][1]), 0.12)
+            out = s.pose_plant(shot["id"], b["id"])
+            self.assertTrue(out["planted"])
+            sh = s.shot(shot["id"])
+            for k in sh["cast"][0]["keys"]:
+                self.assertAlmostEqual(rig.lowest_point(k, sh["cast"][0]["body"]), 0.0, delta=0.005)
+            s.engine.stop()

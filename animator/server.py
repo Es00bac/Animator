@@ -395,6 +395,32 @@ def _review(s, a, q, b, by):
 
 
 # Notes and agents -------------------------------------------------------------------------------
+def _where(b):
+    return {k: b[k] for k in ("target", "object_id", "other", "joint", "at") if b.get(k) is not None}
+
+
+@route("POST", "/api/shots/{id}/cast/{cid}/reach")
+def _pose_reach(s, a, q, b, by):
+    return s.pose_reach(a["id"], a["cid"], int(b.get("f", 0)), b.get("side", "r"), b.get("limb", "hand"), by,
+                        **_where(b))
+
+
+@route("POST", "/api/shots/{id}/cast/{cid}/look")
+def _pose_look(s, a, q, b, by):
+    return s.pose_look(a["id"], a["cid"], int(b.get("f", 0)), by, **_where(b))
+
+
+@route("POST", "/api/shots/{id}/cast/{cid}/sit")
+def _pose_sit(s, a, q, b, by):
+    return s.pose_sit(a["id"], a["cid"], int(b.get("f", 0)), b.get("seat"), b.get("object_id"),
+                      float(b.get("forward", 0.3)), float(b.get("apart", 0.09)), by)
+
+
+@route("POST", "/api/shots/{id}/cast/{cid}/plant")
+def _pose_plant(s, a, q, b, by):
+    return s.pose_plant(a["id"], a["cid"], b.get("frames"), by)
+
+
 @route("GET", "/api/projects/{id}/scenes")
 def _scenes(s, a, q, b, by):
     return s.list_scenes(a["id"])
@@ -681,7 +707,8 @@ def _blob_upload(s, a, q, b, by):
 
 # The person's edits of a shot's content (cast, poses, cameras, set, layers) need a reason (X-Animator-Why); requests for
 # drawings, plates and exports carry their own direction text and need none.
-EDIT_SUFFIX = re.compile(r"^/api/shots/[^/]+(/cast(/[^/]+(/keys(/[^/]+)?|/preset|/walk|/jump|/part-layer)?)?"
+EDIT_SUFFIX = re.compile(r"^/api/shots/[^/]+(/cast(/[^/]+(/keys(/[^/]+)?|/preset|/walk|/jump|/part-layer|/reach"
+                         r"|/look|/sit|/plant)?)?"
                          r"|/(camera3d|camera)/keys(/[^/]+)?|/(?:[^/]+)/keys/[^/]+|/objects(/[^/]+(/fit)?)?"
                          r"|/layers(/[^/]+(/keys(/[^/]+/[^/]+)?|/clear)?)?|/depth-order|/lights)?$")
 

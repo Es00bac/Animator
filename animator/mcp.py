@@ -177,16 +177,11 @@ LAYER_FIELDS = {
                   "keys animates numeric fields "
                   "{field:[{f,v,ease}]}; from/to limit visible frames; colors '#rrggbb' or null", OBJ()),
     "blob": STR("Still/background layers: blob id of a stored image"),
-    "matte": OBJ("Image layers: {layer_id, objects, grow, invert}: a holdout that shows that background layer only where "
-                 "those layout blocks are (a painted counter or railing in front of the characters; fit the blocks to the "
-                 "painting with object_fit first), or with invert everywhere except them (an interior with its windows "
-                 "cut out so another plate shows through)"),
-    "crop": BOOL("Cel layers: draw only what the frame shows (an extreme close-up that needs the canvas for the face). "
-                 "Off by default: every drawing shows the whole figure, even where the frame crops it."),
-    "carry": BOOL("Cel layers: move a held drawing along with the rig (pelvis and neck) until the next drawing, so a "
-                  "character on twos or threes still tracks the camera and travels smoothly (slides, glides, spins)"),
-    "motion_blur": NUM("Camera-mapped background layers: shutter as a fraction of a frame (0.5 is filmic) that smears "
-                       "the plate while the staging camera turns fast", minimum=0, maximum=2),
+    "matte": OBJ("Image layers: {layer_id, objects, grow, invert}: show that background only where those blocks are "
+                 "(a counter in front of the cast; object_fit first), or with invert everywhere except them."),
+    "crop": BOOL("Cel: draw only what the frame shows (extreme close-ups); default whole figure."),
+    "carry": BOOL("Cel: a held drawing follows the rig (pelvis and neck) until the next drawing."),
+    "motion_blur": NUM("Mapped plates: shutter (0.5 filmic) smearing fast camera turns", minimum=0, maximum=2),
 }
 LAYER_BARE = {k: {a: b for a, b in v.items() if a != "description"} for k, v in LAYER_FIELDS.items()}  # no repeated prose
 OBJ_FIELDS = {"name": STR(), "shape": STR(enum=["box", "cylinder", "sphere"]), "pos": VEC("Base center, meters"),
@@ -356,7 +351,7 @@ tool("library_create", "Add a library item. Conventions: character = the BASE bo
      "outfit = garments only on a ghost mannequin; "
      "accessory/prop/furniture = the object alone; architecture/environment = places, empty of characters; style = an "
      "art-style sample. `description` is the design brief fed into every prompt for this item: be concrete (age, build, "
-     "face, hair, colors, materials, marks). Views per kind: " + VIEWS + ". For 'Bob in uniform A' use create_composite. "
+     "face, hair, colors, materials, marks). For 'Bob in uniform A' use create_composite. "
      "request_sheet=true queues the reference images now (one image per view; the hero view first).",
      {"kind": STR(enum=[k for k in model.KINDS if k != "composite"]), "name": STR(), "description": STR("The design brief"),
       "body": OBJ(BODY_DOC), "tags": ARR(items=STR()),
@@ -438,7 +433,7 @@ tool("pose_set", "Create or edit the pose key at `frame`. Keys persist; between 
       "hands": OBJ("{l|r: shape or {shape, curl[5] 0..1, spread}}; shapes: " + ", ".join(rig.HAND_SHAPES))},
      ["frame"], http=("PUT", "/api/shots/{shot_id}/cast/{cast_id}/keys"), ren={"frame": "f"})
 tool("pose_preset", "Set the pose key at `frame` from a preset (replaces that key's joints, keeps root x/z, adjusts height). "
-     "mirror swaps left/right (wave_right -> wave_left). Presets: " + PRESETS,
+     "mirror swaps left/right. Presets (notes in rig_info): " + ", ".join(rig.PRESETS),
      {"shot_id": SHOT, "cast_id": CAST, "frame": FRAME, "preset": STR(), "mirror": BOOL(), "expression": STR()},
      ["frame", "preset"], http=("POST", "/api/shots/{shot_id}/cast/{cast_id}/preset"), ren={"frame": "f"})
 tool("pose_delete", "Delete the pose key at a frame.", {"shot_id": SHOT, "cast_id": CAST, "frame": FRAME},
@@ -552,6 +547,20 @@ tool("fill_motion", "Time a cel layer from its rig: plan drawings wherever the s
      {"shot_id": SHOT, "layer_id": LAYER, "bound": NUM(), "direction": DIRECTION,
       "every": INT("Longest hold while the rig moves (default 2)"), "key_every": INT("Extra keys this often in a run (default 0: only the run's end, drawn from its neighbour)")},
      ["shot_id", "layer_id"], http=("POST", "/api/shots/{shot_id}/layers/{layer_id}/fill"))
+WHERE = {"target": ARR("World point [x, y, z]", NUM()), "object_id": STR("Layout block"), "other": STR("Cast member"),
+         "joint": STR("Their joint, or lips/eyes/chin/nose"), "at": STR("Block point: center or top")}
+tool("pose_reach", "Solve a hand or foot onto a point (or block, or another member's joint) at frame f.",
+     {"shot_id": SHOT, "cast_id": CAST, "f": FRAME, "side": STR(enum=["l", "r"]), "limb": STR(enum=["hand", "foot"]),
+      **WHERE}, ["shot_id", "cast_id", "f", "side"], http=("POST", "/api/shots/{shot_id}/cast/{cast_id}/reach"))
+tool("pose_look", "Turn the head toward a point, block or another member at frame f.",
+     {"shot_id": SHOT, "cast_id": CAST, "f": FRAME, **WHERE}, ["shot_id", "cast_id", "f"],
+     http=("POST", "/api/shots/{shot_id}/cast/{cast_id}/look"))
+tool("pose_sit", "Seat a member at frame f on the floor, a height or a block's top; feet planted flat.",
+     {"shot_id": SHOT, "cast_id": CAST, "f": FRAME, "seat": NUM("Seat height m"), "object_id": STR("Block to sit on")},
+     ["shot_id", "cast_id", "f"], http=("POST", "/api/shots/{shot_id}/cast/{cast_id}/sit"))
+tool("pose_plant", "Ground a member's keys: soles flat, lowest point on the floor.",
+     {"shot_id": SHOT, "cast_id": CAST, "frames": ARR("Key frames (default all)", INT())}, ["shot_id", "cast_id"],
+     http=("POST", "/api/shots/{shot_id}/cast/{cast_id}/plant"))
 tool("scene_create", "Create a scene: one continuous action filmed by several cameras (starts with Camera A, one cut).",
      {"project_id": STR("Project id"), "name": STR(), "duration": INT("Frames")}, ["project_id", "name"],
      http=("POST", "/api/projects/{project_id}/scenes"))

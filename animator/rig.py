@@ -743,6 +743,46 @@ def describe_limbs(pose: dict, body: dict | None, cam: dict) -> str:
     return "; ".join(out)
 
 
+def look_at(pose: dict, body: dict | None, target, share: float = 0.6, iters: int = 6) -> dict:
+    """Neck and head angles that turn the face toward the world point `target` (the neck takes `share` of the turn, the
+    head the rest), within the human range. Returns {"neck": [x, y, z], "head": [x, y, z]}."""
+    joints = {k: list(v) for k, v in (pose.get("joints") or {}).items()}
+    neck0, head0 = list(joints.get("neck", [0, 0, 0])), list(joints.get("head", [0, 0, 0]))
+
+    def make(v):  # v = [pitch, yaw]: split between neck and head
+        return ({"neck": [v[0] * share, v[1] * share, neck0[2]], "head": [v[0] * (1 - share), v[1] * (1 - share), head0[2]]})
+
+    def err(v):
+        j = {**joints, **make(v)}
+        w = solve({**pose, "joints": j}, body)
+        h = w["head"]
+        R = h["rot"]
+        fwd = [R[0][2], R[1][2], R[2][2]]
+        d = [target[i] - h["pos"][i] for i in range(3)]
+        n = math.sqrt(sum(c * c for c in d)) or 1.0
+        return -sum(fwd[i] * d[i] / n for i in range(3)) + 1e-6 * (v[0] ** 2 + v[1] ** 2)
+
+    vec = [neck0[0] + head0[0], neck0[1] + head0[1]]
+    best = err(vec)
+    lim = [(LIMITS["neck"][0][0] + LIMITS["head"][0][0], LIMITS["neck"][0][1] + LIMITS["head"][0][1]),
+           (LIMITS["neck"][1][0] + LIMITS["head"][1][0], LIMITS["neck"][1][1] + LIMITS["head"][1][1])]
+    step = 16.0
+    for _ in range(iters):
+        improved = True
+        while improved:
+            improved = False
+            for i in range(2):
+                for dd in (step, -step):
+                    v = list(vec)
+                    v[i] = min(lim[i][1], max(lim[i][0], v[i] + dd))
+                    e = err(v)
+                    if e < best:
+                        vec, best, improved = v, e, True
+        step /= 2
+    out = make(vec)
+    return {k: [round(c, 2) for c in v] for k, v in out.items()}
+
+
 def face_point(pose: dict, body: dict | None = None, where: str = "lips", out: float = 0.0) -> list:
     """A point on the front of the head in world space ("lips", "eyes", "chin", "nose"), `out` meters further along
     where the face points (e.g. a finger's length in front of the lips)."""

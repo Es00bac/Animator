@@ -1129,6 +1129,79 @@ class Studio:
             self._save_shot(shot, by, f"Split “{member['name']}” into body and head cels", cast_id=cast_id)
         return layer
 
+    # Acting tools: solved poses on a cast member's key at frame f ------------------------------------------------------
+    def _target_point(self, shot: dict, f: int, target=None, object_id: str | None = None, other: str | None = None,
+                      joint: str | None = None, at: str = "center") -> list:
+        """A world point: given directly, a layout block's top center (or center), or another cast member's joint."""
+        if target is not None:
+            return [float(c) for c in target][:3]
+        if object_id:
+            o = self._find(shot["objects"], object_id, "layout block")
+            y = o["pos"][1] + (o["size"][1] if at == "top" else o["size"][1] / 2)
+            return [o["pos"][0], y, o["pos"][2]]
+        if other:
+            m = self._cast(shot, other)
+            w = rig.solve(rig.evaluate(m["keys"], f), m.get("body"))
+            j = joint or "head"
+            if j in ("lips", "eyes", "chin", "nose"):
+                return rig.face_point(rig.evaluate(m["keys"], f), m.get("body"), j)
+            return list(w[j]["pos"])
+        raise StudioError("give a target point, an object_id, or another cast member (other, joint)")
+
+    def pose_reach(self, shot_id: str, cast_id: str, f: int, side: str, limb: str = "hand", by: str = "user",
+                   **where) -> dict:
+        """Put a hand (or foot) of `cast_id` at frame f on a point (see _target_point): the arm or leg is solved within
+        the human range, the elbow kept natural."""
+        if side not in ("l", "r") or limb not in ("hand", "foot"):
+            raise StudioError("side is l or r, limb hand or foot")
+        shot = self.shot(shot_id)
+        m = self._cast(shot, cast_id)
+        pose = rig.evaluate(m["keys"], f)
+        t = self._target_point(shot, f, **where)
+        joints = rig.reach(pose, m.get("body"), side, t, joint="hand" if limb == "hand" else "ankle")
+        return self.set_pose_key(shot_id, cast_id, f, joints=joints, by=by)
+
+    def pose_look(self, shot_id: str, cast_id: str, f: int, by: str = "user", **where) -> dict:
+        """Turn the head (neck and head together) of `cast_id` at frame f toward a point, within the human range."""
+        shot = self.shot(shot_id)
+        m = self._cast(shot, cast_id)
+        t = self._target_point(shot, f, **where)
+        joints = rig.look_at(rig.evaluate(m["keys"], f), m.get("body"), t)
+        return self.set_pose_key(shot_id, cast_id, f, joints=joints, by=by)
+
+    def pose_sit(self, shot_id: str, cast_id: str, f: int, seat: float | None = None, object_id: str | None = None,
+                 forward: float = 0.3, apart: float = 0.09, by: str = "user") -> dict:
+        """Seat `cast_id` at frame f on the floor (seat 0), at a height, or on a layout block's top: the hips rest on it,
+        both feet are solved flat onto the floor in front."""
+        shot = self.shot(shot_id)
+        m = self._cast(shot, cast_id)
+        if object_id:
+            o = self._find(shot["objects"], object_id, "layout block")
+            seat = o["pos"][1] + o["size"][1]
+        pose = rig.evaluate(m["keys"], f)
+        out = rig.sit(pose, m.get("body"), seat=float(seat or 0.0), forward=forward, apart=apart)
+        out["joints"].update(rig.flat_feet(out, m.get("body")))
+        return self.set_pose_key(shot_id, cast_id, f, joints=out["joints"], root=out["root"], by=by)
+
+    def pose_plant(self, shot_id: str, cast_id: str, frames=None, by: str = "user") -> dict:
+        """Ground the cast member's keys (all, or `frames`): soles flat, the lowest point on the floor (not through it,
+        not floating)."""
+        with self.lock:
+            shot = self.shot(shot_id)
+            m = self._cast(shot, cast_id)
+            wanted = None if frames is None else {int(x) for x in frames}
+            done = []
+            for k in m["keys"]:
+                if wanted is not None and k["f"] not in wanted:
+                    continue
+                pose = {"root": k.get("root") or {}, "joints": k.get("joints") or {}}
+                k["joints"] = {**(k.get("joints") or {}), **rig.flat_feet(pose, m.get("body"))}
+                low = rig.lowest_point({"root": k["root"], "joints": k["joints"]}, m.get("body"))
+                k["root"] = {**k["root"], "pos": [k["root"]["pos"][0], k["root"]["pos"][1] - low, k["root"]["pos"][2]]}
+                done.append(k["f"])
+            self._save_shot(shot, by, f"Planted “{m['name']}” on the floor at {len(done)} keys", cast_id=cast_id)
+        return {"planted": done}
+
     def clear_drawings(self, shot_id: str, layer_id: str, frames=None, keep=(), by: str = "user") -> dict:
         """Take drawings off a cel layer's x-sheet (all, or those at `frames`, except `keep`): after the character was
         re-animated and those poses no longer match the rig. Pending jobs for them are cancelled; approved pictures

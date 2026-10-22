@@ -107,7 +107,7 @@ message (the studio's own state is unaffected).
 
 ## Tools
 
-75 tools; names are grouped by prefix, and each description teaches its conventions (rig angles, cheap motion before
+79 tools; names are grouped by prefix, and each description teaches its conventions (rig angles, cheap motion before
 drawn motion, "always `render_guide` before drawing", "references must be approved before use", review policy).
 
 | Group | Tools |
@@ -115,7 +115,7 @@ drawn motion, "always `render_guide` before drawing", "references must be approv
 | Studio | `studio_overview`, `studio_guide`, `say`, `set_status`, `settings_get` |
 | Library | `library_list`, `library_get`, `library_create`, `library_update`, `library_model`, `request_sheet`, `create_composite`, `create_variant` |
 | Projects, shots, scenes | `project_list`, `project_create`, `project_update`, `shot_create`, `shot_get`, `shot_update`, `scene_create`, `scene_from_shot`, `scene_get`, `camera_add`, `scene_camera_key`, `scene_cuts` |
-| Cast, rig | `cast_add`, `cast_update`, `cast_remove`, `pose_set`, `pose_preset`, `pose_delete`, `pose_walk`, `pose_jump`, `pose_get`, `rig_info` |
+| Cast, rig | `cast_add`, `cast_update`, `cast_remove`, `pose_set`, `pose_preset`, `pose_delete`, `pose_walk`, `pose_jump`, `pose_get`, `pose_reach`, `pose_look`, `pose_sit`, `pose_plant`, `rig_info` |
 | Cameras, blocks | `camera3d_key`, `camera_key`, `camera_key_delete`, `object_add`, `object_update`, `object_fit`, `object_delete` |
 | Layers | `layer_add`, `layer_update`, `layer_reregister`, `layer_delete`, `layer_key`, `layer_key_delete` |
 | Drawing | `draw_key`, `plan_inbetweens`, `fill_motion`, `clear_drawings`, `part_layer`, `depth_order`, `paint_background`, `paint_plates`, `draw_prop` |
