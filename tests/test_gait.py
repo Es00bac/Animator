@@ -67,6 +67,22 @@ class GaitTest(unittest.TestCase):
         self.assertAlmostEqual(route.yaw(route.length) - route.yaw(0), -90, delta=1)   # a right turn, no jump
         self.assertGreater(route.length, 1.7)
 
+    def test_walk_styles(self):
+        # Every mood keeps the feet planted and the joints in range; a sneak crouches, a tired walk hangs its head.
+        lows = {}
+        for style in gait.STYLES:
+            keys = gait.gait_keys(0, 96, [-2, 0], [2, 0], BODY, style=style)
+            self.check(keys, BODY, False, slide=0.025)
+            lows[style] = min(k["root"]["pos"][1] for k in keys)
+        self.assertLess(lows["sneak"], lows["normal"] - 0.05)
+        tired = gait.gait_keys(0, 96, [-2, 0], [2, 0], BODY, style="tired")
+        normal = gait.gait_keys(0, 96, [-2, 0], [2, 0], BODY)
+        mid = len(tired) // 2
+        self.assertGreater(tired[mid]["joints"]["neck"][0], normal[mid]["joints"]["neck"][0])
+        self.assertEqual(gait.plan(0, 150, [-1, 0], [1, 0], {"height_m": 0.9, "preset": "penguin"})["style"], "waddle")
+        with self.assertRaises(ValueError):
+            gait.plan(0, 48, [0, 0], [1, 0], BODY, style="moonwalk")
+
     def test_steps_follow_speed(self):
         slow = gait.plan(0, 96, [0, 0], [3, 0], BODY)
         fast = gait.plan(0, 48, [0, 0], [3, 0], BODY)

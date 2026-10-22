@@ -79,7 +79,11 @@ foot's left-right axis); angles take the branch with least twist. Keys come ever
 the in-between stays within 1.5° and 4 mm of the soles (`thin`). **Paths**: `via` points make a route
 (`FloorPath`) whose corners become arcs of 0.5 h (runs 0.75 h, scaled by leg length; tighter where segments are short);
 the body faces along it, feet land along it, the head looks 0.8 h ahead into turns, the body leans into curves (half
-what balance asks in a walk) and a standing foot pivots on its ball rather than twist the hip past 38°. Feet much longer than the legs (penguin, duck) need a
+what balance asks in a walk) and a standing foot pivots on its ball rather than twist the hip past 38°. **Styles** (`STYLES`: tired, sneak,
+confident, happy, march, waddle) are small overrides on the gait (posture, arm swing, bounce, crouch, step length,
+foot lift); bodies whose feet outsize their legs waddle on their own: feet under the hips, the body rocking over them.
+Very short-legged bodies (the duck) still slide a little: a waddle that lifts each foot by rocking the whole body is to
+come. Feet much longer than the legs (penguin, duck) need a
 flat-footed waddle (roadmap); until then they are only kept out of the floor.
 
 ## Scenes and cameras (`scenes.py`)

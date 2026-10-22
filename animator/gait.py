@@ -45,6 +45,36 @@ GAITS = {
 }
 
 
+# Walk styles, applied over the gait: ("*", k) scales a value, ("+", d) adds to it, anything else replaces it. step
+# scales the step length, crouch lowers the pelvis (leg lengths), head_pitch tips the head down (degrees).
+STYLES = {
+    "normal": {},
+    "tired": {"lean": ("+", 6.0), "arm": ("*", 0.4), "lift": ("*", 0.55), "swing_knee": ("*", 0.8), "strike": ("*", 0.4),
+              "load": ("*", 1.4), "head_pitch": 14.0, "step": 0.8, "crouch": 0.03},
+    "sneak": {"lean": ("+", 14.0), "lift": ("*", 1.5), "strike": 4.0, "arm": ("*", 0.25), "arm_bias": 22.0,
+              "elbow": (45.0, 8.0), "step": 0.75, "crouch": 0.12, "sway": ("*", 0.6), "head_pitch": -6.0},
+    "confident": {"lean": ("+", -1.5), "arm": ("*", 1.3), "twist": ("*", 1.3), "chest": ("*", 1.4), "sway": ("*", 1.2),
+                  "step": 1.08, "head_pitch": -4.0},
+    "happy": {"lift": ("*", 1.35), "arm": ("*", 1.4), "elbow": (24.0, 26.0), "sway": ("*", 1.3), "load": ("*", 0.4),
+              "swing_knee": ("*", 1.1), "step": 1.05, "head_pitch": -5.0},
+    "march": {"arm": ("*", 2.0), "arm_bias": 6.0, "elbow": (8.0, 4.0), "swing_knee": ("*", 1.25), "hip_reach": ("+", 12.0),
+              "lean": 0.0, "twist": ("*", 0.5), "list": ("*", 0.5), "sway": ("*", 0.5), "lift": ("*", 1.6)},
+    "waddle": {"strike": 0.0, "push_knee": 8.0, "heel_off": 0.9, "hips_width": True, "hips_sway": 0.6,
+               "list": ("*", 2.5), "twist": ("*", 2.0), "arm": ("*", 0.3), "arm_out": 26.0, "lift": ("*", 0.5),
+               "swing_knee": ("*", 0.5), "out_toe": 20.0, "step": 0.6, "crouch": 0.06},
+}
+
+
+def styled(gait: str, style: str) -> dict:
+    g = dict(GAITS[gait])
+    for k, v in STYLES.get(style or "normal", {}).items():
+        if isinstance(v, tuple) and len(v) == 2 and v[0] in ("*", "+"):
+            g[k] = g.get(k, 0.0) * v[1] if v[0] == "*" else g.get(k, 0.0) + v[1]
+        else:
+            g[k] = v
+    return g
+
+
 def _clamp(x, lo, hi):
     return lo if x < lo else hi if x > hi else x
 
@@ -283,10 +313,15 @@ class FloorPath:
         return math.radians(self.yaw(b) - self.yaw(a)) / max(1e-6, b - a)
 
 
-def plan(start, end, a, b, body=None, run=False, stride=None, fps=24.0, via=()) -> dict:
+def plan(start, end, a, b, body=None, run=False, stride=None, fps=24.0, via=(), style="normal") -> dict:
     """The footsteps and timing of a walk (or run) from floor point a=[x, z] at frame `start` to b at `end`."""
     body = body or {}
-    g = GAITS["run" if run else "walk"]
+    if style not in STYLES:
+        raise ValueError(f"walk style is one of {', '.join(STYLES)}")
+    sole0, (k1, k2) = rig.foot_sole(body), leg_lengths(body)
+    if style == "normal" and not run and sole0["heel"] + sole0["tip"] > 0.9 * (k1 + k2):
+        style = "waddle"  # feet longer than the legs: no heel-to-toe roll, a rocking waddle
+    g = styled("run" if run else "walk", style)
     shape = rig.body_shape(body)
     h = shape["h"]
     rest = rig.solve(rig.blank_pose(), body)
@@ -307,7 +342,7 @@ def plan(start, end, a, b, body=None, run=False, stride=None, fps=24.0, via=()) 
         span = T / (n - 1 + extra)
         L = D / max(0.5, n - 0.3)
         v = L / max(1e-6, span / fps)
-        want = stride or (0.5 * 2.3 * leg * (v * v / (G * leg)) ** 0.3 if v > 1e-3 else 0.5 * (l1 + l2))
+        want = stride or g.get("step", 1.0) * (0.5 * 2.3 * leg * (v * v / (G * leg)) ** 0.3 if v > 1e-3 else 0.5 * (l1 + l2))
         want = want if stride else _clamp(want, lo_step * (l1 + l2), hi_step * (l1 + l2))
         err = abs(math.log(max(1e-6, L) / want)) if D > 1e-3 else n
         if best is None or err < best[0]:
@@ -319,15 +354,16 @@ def plan(start, end, a, b, body=None, run=False, stride=None, fps=24.0, via=()) 
     v = L / max(1e-6, span / fps)
     froude = v * v / (G * leg)
     note = ""
-    over = max(math.sqrt(froude / 0.6), L / (1.1 * (l1 + l2)), fps / span / 3.6)
+    pendulum = math.sqrt(0.88 / max(0.05, leg))  # short legs swing faster (cadence scales like a pendulum's)
+    over = max(math.sqrt(froude / 0.6), L / (1.1 * (l1 + l2)), fps / span / (3.6 * pendulum))
     if not run and over > 1.0 and D > 0.3 * h:
         # Too fast to walk on these legs (people change to a run near Froude 0.5): run instead, and say so.
-        p = plan(start, end, a, b, body, True, stride, fps, via)
+        p = plan(start, end, a, b, body, True, stride, fps, via, "normal")
         p["note"] = (f"{v:.1f} m/s is too fast to walk on these legs, so this is a run; about "
                      f"{max(1, math.ceil(T * (over - 1)))} more frames would keep it a walk.") + (
                          " " + p["note"] if p.get("note") else "")
         return p
-    over = max(fps / span / 5.2, L / (2.6 * (l1 + l2)))
+    over = max(fps / span / (5.2 * pendulum), L / (2.6 * (l1 + l2)))
     if run and over > 1.0:
         note = (f"{v:.1f} m/s is faster than these legs can run; the feet may skate. About "
                 f"{max(1, math.ceil(T * (over - 1)))} more frames would fix it.")
@@ -350,7 +386,7 @@ def plan(start, end, a, b, body=None, run=False, stride=None, fps=24.0, via=()) 
         to[1] = max(to[1], td[0] + 0.05 * span)        # the first step from standing has no flight
     return {"gait": "run" if run else "walk", "g": g, "start": float(start), "end": float(end), "a": list(a),
             "b": list(b), "via": [list(v) for v in via], "route": route, "D": D, "yaw": yaw, "steps": n, "span": span, "td": td, "to": to, "fps": fps,
-            "stance": stance, "mid": mid, "note": note}
+            "stance": stance, "mid": mid, "note": note, "style": style}
 
 
 class _Walk:
@@ -457,7 +493,8 @@ class _Walk:
             else:
                 al = p["D"]
             st = self.strength(p["td"][k])
-            lat = sign * (self.stand_w + (g["width"] * h - self.stand_w) * st) if k < n else sign * self.stand_w
+            lat = sign * (self.stand_w + (g["width"] * h - self.stand_w) * st) if k < n and not g.get("hips_width") \
+                else sign * self.stand_w  # a waddle keeps each foot under its hip and rocks the body over it
             head = self.route.yaw(al) + sign * g["out_toe"] * st
             self.steps[sd][-1][1] = p["to"][k]
             self.steps[sd].append([p["td"][k], None, al, lat, head])
@@ -673,7 +710,7 @@ class _Walk:
 
     def y(self, t):
         """The root's height at t: the planned bob, never higher than the leading standing leg reaches."""
-        y = self.height(t)
+        y = self.height(t) - self.g.get("crouch", 0.0) * (self.l1 + self.l2) * self.strength(t)
         w0 = rig.solve({"root": self.root(t, 0.0), "joints": self.upper(t)}, self.body)
         for sd in ("l", "r"):
             mode, i, _u = self.foot(sd, t)
@@ -717,7 +754,8 @@ class _Walk:
     def root(self, t, y):
         g = self.g
         ph = self.phase(t)
-        sway = g["sway"] * self.h * self.strength(t, fast=True) * math.sin(math.pi * ph)
+        amp = g["hips_sway"] * self.stand_w if g.get("hips_sway") else g["sway"] * self.h
+        sway = amp * self.strength(t, fast=True) * math.sin(math.pi * ph)
         x = self.floor(self.along(t), sway)
         al = self.along(t)
         # Lean into a curve as speed and tightness ask (half of what balance needs in a walk: walkers also step wide).
@@ -746,8 +784,8 @@ class _Walk:
             "pelvis": [0.0, -tw, -ls],
             "spine": [lean * 0.6, tw * 0.5, ls * 0.6 + 1.5 * s],
             "chest": [lean * 0.4, tw * 0.5 + ch, ls * 0.4],
-            "neck": [-lean * 0.7, -ch * 0.8 + 0.6 * look, -1.5 * s * 0.7],
-            "head": [-lean * 0.3, -ch * 0.2 + 0.4 * look, -1.5 * s * 0.3],
+            "neck": [-lean * 0.7 + 0.6 * g.get("head_pitch", 0.0) * st, -ch * 0.8 + 0.6 * look, -1.5 * s * 0.7],
+            "head": [-lean * 0.3 + 0.4 * g.get("head_pitch", 0.0) * st, -ch * 0.2 + 0.4 * look, -1.5 * s * 0.3],
             "l_shoulder": [g["arm_bias"] - g["arm"] * ca, 0.0, g["arm_out"]],
             "r_shoulder": [g["arm_bias"] + g["arm"] * ca, 0.0, g["arm_out"]],
             "l_elbow": [e0 * (0.5 + 0.5 * st) + e1 * (1 - ca) / 2, 0.0, 0.0],
@@ -774,10 +812,11 @@ class _Walk:
         return root, joints
 
 
-def gait_keys(start, end, a, b, body=None, run=False, stride=None, pitch0=0.0, fps=24.0, every=2, via=()) -> list:
+def gait_keys(start, end, a, b, body=None, run=False, stride=None, pitch0=0.0, fps=24.0, every=2, via=(),
+              style="normal") -> list:
     """Pose keys for walking (or running) from floor point a=[x, z] at frame `start` to b=[x, z] at `end` (through the
     [x, z] points `via`, corners rounded), standing at both ends; keys on twos where contacts allow."""
-    p = plan(start, end, a, b, body, run, stride, fps, via)
+    p = plan(start, end, a, b, body, run, stride, fps, via, style)
     w = _Walk(p, body, pitch0)
     gait_keys.note = p.get("note", "")
     keys = []

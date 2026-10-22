@@ -445,6 +445,7 @@ tool("pose_walk", "Walk (or run) from `from` (default: where they stand) through
      "rounded corners. Step length follows speed; too fast to walk becomes a run (see `note`). Replaces keys there.",
      {"shot_id": SHOT, "cast_id": CAST, "start": FRAME, "end": FRAME, "to": VEC("[x, z]", 2), "from": VEC("[x, z]", 2),
       "via": ARR("Points to pass on the way, [x, z] m", VEC("[x, z]", 2)), "run": BOOL(),
+      "style": STR("normal, tired, sneak, confident, happy, march, waddle (big-footed bodies waddle anyway)"),
       "stride": NUM("Meters per step (default from speed and leg length)")},
      ["start", "end", "to"], http=("POST", "/api/shots/{shot_id}/cast/{cast_id}/walk"))
 tool("pose_jump", "Generate a jump from the current floor position (or `from`) to `to` ([x, z] meters) over frames "

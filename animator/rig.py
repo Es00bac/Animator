@@ -887,13 +887,14 @@ def stand_y(joints: dict, body: dict | None, root_dy: float = 0.0, root: dict | 
 
 
 def walk_keys(start: int, end: int, a, b, height_m: float = 1.7, stride: float | None = None,
-              run: bool = False, pitch0: float = 0.0, body: dict | None = None, fps: float = 24.0, via=()) -> list:
+              run: bool = False, pitch0: float = 0.0, body: dict | None = None, fps: float = 24.0, via=(),
+              style: str = "normal") -> list:
     """Pose keys for walking (or running) along the floor from a=[x,z] to b=[x,z], standing at both ends: footsteps
     planned first and the legs solved onto them (gait.py). body (default {height_m}) is the mannequin."""
     from . import gait
 
     body = body if body is not None else {"height_m": height_m}
-    return gait.gait_keys(start, end, a, b, body, run=run, stride=stride, pitch0=pitch0, fps=fps, via=via)
+    return gait.gait_keys(start, end, a, b, body, run=run, stride=stride, pitch0=pitch0, fps=fps, via=via, style=style)
 
 
 def jump_keys(start: int, end: int, a, b, height: float = 1.0, flips: float = 0.0, height_m: float = 1.7,
