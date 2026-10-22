@@ -235,16 +235,19 @@ def _register_cut(img: Image.Image, target: dict, mask):
         return img, skipped
     H = img.height
     bottom, top = target["bottom"] >= H - 2, target["top"] <= 1
-    if bottom == top:  # cut at both ends (or neither measurable): nothing to anchor on
-        return img, skipped
     edge = "bottom" if bottom else "top"
     alpha = img.getchannel("A")
     a = np.asarray(alpha)
     rows = a[-2:] if edge == "bottom" else a[:2]
-    if (rows > 128).sum() < 3:
-        return img, skipped  # the drawing is not cut where the rig is
-    fit = _edge_fit(mask, alpha, edge)
-    if not fit or fit[3] < 0.3:
+    if bottom != top and (rows > 128).sum() >= 3:
+        fit = _edge_fit(mask, alpha, edge)
+        how, need = f"edge {edge}", 0.25  # anchored on the cut edge: the scale range is constrained, so trust it sooner
+    else:  # the drawing ends inside the canvas where the rig runs on: search scale and shift freely
+        fit = _free_fit(mask, solid(alpha, max(9, round(0.015 * min(img.size)))))
+        how, need = "free fit", 0.3
+        if fit and not 0.56 < fit[0] < 1.78:
+            fit = None  # stuck at the end of the search range: no real optimum
+    if not fit or fit[3] < need:
         return img, skipped
     s, dx, dy, iou = fit
     w = img.width
@@ -254,17 +257,27 @@ def _register_cut(img: Image.Image, target: dict, mask):
         x0, x1 = own["left"] * s + dx, (own["right"] + 1) * s + dx
         pad = [max(0, math.ceil(-x0) + 2), 0, max(0, math.ceil(x1 - w) + 2), 0]
         pad = [p if p > 2 else 0 for p in pad]
-    if edge == "top" and own:  # scaled about the top: grow downward when the figure gets taller than the canvas
+    if (edge == "top" or how == "free fit") and own:  # grow downward when the figure reaches past the canvas
         y1 = (own["bottom"] + 1) * s + dy
         pad[3] = max(0, math.ceil(y1 - H) + 2) if y1 > H + 2 else 0
     size = (w + pad[0] + pad[2], H + pad[1] + pad[3])
     ox, oy = dx + pad[0], dy + pad[1]
     data = (1 / s, 0, -ox / s, 0, 1 / s, -oy / s)
     out = img.convert("RGBa").transform(size, Image.AFFINE, data, resample=Image.BICUBIC).convert("RGBA")
-    info = {"scale": round(s, 4), "dx": round(dx, 1), "dy": round(dy, 1), "by": f"edge {edge}", "iou": round(iou, 3)}
+    info = {"scale": round(s, 4), "dx": round(dx, 1), "dy": round(dy, 1), "by": how, "iou": round(iou, 3)}
     if any(pad):
         info["pad"] = pad
     return out, info
+
+
+def _free_fit(target_mask, drawn_mask, lo: float = 0.55, hi: float = 1.8, n: int = 21):
+    """(scale, dx, dy, iou) of the scale about the origin and shift that best overlap a drawing with the rig."""
+    best = None
+    for s in np.exp(np.linspace(np.log(lo), np.log(hi), n)):
+        dx, dy, _ratio, iou = _best_shift(target_mask, drawn_mask, float(s))
+        if best is None or iou > best[3]:
+            best = (float(s), dx, dy, iou)
+    return best
 
 
 def register_best(img: Image.Image, candidates, k: float = 1.0):
