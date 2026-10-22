@@ -287,7 +287,8 @@ class DirectorManager:
         the shot in view: the director builds on these and never silently undoes them."""
         ctx = ctx or {}
         project = ctx.get("project_id") or d.get("project_id")
-        since = float(d.get("actions_seen") or d.get("created") or 0)
+        # A new conversation starts with the person's last half hour of changes; later turns with what came since.
+        since = float(d.get("actions_seen") or 0) or time.time() - 1800
         lines = []
         for a in self.studio.recent_actions(since, project, limit=40):
             shot = self.store.get("shots", a.get("shot_id") or "")
