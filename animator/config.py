@@ -33,6 +33,8 @@ DEFAULT_SETTINGS = {
     # Each Codex worker is a codex app-server process of about 1 GB: no worker starts while the machine has less
     # than this much memory available (MB), so a big queue never pushes the desktop into swap or the OOM killer.
     "min_free_memory_mb": 3000,
+    # A worker's app-server grows with every turn: it is replaced by a fresh one after this many drawings (0 = never).
+    "worker_recycle_after": 6,
     "queue_paused": False,
     # Director agents that operate the studio through MCP tools.
     "director_backend": "claude",  # "claude" or "codex"

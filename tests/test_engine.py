@@ -236,3 +236,24 @@ class MemoryGuardTest(unittest.TestCase):
             eng._tick()
             self.assertNotIn("codex-3", eng.workers)
             eng.stop()
+
+
+class RecycleTest(unittest.TestCase):
+    def test_worker_is_replaced_after_n_turns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = server.build(tmp, start_engine=False)
+            s.update_settings({"codex_command": FAKE, "image_workers": 1, "worker_recycle_after": 2})
+            eng = s.engine
+            seen = []
+            make = eng.worker_factory
+
+            def factory(slot):
+                w = make(slot)
+                seen.append(w)
+                return w
+            eng.worker_factory = factory
+            for i in range(4):
+                s.request_sheet(s.create_asset("prop", f"Lamp {i}", "brass desk lamp")["id"], ["front"])
+            drain(eng)
+            self.assertEqual(len(seen), 2)  # 4 turns, a fresh worker every 2
+            eng.stop()

@@ -37,6 +37,7 @@ class JobEngine:
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._memory_note = False
+        self.turns = {}        # slot -> turns its current worker has run
         studio.engine = self
 
     def _codex_worker(self, slot: str):
@@ -61,6 +62,18 @@ class JobEngine:
     def memory(self):
         """Available memory in MB (a method so tests can replace it)."""
         return available_memory_mb()
+
+    def _recycle(self, slot: str):
+        """Count a finished turn on a slot's worker; after worker_recycle_after turns, close it (its app-server's memory
+        grows turn by turn) so the slot's next job starts a fresh one."""
+        every = int(self.studio.settings().get("worker_recycle_after") or 0)
+        with self._lock:
+            self.turns[slot] = self.turns.get(slot, 0) + 1
+            w = self.workers.pop(slot, None) if every and self.turns[slot] >= every else None
+            if w:
+                self.turns[slot] = 0
+        if w:
+            w.close()
 
     def _trim_workers(self, limit: int):
         """Close idle Codex workers in slots above the limit (after the person lowers image_workers)."""
@@ -198,5 +211,6 @@ class JobEngine:
             st.set_job(job, "failed", slot, f"Failed: {job['title']} — {e}", error=str(e))
         finally:
             self.running.pop(job_id, None)
+            self._recycle(slot)
             st.agent_status(slot, "idle", "Waiting for the next drawing", kind="codex")
             self.wake()
