@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Animator — floor-plan editor (developer page)</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+  body { display: block; }                       /* style.css lays the studio shell out as a grid */
+  #plan-host { position: fixed; inset: 0; display: flex; flex-direction: column; }
+  .pick { margin: 56px auto; max-width: 520px; padding: 0 16px; display: grid; gap: 8px; }
+  .pick a { display: block; padding: 8px 12px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--panel); color: var(--text); text-decoration: none; }
+  .pick a:hover { border-color: var(--accent); }
+</style>
+</head>
+<body>
+<!-- Developer page: the floor-plan editor full page. /plan-editor-test.html?asset=<environment id>[&theme=dark][&tool=wall][&select=pl4] -->
+<div id="plan-host"></div>
+<div id="modal-root"></div>
+<div id="toasts"></div>
+<script type="module">
+import { api } from '/js/api.js';
+import { el } from '/js/ui.js';
+import { mount } from '/js/plan-editor.js';
+
+const q = new URLSearchParams(location.search);
+const host = document.getElementById('plan-host');
+if (q.get('theme')) document.documentElement.dataset.theme = q.get('theme');
+
+async function chooser() {
+  let list = [];
+  try { list = await api.get('/api/assets?kind=environment'); } catch (e) { host.replaceChildren(el('div', { class: 'empty error' }, e.message)); return; }
+  host.replaceChildren(el('div', { class: 'pick' }, el('h2', {}, 'Floor-plan editor'),
+    el('p', { class: 'p-hint' }, 'Open one with ?asset=<id>. Environments in the library:'),
+    list.length ? list.map((a) => el('a', { href: `?asset=${encodeURIComponent(a.id)}` }, `${a.name} `, el('small', { class: 'p-hint' }, a.id)))
+      : el('p', { class: 'p-hint' }, 'None yet: POST /api/assets {"kind": "environment", "name": "Diner", "description": "..."}')));
+}
+
+async function main() {
+  const id = q.get('asset');
+  if (!id) return chooser();
+  let asset;
+  try { asset = await api.get(`/api/assets/${encodeURIComponent(id)}`); } catch (e) {
+    host.replaceChildren(el('div', { class: 'empty error' }, `Could not load ${id}: ${e.message}`));
+    return;
+  }
+  document.title = `${asset.name} — floor plan`;
+  const editor = mount(host, { asset, api, onSaved: (saved) => console.log('saved', saved.id) });
+  window.planEditor = editor;   // for the console and for tests
+  if (q.get('tool')) editor.setTool(q.get('tool'));                       // &tool=wall
+  if (q.get('select')) editor.select(q.get('select').split(','));         // &select=pl4 (element ids, comma separated)
+  window.addEventListener('beforeunload', (e) => { if (editor.isDirty()) { e.preventDefault(); e.returnValue = ''; } });
+}
+main();
+</script>
+</body>
+</html>
