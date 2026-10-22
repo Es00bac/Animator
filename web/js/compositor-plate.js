@@ -186,3 +186,32 @@ export function carryMatrix(rig, shot, member, d, f, W, H) {
   // C = T(c_f) . [[c, -s], [s, c]] . T(-c_d)
   return [c, s, -s, c, cx1 - (c * cx0 - s * cy0), cy1 - (s * cx0 + c * cy0)];
 }
+
+// compose._stale: a held drawing whose joints (carried to f) stray from the rig's by more than STALE_POSE of the height
+// those joints span at f is not shown in the animatic (the mannequin stands in while in-betweens are being drawn).
+export const STALE_POSE = 0.12;
+const STALE_JOINTS = ['head', 'l_wrist', 'r_wrist', 'l_elbow', 'r_elbow', 'l_knee', 'r_knee', 'l_ankle', 'r_ankle'];
+export function isStale(rig, shot, member, layer, d, f, W, H) {
+  if (!rig || !member) return false;
+  const joints = (t) => {
+    const cam = cameraAt(shot, t), basis = cameraBasis(cam);
+    const w = solve(rig, evaluatePose(member.keys || [], t), member.body || {});
+    const out = new Map();
+    for (const j of STALE_JOINTS) { const p = w[j] && project(cam, w[j].pos, W, H, basis); if (p) out.set(j, [p[0], p[1]]); }
+    return out;
+  };
+  const a = joints(d), b = joints(f);
+  if (b.size < 2) return false;
+  const C = layer.carry ? carryMatrix(rig, shot, member, d, f, W, H) : null;
+  const ys = [...b.values()].map((p) => p[1]);
+  const h = Math.max(1, Math.max(...ys) - Math.min(...ys));
+  let err = 0;
+  for (const [j, [x0, y0]] of a) {
+    const q = b.get(j);
+    if (!q) continue;
+    let x = x0, y = y0;
+    if (C) { x = C[0] * x0 + C[2] * y0 + C[4]; y = C[1] * x0 + C[3] * y0 + C[5]; }
+    err = Math.max(err, Math.hypot(x - q[0], y - q[1]) / h);
+  }
+  return err > STALE_POSE;
+}

@@ -328,6 +328,12 @@ ellipsoid with its face disc and nose cone.
   (the guide uses a depth buffer; the browser sorts faces far to near).
 - Joint markers in the interface are drawn on top; the image sent to the model has no markers or text.
 
+## Stale drawings in the animatic (`compose._stale`, `compositor-plate.js` isStale)
+In animatic mode a cel drawing held from frame d is not shown at frame f when it no longer stands for the rig: with J the
+head, wrists, elbows, knees and ankles projected at d (carried to f by `carry_matrix` when the layer carries) and at f,
+error = max |J_d − J_f| / (vertical span of J_f); above `STALE_POSE` = 0.12 the moving mannequin stands in instead.
+Final renders always show the drawings.
+
 ## Depth sort (`compose.plate_order`, `web/js/compositor-plate.js` plateOrder)
 With `shot.depth_sort`, the cast's cel layers and the set pieces' cut-out layers (image layers with `object_id`) are
 re-stacked on every frame, farthest first, in the slots those layers occupy (other layers keep their places). A cel's

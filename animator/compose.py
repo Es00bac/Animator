@@ -385,6 +385,47 @@ def _frame_sized(shot, scale):
     return max(8, round(W * min(scale, 1.0))), max(8, round(H * min(scale, 1.0)))
 
 
+STALE_POSE = 0.12  # pose error (fraction of figure height) beyond which a held drawing no longer stands for the rig
+
+
+STALE_JOINTS = ("head", "l_wrist", "r_wrist", "l_elbow", "r_elbow", "l_knee", "r_knee", "l_ankle", "r_ankle")
+
+
+def _stale(shot, layer, shown, f, cache) -> bool:
+    """Whether the drawing made for frame `shown` is too far from the rig's pose at f to show (animatic only): the
+    largest screen distance between a joint at `shown` (carried to f when the layer carries) and the same joint at f,
+    over the height those joints span at f, exceeds STALE_POSE. Same as web/js/compositor-plate.js isStale."""
+    member = next((c for c in shot.get("cast") or [] if c["id"] == layer["cast_id"]), None)
+    if not member:
+        return False
+    W, H = int(shot.get("width", 1920)), int(shot.get("height", 1080))
+
+    def joints(t):
+        cam = rig.camera_at(shot, t)
+        w = rig.solve(rig.evaluate(member.get("keys") or [], t), member.get("body"))
+        out = {}
+        for j in STALE_JOINTS:
+            x, y, z = rig.project(cam, w[j]["pos"], W, H)
+            if x is not None:
+                out[j] = (x, y)
+        return out
+
+    a, b = joints(shown), joints(f)
+    if len(b) < 2:
+        return False
+    C = carry_matrix(shot, member, shown, f) if layer.get("carry") else None
+    ys = [p[1] for p in b.values()]
+    h = max(1.0, max(ys) - min(ys))
+    err = 0.0
+    for j, (x, y) in a.items():
+        if j not in b:
+            continue
+        if C is not None:
+            x, y = C[0][0] * x + C[0][1] * y + C[0][2], C[1][0] * x + C[1][1] * y + C[1][2]
+        err = max(err, math.hypot(x - b[j][0], y - b[j][1]) / h)
+    return err > STALE_POSE
+
+
 def _source(store, shot, layer, f, mode, scale, cache):
     """What a layer shows at frame f: (premultiplied image, nominal width, nominal height, (ox, oy, sx, sy)) or None.
 
@@ -415,6 +456,11 @@ def _source(store, shot, layer, f, mode, scale, cache):
     if kind == "cel":
         frames, blobs = _drawings(store, shot.get("id"), layer["id"], cache)
         shown = timing.exposure(frames, f, layer.get("cycle"))
+        if shown is not None and animatic and shown != f and layer.get("cast_id") and \
+                _stale(shot, layer, shown, f, cache):
+            # A drawing held far from the rig's pose (its in-betweens are still being drawn) would only be warped by
+            # carry into nonsense: the animatic shows the moving mannequin there instead.
+            return placed(_stand_in(shot, f, _frame_sized(shot, scale), [layer["cast_id"]]), None)
         if shown is not None:
             blob, rect = blobs[shown]
             img = _blob_image(store, blob)

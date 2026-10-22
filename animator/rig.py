@@ -610,25 +610,47 @@ def reach(pose: dict, body: dict | None, side: str, target, joint: str = "wrist"
     limits = [a[0], a[1], a[2], b[0]]
     end = f"{side}_{joint}"
 
-    def err(v):
-        j = {**joints, sh: [v[0], v[1], v[2]], el: [v[3], 0, 0]}
-        p = solve({**pose, "joints": j}, body)[end]["pos"]
-        return sum((p[i] - target[i]) ** 2 for i in range(3)) + 1e-6 * sum((v[i] - vec[i]) ** 2 for i in range(4))
+    start = list(vec)
 
-    best = err(vec)
-    step = 16.0
-    for _ in range(iters):
-        improved = True
-        while improved:
-            improved = False
-            for i in range(4):
-                for d in (step, -step):
-                    v = list(vec)
-                    v[i] = min(limits[i][1], max(limits[i][0], v[i] + d))
-                    e = err(v)
-                    if e < best:
-                        vec, best, improved = v, e, True
-        step /= 2
+    def parts(v):
+        j = {**joints, sh: [v[0], v[1], v[2]], el: [v[3], 0, 0]}
+        w = solve({**pose, "joints": j}, body)
+        p = w[end]["pos"]
+        miss = sum((p[i] - target[i]) ** 2 for i in range(3))
+        up = 0.0
+        if not leg:  # a natural arm: the elbow hangs below the line from the shoulder to the hand, never points up
+            s_, h_, k_ = w[sh]["pos"], w[end]["pos"], w[el]["pos"]
+            up = max(0.0, k_[1] - (s_[1] + h_[1]) / 2 - 0.02) ** 2
+        return miss, up
+
+    def err(v):
+        miss, up = parts(v)
+        return miss + 1e-9 * sum((v[i] - start[i]) ** 2 for i in range(4))
+
+    def descend(v0):
+        vec_, best_ = list(v0), err(v0)
+        step = 16.0
+        for _ in range(iters):
+            improved = True
+            while improved:
+                improved = False
+                for i in range(4):
+                    for d in (step, -step):
+                        v = list(vec_)
+                        v[i] = min(limits[i][1], max(limits[i][0], v[i] + d))
+                        e = err(v)
+                        if e < best_:
+                            vec_, best_, improved = v, e, True
+            step /= 2
+        return vec_, best_
+
+    seeds = [vec] if leg else [vec, [20, 0, 15, 40], [70, 0, 15, 70], [120, 0, 20, 30]]
+    found = [descend(v0)[0] for v0 in seeds]
+    scored = [(v, *parts(v)) for v in found]
+    best_miss = min(m for _v, m, _u in scored)
+    # Reaching the target comes first; among solutions as exact (within 5 mm), the most natural elbow wins.
+    ok = [x for x in scored if x[1] ** 0.5 <= best_miss ** 0.5 + 0.005]
+    vec = min(ok, key=lambda x: (x[2], x[1]))[0]
     return {sh: [round(vec[0], 2), round(vec[1], 2), round(vec[2], 2)], el: [round(vec[3], 2), 0, 0]}
 
 

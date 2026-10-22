@@ -24,7 +24,7 @@
 import { track, keyed, exposure, drawMannequins, cameraAt } from './rig3d.js';
 import { drawShapes } from './stage-vector.js';
 import { layoutUrl, drawGridFallback } from './stage-layout.js';
-import { platePlan, carryMatrix, plateOrder } from './compositor-plate.js';
+import { platePlan, carryMatrix, plateOrder, isStale } from './compositor-plate.js';
 import { createPlateRenderer, MAX_SAMPLES } from './compositor-gl.js';
 import { blockMask, matteBlocks, coverPlacement, maskCanvas, maskRect } from './compositor-matte.js';
 
@@ -371,6 +371,12 @@ export function createCompositor(options = {}) {
   function celSource(env, layer) {
     const entry = env.index.get(layer.id);
     const ef = entry ? exposure(entry.frames, env.f, layer.cycle) : null;
+    if (ef != null && env.mode === 'animatic' && env.rig && layer.cast_id && ef !== env.f) {
+      const member = (env.shot.cast || []).find((c) => c.id === layer.cast_id);
+      let stale = false;
+      try { stale = isStale(env.rig, env.shot, member, layer, ef, env.f, env.W, env.H); } catch (e) { console.warn('stale', layer.id, e); }
+      if (stale) return standIn(env, [layer.cast_id]);
+    }
     if (ef != null) {
       const src = drawingSource(env, layer, entry.byFrame.get(ef));
       // A drawing held (or looped) from another frame rides along with the rig until the next one is exposed.
