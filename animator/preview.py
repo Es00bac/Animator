@@ -14,6 +14,7 @@ import json
 import threading
 import time
 import uuid
+from concurrent.futures import ProcessPoolExecutor
 
 from PIL import Image
 
@@ -37,6 +38,7 @@ class Previews:
         self.wanted = []    # shot ids waiting to render, first come first served
         self.lock = threading.Lock()
         self.wake = threading.Event()
+        self.pool = None
         threading.Thread(target=self._loop, daemon=True).start()
 
     # Watch feed ---------------------------------------------------------------------------------------
@@ -122,21 +124,13 @@ class Previews:
         sig = self.signature(shot)
         if (self.meta.get(key) or {}).get("sig") == sig:
             return
-        frames = list(range(0, int(shot["duration"]), STEP))
-        w, h = W, H
-        if kind == "breakdown":
-            w, h = 640, 345
-        rows = (len(frames) + COLS - 1) // COLS
-        sheet = Image.new("RGB", (COLS * w, rows * h))
-        cache = {}
-        for i, f in enumerate(frames):
-            if kind == "breakdown":
-                im = breakdown.render_breakdown(self.store, shot, f, 1280, cache).resize((w, h), Image.LANCZOS)
-            else:
-                im = compose.render_frame(self.store, shot, f, "animatic", (w, h), cache)
-            sheet.paste(im, ((i % COLS) * w, (i // COLS) * h))
         name = f"{key.replace('~', '_')}-{sig}"
-        sheet.save(self.dir / f"{name}.jpg", "JPEG", quality=78)
+        # Rendered in a child process (one at a time, low priority) so the studio keeps answering requests.
+        if self.pool is None:
+            import multiprocessing
+            self.pool = ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn"))
+        frames, w, h = self.pool.submit(render_sheet, str(self.store.root), shot, kind,
+                                        str(self.dir / f"{name}.jpg")).result()
         meta = {"shot_id": shot_id, "kind": kind or "final", "sig": sig, "file": f"/previews/{name}.jpg",
                 "frames": len(frames), "step": STEP, "w": w, "h": h, "cols": COLS, "fps": 24 / STEP,
                 "rendered": time.time()}
@@ -147,3 +141,29 @@ class Previews:
         self.meta[key] = meta
         self.bus.publish("preview.ready", f"Preview of “{shot['name']}” updated", "studio", shot_id=shot_id,
                          kind=kind or "final")
+
+
+def render_sheet(root: str, shot: dict, kind: str, out: str):
+    """In a child process: render a shot's preview sprite sheet (every STEP-th frame) to `out`. Returns (frames, w, h)."""
+    import os
+    from .store import Store
+    from . import meshes
+    try:
+        os.nice(10)
+    except OSError:
+        pass
+    store = Store(root)
+    meshes.ROOT = store.root
+    frames = list(range(0, int(shot["duration"]), STEP))
+    w, h = (640, 345) if kind == "breakdown" else (W, H)
+    rows = (len(frames) + COLS - 1) // COLS
+    sheet = Image.new("RGB", (COLS * w, rows * h))
+    cache = {}
+    for i, f in enumerate(frames):
+        if kind == "breakdown":
+            im = breakdown.render_breakdown(store, shot, f, 1280, cache).resize((w, h), Image.LANCZOS)
+        else:
+            im = compose.render_frame(store, shot, f, "animatic", (w, h), cache)
+        sheet.paste(im, ((i % COLS) * w, (i // COLS) * h))
+    sheet.save(out, "JPEG", quality=78)
+    return len(frames), w, h
