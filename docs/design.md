@@ -147,6 +147,28 @@ final = T(shake) · M_cam · M_layer
 ```
 Positive `pan_x` moves the view right (content slides left).
 
+### Direct manipulation (browser only: `compositor-hit.js`, `gizmo-math.js`, `stage-gizmo.js`)
+The composite's gizmo has no Python twin: it reads the layer math above and writes ordinary layer keys.
+- `render()` reports, for every layer it drew, `M` (the final matrix, carry included), `outer = T(shake)·M_cam`, the picture's box
+  (a placed piece's window, a mannequin stand-in's figures, a vector layer's shapes, else the image), its corners through `M`, and
+  a hit test. A composition point is on the layer when the picture's alpha there (read by painting the layer's own source into a
+  few-pixel canvas) is at least 24/255 within a 3 screen-pixel tolerance; on a vector layer, when it is on a shape (fills by the
+  even-odd rule, strokes widened, rain and speed lines never); on a re-projected plate or a holdout, when it is in the box. A click
+  selects the topmost visible, unlocked layer with such a pixel, so a layer under 2 % opacity cannot be picked.
+- With `u` a point of the picture after the carry and `a = (ax·w, ay·h)`, layer space is `p = (W/2 + x, H/2 + y) + A·(u − a)`,
+  `A = R(rotation)·K(skew_x, skew_y)·S(scale_x·fit, scale_y·fit)`. The pointer is taken into layer space by `outer⁻¹`, so the camera's
+  zoom, roll and pan, shake and parallax need no case of their own: handles sit where the picture is drawn.
+- A drag changes the values and moves `x, y` so that one pivot point of the picture keeps its place in layer space: the opposite
+  corner or edge for scale and skew (Alt: the center), the center for rotate; a move adds the pointer's travel to `x, y`.
+  Corner (both axes by one factor `k = m·t / m·m`, `m` the old offset of the corner from the pivot and `t` the wanted one; Shift: each
+  axis alone) and edge (one axis, `(R·K)⁻¹t / (fit·d)`) scaling never flip or shrink a layer below 2 %; rotate sums the pointer's angle
+  about the center in small steps (Shift: 15° steps); skew solves `R·K·S·d = t` for `skew_x` (top and bottom edges) or `skew_y`
+  (left and right), within ±80°. `tests/test_gizmo.py` checks each of these against `finalMatrix` under random cameras.
+- On release each changed property is written as a key at the playhead (`PUT /api/shots/{id}/layers/{lid}/keys`, one call per
+  property; this is what asks the person for a reason). A property with no keys yet that is changed after frame 0 first gets a key at
+  frame 0 with its old value, as the Shot tab's Key button does, so the frames before the playhead do not change. Layer locks are only
+  a convenience of the browser (localStorage, per shot and layer): nothing about them reaches the studio.
+
 ### Effects
 - `shake {amplitude, frequency, start, end}` active for start ≤ f < end, with `t = f/fps`:
   `dx = A·sin(2π·freq·t)`, `dy = A·sin(2π·freq·1.37·t + 1.7)`.

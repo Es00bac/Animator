@@ -21,9 +21,11 @@ everything the person does; what it does never makes the person's work irrelevan
 
 ## Phase 2 — Direct manipulation
 - **Layers palette** with thumbnails, visibility, lock, order; **click on the canvas selects** the layer (or cast
-  member / block) under the pointer.
+  member / block) under the pointer. *Built for layers and the cast* (docked or floating palette; a click picks the topmost
+  unlocked layer with pixels there, a cast member's drawing or mannequin included, Ctrl-click the one under it); picking layout
+  blocks on the picture is still to do.
 - **Transform gizmo** (move, scale, rotate, skew handles) on the selected layer at the current frame, keyed, with the
-  required "why" prompt on release.
+  required "why" prompt on release. *Built* (docs/design.md "Direct manipulation").
 
 ## Phase 3 — Scenes with several cameras
 - **A scene is one continuous piece of action**: its cast animation, set (layout blocks, props), lights and duration,

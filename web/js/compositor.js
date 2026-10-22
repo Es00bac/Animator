@@ -14,6 +14,9 @@
 // camera sees them (compositor-matte.js); it is a full-frame picture too, drawn by the same plate renderer. Of the background
 // layers at the bottom of the stack, the plates painted for this frame (projection.cover) are drawn after the rest (plateOrder).
 //
+// render() reports, for every layer it drew, where the picture landed (matrix, corners, a hit test at a composition point):
+// compositor-hit.js, used by the composite's click-to-select and transform gizmo. Nothing there changes what is drawn.
+//
 // Choices the spec leaves open (compose.py should match):
 //  * base canvas is opaque black; fades (transition in/out) blend that black over the finished frame:
 //    in: a = 1 - f/n for f < n; out: a = 1 - (D-1-f)/n for D-1-f < n; the larger of the two applies.
@@ -27,6 +30,7 @@ import { layoutUrl, drawGridFallback } from './stage-layout.js';
 import { platePlan, carryMatrix, plateOrder, isStale } from './compositor-plate.js';
 import { createPlateRenderer, MAX_SAMPLES } from './compositor-gl.js';
 import { blockMask, matteBlocks, coverPlacement, maskCanvas, maskRect } from './compositor-matte.js';
+import { recordPlacement, refit } from './compositor-hit.js';
 
 const TAU = Math.PI * 2;
 const rad = (d) => (d * Math.PI) / 180;
@@ -264,7 +268,8 @@ export function createCompositor(options = {}) {
   // The mannequin where the drawing will go: drawn straight into the shot frame through the staging camera.
   function standIn(env, castIds) {
     const { f, shot, W, H } = env;
-    return frameDrawn(env, 'standin', (c) => drawMannequins(c, env.rig, shot, f, castIds, W, H));
+    const src = frameDrawn(env, 'standin', (c) => { src.parts = drawMannequins(c, env.rig, shot, f, castIds, W, H); });
+    return src;
   }
 
   // The size of a plate picture: the display density but never above the frame's own size, like an export; while playing
@@ -487,7 +492,8 @@ export function createCompositor(options = {}) {
     const alpha = clamp01((layer.opacity ?? 1) * v.opacity);
     if (env.opts.onion && env.opts.onion.layerId === layer.id && layer.kind === 'cel' && alpha > 0) { flushPlates(env); drawOnion(env, layer, v, shake); }
     const src = resolve(env, layer);
-    report.layers.push({ id: layer.id, name: layer.name, kind: layer.kind, source: src ? src.tag : 'none', frame: src?.frame ?? null, carried: !!src?.carry });
+    const entry = { id: layer.id, name: layer.name, kind: layer.kind, source: src ? src.tag : 'none', frame: src?.frame ?? null, carried: !!src?.carry };
+    report.layers.push(entry);
     if (!src) return;
     if (src.pending) report.pending++;
     if (!src.ready) return;
@@ -497,6 +503,7 @@ export function createCompositor(options = {}) {
       const [bx, by, bw, bh] = src.box || [0, 0, src.w, src.h];
       report.outline = [[bx, by], [bx + bw, by], [bx + bw, by + bh], [bx, by + bh]].map(([x, y]) => apply(M, x, y));
     }
+    recordPlacement(entry, { layer, src, M, outer: mul(T(shake[0], shake[1]), cameraMatrix(W, H, cam, layer.parallax)), v, W, H, f, alpha });
     if (alpha <= 0 || src.blank) return;
     if (src.tag === 'standin') env.standCast.add(layer.kind === 'guide' ? '*' : layer.cast_id);   // the rig overlay can skip it
     const op = BLEND[layer.blend] || 'source-over';
@@ -504,6 +511,7 @@ export function createCompositor(options = {}) {
     if (src.plate && op === 'source-over' && !flashes.length) { gatherPlate(env, layer, src, M, alpha); return; }
     flushPlates(env);
     paintSource(env, layer, src, M, alpha, op, flashes);
+    if (src.parts) refit(entry, src.parts);   // a stand-in is as big as the figures it drew
   }
 
   // Paint figures into the 'rig' offscreen canvas (the same size and transform as the visible canvas, so the blit is exactly
