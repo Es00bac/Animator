@@ -1,0 +1,357 @@
+// Browser compositor: draws one frame of a shot exactly as docs/design.md specifies ("Layer placement",
+// "Camera move", "Effects", "Exposure", "Vector shapes"). compose.py implements the same contract for export.
+//
+// createCompositor().render(g, shot, f, {W, H, mode, drawings, rig, onion, ...}) draws into the 2D context
+// `g` in composition pixels (0..W, 0..H); the caller scales/translates the context for display.
+//
+// Choices the spec leaves open (compose.py should match):
+//  * base canvas is opaque black; fades (transition in/out) blend that black over the finished frame:
+//    in: a = 1 - f/n for f < n; out: a = 1 - (D-1-f)/n for D-1-f < n; the larger of the two applies.
+//  * layer opacity = clamp(layer.opacity * keyed opacity); keyed opacity defaults to transform.base.opacity.
+//  * a flash tints the layer's own pixels (alpha kept) before the layer is composited; several flashes stack.
+//  * vector layers are flattened as a group, then composited with opacity and blend like any layer.
+//  * shake with no start/end runs for the whole shot.
+import { track, keyed, exposure, drawMannequins } from './rig3d.js';
+import { drawShapes } from './stage-vector.js';
+import { layoutUrl, drawGridFallback } from './stage-layout.js';
+
+const TAU = Math.PI * 2;
+const rad = (d) => (d * Math.PI) / 180;
+const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
+export const BLEND = { normal: 'source-over', multiply: 'multiply', screen: 'screen', add: 'lighter' };
+export const GEN_SIZE = [1536, 1024];
+export const blobUrl = (hash) => `/blobs/${hash}.png`;
+
+// ---- Affine matrices [a, b, c, d, e, f] (canvas order): x' = a*x + c*y + e, y' = b*x + d*y + f ----------
+export const mul = (p, q) => [
+  p[0] * q[0] + p[2] * q[1], p[1] * q[0] + p[3] * q[1],
+  p[0] * q[2] + p[2] * q[3], p[1] * q[2] + p[3] * q[3],
+  p[0] * q[4] + p[2] * q[5] + p[4], p[1] * q[4] + p[3] * q[5] + p[5],
+];
+export const T = (x, y) => [1, 0, 0, 1, x, y];
+export const S = (sx, sy) => [sx, 0, 0, sy, 0, 0];
+export const R = (deg) => { const a = rad(deg), c = Math.cos(a), s = Math.sin(a); return [c, s, -s, c, 0, 0]; }; // [[c,-s],[s,c]]
+export const K = (kx, ky) => [1, Math.tan(rad(ky)), Math.tan(rad(kx)), 1, 0, 0];                              // [[1,tan kx],[tan ky,1]]
+export const apply = (m, x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+const chain = (...ms) => ms.reduce((acc, m) => mul(acc, m));
+
+// ---- Evaluated values -----------------------------------------------------------------------------------
+export function fitScale(mode, W, H, w, h) {
+  if (mode === 'contain') return Math.min(W / w, H / h);
+  if (!mode || mode === 'cover') return Math.max(W / w, H / h);
+  return 1; // "none" (and anything unknown) uses the image's own pixels
+}
+
+export function layerValues(layer, f) {
+  const t = layer.transform || {}, base = t.base || {}, keys = t.keys || {};
+  const v = (p, d) => track(keys[p], f, base[p] ?? d);
+  return {
+    x: v('x', 0), y: v('y', 0), scale_x: v('scale_x', 1), scale_y: v('scale_y', 1),
+    rotation: v('rotation', 0), skew_x: v('skew_x', 0), skew_y: v('skew_y', 0), opacity: v('opacity', 1),
+  };
+}
+
+export const CAMERA_FIELDS = ['pan_x', 'pan_y', 'zoom', 'rotation'];
+export const CAMERA_DEFAULTS = { pan_x: 0, pan_y: 0, zoom: 1, rotation: 0 };
+export function cameraValues(shot, f) {
+  return keyed(shot.camera?.keys || [], f, CAMERA_FIELDS, CAMERA_DEFAULTS);
+}
+
+export function shakeOffset(layer, f, fps) {
+  let dx = 0, dy = 0;
+  const t = f / fps;
+  for (const e of layer.effects || []) {
+    if (e.type !== 'shake' || f < (e.start ?? 0) || f >= (e.end ?? Infinity)) continue;
+    const A = e.amplitude ?? 0, fr = e.frequency ?? 0;
+    dx += A * Math.sin(TAU * fr * t);
+    dy += A * Math.sin(TAU * fr * 1.37 * t + 1.7);
+  }
+  return [dx, dy];
+}
+
+export function flashOverlays(layer, f) {
+  const out = [];
+  for (const e of layer.effects || []) {
+    if (e.type !== 'flash') continue;
+    const f0 = e.f ?? 0, n = Math.max(1, Math.trunc(e.frames ?? 1));
+    if (f >= f0 && f < f0 + n) out.push({ color: e.color || '#ffffff', a: clamp01(1 - (f - f0) / n) });
+  }
+  return out;
+}
+
+export function fadeAlpha(shot, f) {
+  let a = 0;
+  const ti = shot.transition_in, to = shot.transition_out, D = shot.duration || 1;
+  if (ti && ti.type === 'fade' && ti.frames > 0 && f < ti.frames) a = Math.max(a, 1 - f / ti.frames);
+  if (to && to.type === 'fade' && to.frames > 0 && D - 1 - f < to.frames) a = Math.max(a, 1 - (D - 1 - f) / to.frames);
+  return clamp01(a);
+}
+
+// M_cam = T(W/2,H/2) . R(-roll_p) . S(zoom_p) . T(-W/2 - pan_p.x, -H/2 - pan_p.y)
+export function cameraMatrix(W, H, cam, parallax) {
+  const p = parallax ?? 1;
+  const zoom = Math.max(1e-3, 1 + (cam.zoom - 1) * p);
+  const roll = p > 0 ? cam.rotation : 0;
+  return chain(T(W / 2, H / 2), R(-roll), S(zoom, zoom), T(-W / 2 - cam.pan_x * p, -H / 2 - cam.pan_y * p));
+}
+
+// M_layer = T(W/2+x, H/2+y) . R(rotation) . K(skew_x, skew_y) . S(scale_x*fit, scale_y*fit) . T(-ax*w, -ay*h)
+export function layerMatrix(W, H, v, anchor, w, h, fit) {
+  const [ax, ay] = anchor || [0.5, 0.5];
+  return chain(T(W / 2 + v.x, H / 2 + v.y), R(v.rotation), K(v.skew_x, v.skew_y),
+    S(v.scale_x * fit, v.scale_y * fit), T(-ax * w, -ay * h));
+}
+
+// final = T(shake) . M_cam . M_layer  (maps the layer's image pixels into composition pixels)
+export function finalMatrix(W, H, cam, layer, v, w, h, fit, shake = [0, 0]) {
+  return chain(T(shake[0], shake[1]), cameraMatrix(W, H, cam, layer.parallax), layerMatrix(W, H, v, layer.anchor, w, h, fit));
+}
+
+// ---- Drawings index ---------------------------------------------------------------------------------------
+const EMPTY = new Map();
+const indexCache = new WeakMap();
+// layer id -> {frames: sorted frames with approved pixels, byFrame: Map(frame -> drawing)}
+export function drawingIndex(drawings) {
+  if (!drawings) return EMPTY;
+  let idx = indexCache.get(drawings);
+  if (idx) return idx;
+  idx = new Map();
+  for (const d of drawings) {
+    if (!d.blob) continue;
+    let e = idx.get(d.layer_id);
+    if (!e) idx.set(d.layer_id, (e = { frames: [], byFrame: new Map() }));
+    e.byFrame.set(d.frame, d);
+  }
+  for (const e of idx.values()) e.frames = [...e.byFrame.keys()].sort((a, b) => a - b);
+  indexCache.set(drawings, idx);
+  return idx;
+}
+
+// The frame a cycle maps f onto (same rule as exposure()).
+export function cycledFrame(f, cycle) {
+  if (cycle && cycle.end > cycle.start) {
+    const until = cycle.until || Infinity;
+    if (f >= cycle.end && f < until) return cycle.start + ((f - cycle.start) % (cycle.end - cycle.start));
+  }
+  return f;
+}
+
+const sizeOf = (src) => [src.naturalWidth || src.width || 0, src.naturalHeight || src.height || 0];
+const ONION_TINT = { prev: '#ff3b30', next: '#34c759' };
+
+// ---- The compositor -------------------------------------------------------------------------------------
+export function createCompositor() {
+  const cache = new Map();    // url -> {img, state: loading|ready|error}
+  const subs = new Set();
+  const canvases = {};        // reusable offscreen canvases by slot
+  const grids = new Map();    // fallback layout canvases
+  const lastLayout = new Map(); // shot id -> last layout image that loaded (kept while the next one loads)
+
+  const notify = () => subs.forEach((fn) => { try { fn(); } catch (e) { console.error(e); } });
+  function load(url) {
+    let e = cache.get(url);
+    if (!e) {
+      const img = new Image();
+      e = { img, state: 'loading' };
+      cache.set(url, e);
+      img.decoding = 'async';
+      img.onload = () => { e.state = 'ready'; notify(); };
+      img.onerror = () => { e.state = 'error'; notify(); };
+      img.src = url;
+    }
+    return e;
+  }
+  function canvasOf(slot, w, h) {
+    const c = canvases[slot] || (canvases[slot] = document.createElement('canvas'));
+    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+    return c;
+  }
+
+  // Paint into an offscreen canvas of the frame (same pixel density as the display), using matrix M.
+  function group(env, slot, M, paint) {
+    const px = Math.max(1, Math.round(env.W * env.sc)), py = Math.max(1, Math.round(env.H * env.sc));
+    const off = canvasOf(slot, px, py), og = off.getContext('2d');
+    og.setTransform(1, 0, 0, 1, 0, 0);
+    og.globalAlpha = 1; og.globalCompositeOperation = 'source-over';
+    og.clearRect(0, 0, px, py);
+    og.imageSmoothingEnabled = true; og.imageSmoothingQuality = env.smoothing;
+    og.setTransform(px / env.W, 0, 0, py / env.H, 0, 0);
+    og.transform(M[0], M[1], M[2], M[3], M[4], M[5]);
+    paint(og);
+    og.setTransform(1, 0, 0, 1, 0, 0);
+    return { off, og, px, py };
+  }
+  function tint(grp, color, a) {
+    grp.og.globalCompositeOperation = 'source-atop';
+    grp.og.globalAlpha = a;
+    grp.og.fillStyle = color;
+    grp.og.fillRect(0, 0, grp.px, grp.py);
+    grp.og.globalAlpha = 1; grp.og.globalCompositeOperation = 'source-over';
+  }
+  function blit(env, grp, alpha, op) {
+    const g = env.g;
+    g.save();
+    g.globalAlpha = alpha; g.globalCompositeOperation = op;
+    g.drawImage(grp.off, 0, 0, grp.px, grp.py, 0, 0, env.W, env.H);
+    g.restore();
+  }
+
+  // ---- Where a layer's pixels come from -------------------------------------------------------------------
+  // `nat` = logical [w, h] when the pixels are stored at a lower resolution (the stand-in canvas).
+  const fromImage = (env, layer, img, tag, frame = null, nat = null) => {
+    const [w, h] = nat || sizeOf(img);
+    if (!w || !h) return null;
+    return { ready: true, tag, frame, w, h, fit: fitScale(layer.fit, env.W, env.H, w, h), paint: (c) => c.drawImage(img, 0, 0, w, h) };
+  };
+  const waiting = (e, frame = null) => ({ ready: false, tag: e.state === 'error' ? 'missing' : 'loading', pending: e.state === 'loading', frame });
+
+  function layoutSource(env, layer) {
+    const { shot, f, gen } = env;
+    const url = layoutUrl(shot, f, gen), e = load(url);
+    if (e.state === 'ready') { lastLayout.set(shot.id, e.img); return fromImage(env, layer, e.img, 'layout'); }
+    if (e.state === 'loading') {
+      const prev = lastLayout.get(shot.id);
+      return prev ? fromImage(env, layer, prev, 'layout') : waiting(e);
+    }
+    let c = grids.get(url);
+    if (!c) {
+      c = document.createElement('canvas'); c.width = gen[0]; c.height = gen[1];
+      drawGridFallback(c.getContext('2d'), shot, f, gen[0], gen[1]);
+      grids.set(url, c);
+      if (grids.size > 24) grids.delete(grids.keys().next().value);
+    }
+    return fromImage(env, layer, c, 'grid');
+  }
+
+  // Mannequin in the generation framing, placed with the layer's fit/transform like the real drawing will be.
+  // Stored at half resolution (it is only a stand-in) but treated as a gen-sized picture.
+  const STANDIN_Q = 0.5;
+  function standIn(env, layer, castIds) {
+    const { f, gen, shot } = env;
+    const c = canvasOf('standin', Math.round(gen[0] * STANDIN_Q), Math.round(gen[1] * STANDIN_Q)), sg = c.getContext('2d');
+    sg.setTransform(1, 0, 0, 1, 0, 0);
+    sg.clearRect(0, 0, c.width, c.height);
+    sg.scale(c.width / gen[0], c.height / gen[1]);
+    drawMannequins(sg, env.rig, shot, f, castIds, gen[0], gen[1]);
+    return fromImage(env, layer, c, 'standin', null, gen);
+  }
+
+  function celSource(env, layer) {
+    const entry = env.index.get(layer.id);
+    const ef = entry ? exposure(entry.frames, env.f, layer.cycle) : null;
+    if (ef != null) {
+      const e = load(blobUrl(entry.byFrame.get(ef).blob));
+      return e.state === 'ready' ? fromImage(env, layer, e.img, 'drawing', ef) : waiting(e, ef);
+    }
+    return env.mode === 'animatic' && env.rig && layer.cast_id ? standIn(env, layer, [layer.cast_id]) : null;
+  }
+
+  function resolve(env, layer) {
+    switch (layer.kind) {
+      case 'vector':
+        return { ready: true, vector: true, tag: 'shapes', w: env.W, h: env.H, fit: 1, paint: (c) => drawShapes(c, layer, env.f, env.W, env.H) };
+      case 'cel': return celSource(env, layer);
+      case 'background': case 'image': case 'guide': {
+        if (layer.kind === 'guide' && env.mode === 'final') return null;
+        if (layer.blob) {
+          const e = load(blobUrl(layer.blob));
+          return e.state === 'ready' ? fromImage(env, layer, e.img, 'image') : waiting(e);
+        }
+        if (env.mode !== 'animatic') return null;
+        if (layer.kind === 'background') return layoutSource(env, layer);
+        return layer.kind === 'guide' && env.rig ? standIn(env, layer, null) : null; // guide: every mannequin
+      }
+      default: return null;
+    }
+  }
+
+  // Previous drawing tinted red, next drawing tinted green, both faint (classic onion skin).
+  function drawOnion(env, layer, v, shake) {
+    const entry = env.index.get(layer.id);
+    if (!entry) return;
+    const fe = cycledFrame(env.f, layer.cycle);
+    let cur = null, next = null;
+    for (const x of entry.frames) { if (x <= fe) cur = x; else { next = x; break; } }
+    let prev = null;
+    for (const x of entry.frames) { if (x < (cur ?? fe)) prev = x; else break; }
+    for (const [fr, color] of [[prev, ONION_TINT.prev], [next, ONION_TINT.next]]) {
+      if (fr == null) continue;
+      const e = load(blobUrl(entry.byFrame.get(fr).blob));
+      if (e.state !== 'ready') continue;
+      const [w, h] = sizeOf(e.img);
+      if (!w || !h) continue;
+      const M = finalMatrix(env.W, env.H, env.cam, layer, v, w, h, fitScale(layer.fit, env.W, env.H, w, h), shake);
+      const grp = group(env, 'ghost', M, (c) => c.drawImage(e.img, 0, 0, w, h));
+      tint(grp, color, 0.7);
+      blit(env, grp, env.opts.onion.opacity ?? 0.25, 'source-over');
+    }
+  }
+
+  function drawLayer(env, layer) {
+    const { g, W, H, f, fps, cam, report } = env;
+    const v = layerValues(layer, f);
+    const shake = shakeOffset(layer, f, fps);
+    const alpha = clamp01((layer.opacity ?? 1) * v.opacity);
+    if (env.opts.onion && env.opts.onion.layerId === layer.id && layer.kind === 'cel' && alpha > 0) drawOnion(env, layer, v, shake);
+    const src = resolve(env, layer);
+    report.layers.push({ id: layer.id, name: layer.name, kind: layer.kind, source: src ? src.tag : 'none', frame: src?.frame ?? null });
+    if (!src) return;
+    if (src.pending) report.pending++;
+    if (!src.ready) return;
+    const M = finalMatrix(W, H, cam, layer, v, src.w, src.h, src.fit, shake);
+    if (env.opts.selectedLayerId === layer.id) {
+      report.outline = [[0, 0], [src.w, 0], [src.w, src.h], [0, src.h]].map(([x, y]) => apply(M, x, y));
+    }
+    if (alpha <= 0) return;
+    const op = BLEND[layer.blend] || 'source-over';
+    const flashes = flashOverlays(layer, f);
+    if (!flashes.length && !(src.vector && (alpha < 1 || op !== 'source-over'))) {
+      g.save();
+      g.globalAlpha = alpha; g.globalCompositeOperation = op;
+      g.transform(M[0], M[1], M[2], M[3], M[4], M[5]);
+      src.paint(g);
+      g.restore();
+      return;
+    }
+    const grp = group(env, 'layer', M, src.paint);
+    for (const fl of flashes) tint(grp, fl.color, fl.a);
+    blit(env, grp, alpha, op);
+  }
+
+  function render(g, shot, f, opts = {}) {
+    const W = opts.W || shot.width || 1920, H = opts.H || shot.height || 1080;
+    const report = { layers: [], pending: 0, outline: null };
+    g.save();
+    const base = g.getTransform();
+    const sc = Math.min(opts.pixelScale || Math.hypot(base.a, base.b) || 1, 4096 / Math.max(W, H));
+    g.beginPath(); g.rect(0, 0, W, H); g.clip();
+    g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
+    g.imageSmoothingEnabled = true; g.imageSmoothingQuality = opts.smoothing || 'high';
+    g.fillStyle = '#000000'; g.fillRect(0, 0, W, H);
+    const env = {
+      g, W, H, f, shot, fps: shot.fps || 24, sc, report, opts, rig: opts.rig, gen: opts.genSize || GEN_SIZE,
+      mode: opts.mode === 'final' ? 'final' : 'animatic', cam: cameraValues(shot, f), index: drawingIndex(opts.drawings),
+      smoothing: opts.smoothing || 'high',
+    };
+    for (const layer of shot.layers || []) {
+      if (layer.visible === false) continue;
+      try { drawLayer(env, layer); } catch (e) { console.error('layer', layer.id, e); }
+    }
+    const fa = fadeAlpha(shot, f);
+    if (fa > 0) { g.globalAlpha = fa; g.fillStyle = '#000000'; g.fillRect(0, 0, W, H); }
+    g.restore();
+    return report;
+  }
+
+  // Start loading every image the shot can show so playback does not stutter.
+  function preload(shot, drawings) {
+    for (const l of shot?.layers || []) if (l.blob) load(blobUrl(l.blob));
+    for (const d of drawings || []) if (d.blob) load(blobUrl(d.blob));
+  }
+
+  return {
+    render, preload, load,
+    onLoad(fn) { subs.add(fn); return () => subs.delete(fn); },
+    clear() { cache.clear(); grids.clear(); lastLayout.clear(); },
+  };
+}

@@ -1,0 +1,212 @@
+// Inspector for the selected layer: look, keyframed motion, effects, drawing cycle, image and shapes.
+import { el } from './ui.js';
+import { track } from './rig3d.js';
+import { numInput, selectInput, textInput, row, note, btn, fmt, EASE_OPTIONS, pngBlob, section } from './shotpanel-ui.js';
+import { shapesEditor } from './shotpanel-shapes.js';
+
+const KIND_NAME = { background: 'Background', cel: 'Character drawings', vector: 'Vector effects', image: 'Still image', guide: 'Guide' };
+const DEFAULTS = { x: 0, y: 0, scale_x: 1, scale_y: 1, rotation: 0, skew_x: 0, skew_y: 0, opacity: 1 };
+const GROUPS = [
+  ['Position', [
+    { prop: 'x', label: 'Position X', hint: 'Slide left or right, in pixels from the frame center', step: 1 },
+    { prop: 'y', label: 'Position Y', hint: 'Slide up or down, in pixels from the frame center (positive = down)', step: 1 }]],
+  ['Size', [
+    { prop: 'scale_x', label: 'Scale X', hint: 'Width multiplier — 1 is original size', step: 0.01 },
+    { prop: 'scale_y', label: 'Scale Y', hint: 'Height multiplier — 1 is original size (squash and stretch)', step: 0.01 }]],
+  ['Turn and lean', [
+    { prop: 'rotation', label: 'Rotation', hint: 'Turn in degrees — positive is clockwise', step: 0.5 },
+    { prop: 'skew_x', label: 'Skew X', hint: 'Slant sideways in degrees — a lean or a smear', step: 0.5 },
+    { prop: 'skew_y', label: 'Skew Y', hint: 'Slant up or down in degrees', step: 0.5 }]],
+  ['Fade', [
+    { prop: 'opacity', label: 'Fade', hint: 'Animated see-through level, 0 to 1. Multiplies the layer Opacity above.', step: 0.05 }]],
+];
+const BLENDS = [['normal', 'Normal'], ['multiply', 'Multiply — darkens (shadows)'], ['screen', 'Screen — lightens (glows)'], ['add', 'Add — bright light (fire, sparks)']];
+const FITS = [['cover', 'Cover — fill the frame'], ['contain', 'Contain — fit inside'], ['none', 'Actual size — image pixels']];
+const CADENCE = [[1, 'Ones — a new drawing every frame'], [2, 'Twos — a new drawing every 2 frames'], [3, 'Threes — a new drawing every 3 frames']];
+
+// Slider and number box that stay in step; `onCommit` fires when the change is finished.
+function sliderNum({ key, value, min, max, step, onCommit, title }) {
+  const range = el('input', { type: 'range', min, max, step, value, 'aria-label': title, title, dataset: { k: `${key}-r` } });
+  const num = numInput({ key, value, step, min: 0, onCommit: (v) => { range.value = v; onCommit(v); }, title, cls: 'sp-num-s' });
+  range.addEventListener('input', () => { num.value = fmt(+range.value); });
+  range.addEventListener('change', () => onCommit(+range.value));
+  return [range, num];
+}
+
+function motion(kit, layer) {
+  const ctx = kit.ctx, shotId = kit.shot().id, tf = layer.transform || {};
+  const keyUrl = `/api/shots/${shotId}/layers/${layer.id}/keys`;
+  const setKey = (prop, f, v, ease) => kit.api.put(keyUrl, { prop, f, v, ease: ease || kit.ease });
+  const out = [
+    row('Motion feel', 'How a change eases in and out between keys. Applies to the keys you add next.',
+      selectInput({ key: 'ease', value: kit.ease, options: EASE_OPTIONS, onCommit: (v) => { kit.ease = v; } })),
+    note('Keys land on the playhead frame. Editing a value on an already-animated property keys it right there.'),
+  ];
+  for (const [title, props] of GROUPS) {
+    out.push(el('div', { class: 'sp-subhead' }, title));
+    for (const p of props) {
+      const keys = (tf.keys && tf.keys[p.prop]) || [];
+      const baseVal = (tf.base && tf.base[p.prop]) ?? DEFAULTS[p.prop];
+      const valueAt = (f) => track(keys, f, baseVal);
+      const keyAt = (f) => keys.find((k) => k.f === f);
+      const input = numInput({
+        key: `prop-${p.prop}`, value: valueAt(kit.frame()), step: p.step, title: p.hint,
+        onCommit: (v) => {
+          if (keys.length) kit.run(() => setKey(p.prop, kit.frame(), v, keyAt(kit.frame())?.ease));
+          else kit.patchLayer(layer, { transform: { base: { [p.prop]: v } } });
+        },
+      });
+      const kbtn = el('button', {
+        type: 'button', class: 'sp-key',
+        onclick: () => {
+          const v = parseFloat(input.value), f = kit.frame();
+          if (!Number.isFinite(v)) return;
+          kit.run(async () => {
+            if (!keys.length && f > 0) await setKey(p.prop, 0, baseVal);
+            await setKey(p.prop, f, v);
+          }, !keys.length && f > 0 ? `Keyed ${p.label}: frame 0 holds the starting value` : null);
+        },
+      });
+      const chips = keys.map((k) => {
+        const go = el('button', { type: 'button', class: 'sp-chip-go', title: `Go to frame ${k.f} (${k.ease || 'ease_in_out'})`, onclick: () => ctx.setFrame(k.f) }, `f${k.f}: ${fmt(k.v)}`);
+        const del = el('button', {
+          type: 'button', class: 'sp-chip-x', title: `Delete the ${p.label} key at frame ${k.f}`, 'aria-label': `Delete key at frame ${k.f}`,
+          onclick: () => kit.run(() => kit.api.del(`${keyUrl}/${p.prop}/${k.f}`)),
+        }, '×');
+        return el('span', { class: 'sp-chip', dataset: { f: k.f } }, go, del);
+      });
+      const paint = () => {
+        const f = kit.frame(), k = keyAt(f);
+        kbtn.classList.toggle('on', !!k);
+        kbtn.textContent = k ? `◆ Keyed at frame ${f}` : `◆ Key at frame ${f}`;
+        kbtn.title = k ? `There is a key on frame ${f}; click to update it with the value shown` : `Set a key for ${p.label} at frame ${f}`;
+        if (!input.dataset.dirty) { const s = fmt(valueAt(f)); if (input.value !== s) input.value = s; } // a field being typed in is left alone
+        chips.forEach((c) => c.classList.toggle('now', +c.dataset.f === f));
+      };
+      kit.live(paint);
+      paint();
+      out.push(el('div', { class: 'sp-prop' },
+        el('div', { class: 'sp-prow' }, el('label', { class: 'sp-pl', title: p.hint }, p.label), input, kbtn),
+        keys.length ? el('div', { class: 'sp-chips' }, chips) : null));
+    }
+  }
+  return out;
+}
+
+function look(kit, layer) {
+  const patch = (c) => kit.patchLayer(layer, c);
+  const shot = kit.shot();
+  const fps = shot.fps || 24;
+  const out = [row('Name', '', textInput({ key: 'l-name', value: layer.name, onCommit: (v) => { if (v.trim()) patch({ name: v.trim() }); } }))];
+  if (layer.kind === 'cel') {
+    const ds = (kit.ctx.state.drawings || []).filter((d) => d.layer_id === layer.id);
+    const ok = ds.filter((d) => d.blob).map((d) => d.frame).sort((a, b) => a - b);
+    const cast = shot.cast.find((c) => c.id === layer.cast_id);
+    out.push(note(`${cast ? `${cast.name}'s drawings` : 'Drawings'}: ${ok.length ? `${ok.length} approved (frame${ok.length > 1 ? 's' : ''} ${ok.slice(0, 12).join(', ')}${ok.length > 12 ? '…' : ''})` : 'none approved yet — the Animatic shows a mannequin stand-in'}${ds.length > ok.length ? ` · ${ds.length - ok.length} planned or in progress` : ''}.`));
+  }
+  const [op, opn] = sliderNum({ key: 'l-opacity', value: layer.opacity ?? 1, min: 0, max: 1, step: 0.01, onCommit: (v) => patch({ opacity: v }), title: 'Opacity' });
+  out.push(row('Opacity', 'How see-through the whole layer is', op, opn));
+  out.push(row('Blend', 'How the layer mixes with what is under it',
+    selectInput({ key: 'l-blend', value: layer.blend || 'normal', options: BLENDS, onCommit: (v) => patch({ blend: v }) })));
+  const [pr, prn] = sliderNum({ key: 'l-parallax', value: layer.parallax ?? 1, min: 0, max: 2, step: 0.05, onCommit: (v) => patch({ parallax: v }), title: 'Parallax' });
+  out.push(row('Parallax', 'How much camera moves affect this layer: 0 = pinned to the screen, 1 = moves with the stage, less than 1 = far away', pr, prn));
+  if (layer.kind === 'cel' || layer.kind === 'vector') {
+    const step = layer.step || 2;
+    out.push(row('Cadence', 'How often drawings change. “On twos” = a new drawing every 2 frames.',
+      selectInput({ key: 'l-step', value: step, options: CADENCE, onCommit: (v) => patch({ step: Number(v) }) })));
+    out.push(note(`On ${['', 'ones', 'twos', 'threes'][step] || `${step}s`} = a new drawing every ${step} frame${step > 1 ? 's' : ''} — ${Math.round((fps / step) * 10) / 10} drawings a second at ${fps} fps.`));
+  }
+  if (layer.kind !== 'vector') {
+    out.push(row('Fit', 'How the picture is sized to the frame',
+      selectInput({ key: 'l-fit', value: layer.fit || 'cover', options: FITS, onCommit: (v) => patch({ fit: v }) })));
+  }
+  const [ax, ay] = layer.anchor || [0.5, 0.5];
+  const setAnchor = (a) => patch({ anchor: a });
+  out.push(row('Anchor', 'The pivot the layer turns and scales around, 0 to 1 across the picture (0.5, 0.5 = center; 0.5, 1 = feet)',
+    numInput({ key: 'l-ax', value: ax, step: 0.05, min: 0, max: 1, onCommit: (v) => setAnchor([v, layer.anchor?.[1] ?? 0.5]), title: 'Anchor X' }),
+    numInput({ key: 'l-ay', value: ay, step: 0.05, min: 0, max: 1, onCommit: (v) => setAnchor([layer.anchor?.[0] ?? 0.5, v]), title: 'Anchor Y' }),
+    btn('Center', () => setAnchor([0.5, 0.5]), 'sp-mini'), btn('Feet', () => setAnchor([0.5, 1]), 'sp-mini')));
+  return out;
+}
+
+function effects(kit, layer) {
+  const list = layer.effects || [];
+  const shot = kit.shot();
+  const f = kit.frame();
+  const save = (next, msg) => kit.patchLayer(layer, { effects: next }, msg);
+  const rows = list.map((e, i) => el('div', { class: 'sp-effect' },
+    e.type === 'shake'
+      ? el('span', {}, el('b', {}, 'Shake'), ` ±${fmt(e.amplitude)} px · ${fmt(e.frequency)} per second · frames ${e.start ?? 0}–${e.end ?? shot.duration}`)
+      : el('span', {}, el('b', {}, 'Flash'), ` at frame ${e.f} for ${e.frames} frames `, el('i', { class: 'sp-swatch', style: { background: e.color || '#fff' } })),
+    el('button', { type: 'button', class: 'sp-ib', title: 'Remove this effect', 'aria-label': 'Remove effect', onclick: () => save(list.filter((_, j) => j !== i)) }, '×')));
+  let type = 'shake';
+  const sel = selectInput({ key: 'fx-type', value: type, options: [['shake', 'Shake — rumble the layer'], ['flash', 'Flash — a burst of color over the layer']], onCommit: (v) => { type = v; shakeBox.hidden = v !== 'shake'; flashBox.hidden = v !== 'flash'; } });
+  const num = (key, value, extra = {}) => numInput({ key, value, step: 'any', ...extra, onCommit: () => {}, title: extra.title });
+  const amp = num('fx-amp', 8, { title: 'Amplitude: how far it moves, in pixels' }), frq = num('fx-frq', 6, { title: 'Frequency: wobbles per second' });
+  const st = num('fx-start', f, { title: 'First frame' }), en = num('fx-end', Math.min(shot.duration, f + 12), { title: 'Last frame (not included)' });
+  const ff = num('fx-f', f, { title: 'Frame the flash starts on' }), fl = num('fx-frames', 6, { title: 'How many frames the flash fades over' });
+  const color = el('input', { type: 'color', value: '#ffffff', title: 'Flash color', 'aria-label': 'Flash color' });
+  const shakeBox = el('div', { class: 'sp-fx' }, row('Strength', 'Amplitude in pixels, and wobbles per second', amp, frq), row('Frames', 'From this frame up to (not including) this one', st, en));
+  const flashBox = el('div', { class: 'sp-fx', hidden: true }, row('Starts at', 'Frame number and how many frames it fades over', ff, fl), row('Color', '', color));
+  const add = () => {
+    const n = (i) => parseFloat(i.value);
+    const e = type === 'shake'
+      ? { type: 'shake', amplitude: n(amp), frequency: n(frq), start: Math.round(n(st)), end: Math.round(n(en)) }
+      : { type: 'flash', f: Math.round(n(ff)), frames: Math.max(1, Math.round(n(fl))), color: color.value };
+    if (Object.values(e).some((v) => typeof v === 'number' && !Number.isFinite(v))) { kit.ctx.toast('Fill in every number first', 'warn'); return; }
+    save([...list, e], `${type === 'shake' ? 'Shake' : 'Flash'} added`);
+  };
+  return [list.length ? el('div', { class: 'sp-effects' }, rows) : note('No effects yet. Shake rumbles a layer (impacts, engines); flash lights it up for a few frames.'),
+    row('Add', '', sel), shakeBox, flashBox, el('div', { class: 'sp-actions' }, btn('Add effect', add, 'primary'))];
+}
+
+function cycle(kit, layer) {
+  const shot = kit.shot(), c = layer.cycle;
+  const s = numInput({ key: 'cy-start', value: c?.start ?? 0, step: 1, min: 0, onCommit: () => {}, title: 'First frame of the loop' });
+  const e = numInput({ key: 'cy-end', value: c?.end ?? 8, step: 1, min: 1, onCommit: () => {}, title: 'The loop stops before this frame' });
+  const u = numInput({ key: 'cy-until', value: c?.until ?? shot.duration, step: 1, min: 1, onCommit: () => {}, title: 'Keep repeating until this frame' });
+  const apply = () => {
+    const v = { start: Math.round(+s.value), end: Math.round(+e.value), until: Math.round(+u.value) };
+    if (!(v.end > v.start)) { kit.ctx.toast('The loop needs to end after it starts', 'warn'); return; }
+    kit.patchLayer(layer, { cycle: v }, 'Drawing loop set');
+  };
+  return [
+    note('Repeat a few drawings over and over — a blink or a walk loop. Frames from the loop’s end up to “until” replay the drawings from start to end.'),
+    row('Loop frames', 'First frame, and the frame it stops before', s, e),
+    row('Repeat until', 'The last frame the loop keeps playing to', u),
+    el('div', { class: 'sp-actions' }, c ? btn('Clear loop', () => kit.patchLayer(layer, { cycle: null }, 'Loop cleared'), 'ghost') : null, btn(c ? 'Update loop' : 'Set loop', apply, 'primary'))];
+}
+
+function image(kit, layer) {
+  const file = el('input', { type: 'file', accept: 'image/*', hidden: true, 'aria-label': 'Choose an image' });
+  file.addEventListener('change', async () => {
+    const f = file.files[0];
+    file.value = '';
+    if (!f) return;
+    try {
+      const r = await kit.api.post('/api/blobs', await pngBlob(f));
+      await kit.patchLayer(layer, { blob: r.blob }, 'Image set');
+    } catch (e) { kit.ctx.toast(e.message, 'error'); }
+  });
+  const hist = (layer.history || []).slice(-6).reverse();
+  return [
+    layer.blob ? el('img', { class: 'sp-thumb', src: `/blobs/${layer.blob}.png`, alt: `${layer.name} image` }) : note(layer.kind === 'background' ? 'No painted background yet. Use “Paint background” under Shot, or upload a picture.' : 'No picture yet.'),
+    el('div', { class: 'sp-actions' }, btn(layer.blob ? 'Replace image…' : 'Upload image…', () => file.click(), 'primary'),
+      layer.blob ? btn('Remove', () => kit.patchLayer(layer, { blob: null }, 'Image removed'), 'ghost danger') : null, file),
+    hist.length ? el('div', { class: 'sp-hist' }, el('small', {}, 'Earlier versions — click to bring one back'),
+      el('div', { class: 'sp-hist-row' }, hist.map((h) => el('button', { type: 'button', class: 'sp-hist-b', title: 'Use this earlier version', onclick: () => kit.patchLayer(layer, { blob: h }, 'Earlier version restored') },
+        el('img', { src: `/blobs/${h}.png`, alt: 'Earlier version' }))))) : null,
+  ];
+}
+
+export function layerInspector(kit) {
+  const layer = kit.layer();
+  if (!layer) return section('layer', 'Selected layer', '', note('Pick a layer in the list above to change how it looks and moves.'));
+  const sub = (id, title, body, open = false) => section(`layer-${id}`, title, '', body, { open, cls: 'sp-sub' });
+  const kids = [sub('look', 'Look', look(kit, layer), true), sub('motion', 'Motion (keyframes)', motion(kit, layer), true)];
+  if (layer.kind === 'vector') kids.push(sub('shapes', `Shapes (${(layer.shapes || []).length})`, shapesEditor(kit, layer), true));
+  if (['background', 'image', 'guide'].includes(layer.kind)) kids.push(sub('image', 'Picture', image(kit, layer), true));
+  kids.push(sub('effects', `Effects (${(layer.effects || []).length})`, effects(kit, layer)));
+  if (layer.kind === 'cel') kids.push(sub('cycle', `Drawing loop${layer.cycle ? ' (on)' : ''}`, cycle(kit, layer)));
+  return section('layer', `Layer · ${layer.name}`, KIND_NAME[layer.kind] || layer.kind, el('div', { class: 'sp-groups' }, kids));
+}

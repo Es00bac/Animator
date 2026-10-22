@@ -1,0 +1,445 @@
+"""Director sessions: the person's conversation with a Claude Code or Codex agent that runs the studio through MCP.
+
+Every message runs one headless CLI turn (`claude -p ...` or `codex exec ...`) on the person's own subscription: API-key
+variables are removed from the child's environment, the agent can only use the studio's MCP tools, and the CLI's own
+session is resumed on the next message. Sessions live in the "directors" collection ({id, backend, title, project_id,
+shot_id, session_ref, state, messages, created, updated}); each message and state change is also published as a
+`director.message` / `director.state` event, and the agent's chip is kept current with `studio.agent_status`.
+"""
+
+import json
+import os
+import re
+import shlex
+import signal
+import subprocess
+import threading
+import uuid
+from collections import deque
+from pathlib import Path
+
+from . import config
+from .mcp import server_spec
+from .store import new_id, now
+from .studio import StudioError
+
+PROMPT_FILE = Path(__file__).with_name("director_prompt.md")
+BACKENDS = ("claude", "codex")
+MAX_MESSAGES = 1500
+# Variables a director must not inherit: API billing, and another Claude Code session's identity.
+API_KEYS = {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY"}
+DROP = {
+    "claude": API_KEYS | {"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDECODE",
+                          "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_EXECPATH",
+                          "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_CODE_SESSION_ATTENDED",
+                          "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_SSE_PORT", "CLAUDE_PID"},
+    "codex": API_KEYS,
+}
+# A director works only through the studio's tools: no shell, files, web or sub-agents.
+CLAUDE_DENY = "Bash,Edit,MultiEdit,Write,NotebookEdit,Read,Glob,Grep,WebFetch,WebSearch,Task,Agent"
+CODEX_OFF = ("multi_agent", "shell_tool", "unified_exec", "apps", "plugins", "browser_use", "computer_use",
+             "image_generation", "view_image", "in_app_browser")
+
+
+def argv_of(cmd) -> list:
+    """A command setting may be a string (split like a shell would) or a list."""
+    return list(cmd) if isinstance(cmd, (list, tuple)) else shlex.split(str(cmd))
+
+
+def toml(v) -> str:
+    """A TOML value for `codex -c key=value`."""
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (int, float)):
+        return repr(v)
+    if isinstance(v, (list, tuple)):
+        return "[" + ",".join(toml(x) for x in v) + "]"
+    if isinstance(v, dict):
+        return "{" + ",".join(f"{k}={toml(x)}" for k, x in v.items()) + "}"
+    return json.dumps(str(v), ensure_ascii=False)
+
+
+def compact(v, depth=0):
+    """Shrink a tool input for storage: long strings and lists are cut."""
+    if isinstance(v, str):
+        return v if len(v) <= 240 else v[:239] + "…"
+    if isinstance(v, (list, tuple)):
+        return [compact(x, depth + 1) for x in v[:12]] + ([f"…(+{len(v) - 12} more)"] if len(v) > 12 else [])
+    if isinstance(v, dict):
+        return {k: compact(x, depth + 1) for k, x in list(v.items())[:24]} if depth < 4 else "{…}"
+    return v
+
+
+def is_blob(v) -> bool:
+    return isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v) is not None
+
+
+def brief(inp: dict) -> str:
+    s = ", ".join(f"{k}={v[:8] + '…' if is_blob(v) else v}" for k, v in inp.items() if isinstance(v, (str, int, float, bool)))
+    return s if len(s) <= 140 else s[:139] + "…"
+
+
+def hint(backend: str, text: str) -> str:
+    low = text.lower()
+    if any(w in low for w in ("login", "log in", "logged in", "authenticat", "unauthorized")):
+        return f" Run `{'claude' if backend == 'claude' else 'codex login'}` in a terminal and sign in with your subscription."
+    if "usage limit" in low or "rate limit" in low or "limit reached" in low:
+        return " The subscription's usage limit was reached: wait for it to reset, or ask for fewer images and turns."
+    return ""
+
+
+def text_of(content) -> str:
+    if isinstance(content, str):
+        return content
+    return " ".join(b.get("text", "") for b in content or [] if isinstance(b, dict) and b.get("type") == "text")
+
+
+class Run:
+    def __init__(self):
+        self.proc = None
+        self.thread = None
+        self.stopping = False
+
+
+class Stream:
+    """Turns one backend's JSONL events into director messages."""
+
+    def __init__(self, mgr, did):
+        self.mgr, self.did = mgr, did
+        self.finished = False  # the backend reported a normal end of turn
+        self.error = self.last_error = None
+        self.tools = {}        # tool_use id -> tool name
+
+    def say(self, text):
+        if text.strip():
+            self.mgr._add(self.did, "assistant", text.strip())
+
+    def tool(self, name, inp, uid=None):
+        name = str(name or "tool").removeprefix("mcp__animator__")
+        if uid:
+            self.tools[uid] = name
+        inp = inp if isinstance(inp, dict) else {"value": inp}
+        # an image the director looks at is attached as `blob`, so the interface can show it
+        self.mgr._add(self.did, "tool", brief(inp), tool=name, input=compact(inp), blob=inp.get("blob") if is_blob(inp.get("blob")) else None)
+
+    def failed(self, name, text):
+        self.mgr._add(self.did, "tool", f"failed: {' '.join(str(text).split())[:240]}", tool=name)
+
+
+class ClaudeStream(Stream):
+    """`claude -p --output-format stream-json --verbose`: system init, assistant/user messages, a final result."""
+
+    def feed(self, ev):
+        t = ev.get("type")
+        if t == "system" and ev.get("subtype") == "init":
+            fields = {"session_started": True}
+            if ev.get("session_id"):
+                fields["session_ref"] = ev["session_id"]
+            self.mgr._patch(self.did, **fields)
+            bad = [s.get("name") for s in ev.get("mcp_servers") or [] if s.get("status") in ("failed", "error", "needs-auth")]
+            if bad:
+                self.mgr._add(self.did, "system", f"The studio tools did not connect ({', '.join(map(str, bad))}), so "
+                              "the director cannot work. Check the studio log in the data folder.")
+        elif t == "assistant" and not ev.get("parent_tool_use_id"):
+            for b in (ev.get("message") or {}).get("content") or []:
+                if b.get("type") == "text":
+                    self.say(b.get("text", ""))
+                elif b.get("type") == "tool_use":
+                    self.tool(b.get("name"), b.get("input"), b.get("id"))
+        elif t == "user" and isinstance((ev.get("message") or {}).get("content"), list):
+            for b in ev["message"]["content"]:
+                if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("is_error"):
+                    self.failed(self.tools.get(b.get("tool_use_id"), "tool"), text_of(b.get("content")))
+        elif t == "result":
+            self.finished = True
+            if ev.get("is_error") or str(ev.get("subtype", "")).startswith("error"):
+                self.error = str(ev.get("result") or "; ".join(map(str, ev.get("errors") or [])) or
+                                 ev.get("subtype") or "Claude Code reported an error.")
+                if "No conversation found" in self.error:
+                    self.mgr._patch(self.did, session_ref=str(uuid.uuid4()), session_started=False)
+                    self.error += " A fresh session will start with your next message."
+                elif "already in use" in self.error:
+                    self.mgr._patch(self.did, session_started=True)
+                    self.error += " Send your message again."
+
+
+class CodexStream(Stream):
+    """`codex exec --json`: thread.started, item.started/completed (agent_message, mcp_tool_call), turn.completed."""
+
+    def __init__(self, mgr, did):
+        super().__init__(mgr, did)
+        self.seen = set()
+
+    def feed(self, ev):
+        t, item = ev.get("type"), ev.get("item") or {}
+        if t == "thread.started" and ev.get("thread_id"):
+            self.mgr._patch(self.did, session_ref=ev["thread_id"], session_started=True)
+        elif t == "item.completed" and item.get("type") == "agent_message":
+            self.say(item.get("text", ""))
+        elif t in ("item.started", "item.completed") and item.get("type") in ("mcp_tool_call", "command_execution"):
+            mcp = item.get("type") == "mcp_tool_call"
+            name = item.get("tool") if mcp else "shell"
+            if item.get("id") not in self.seen:
+                self.seen.add(item.get("id"))
+                self.tool(name, (item.get("arguments") or {}) if mcp else {"command": item.get("command")})
+            err = (item.get("error") or {}).get("message") if isinstance(item.get("error"), dict) else item.get("error")
+            if t == "item.completed" and (err or item.get("status") == "failed"):
+                self.failed(name, err or "the call failed")
+        elif t == "turn.completed":
+            self.finished = True
+        elif t == "turn.failed":
+            self.finished, self.error = True, str((ev.get("error") or {}).get("message") or "The turn failed.")
+        elif t == "error" and not str(ev.get("message", "")).startswith("Reconnecting"):
+            self.last_error = str(ev.get("message"))
+
+
+class DirectorManager:
+    def __init__(self, studio, url: str | None = None):
+        self.studio, self.store, self.bus = studio, studio.store, studio.bus
+        self.url = url  # how the agents' MCP servers reach this studio; default config.server_url() at launch
+        self.runs: dict = {}
+        studio.directors = self
+        for d in self.store.list("directors"):  # runs cut off by a restart
+            if d.get("state") == "working":
+                d["state"] = "idle"
+                d["messages"].append({"role": "system", "ts": now(), "text": "The studio restarted while this director "
+                                      "was working, so the run was interrupted. Send a message to continue."})
+                self.store.put("directors", d)
+
+    # Sessions ------------------------------------------------------------------------------------
+    @staticmethod
+    def agent_id(d: dict) -> str:
+        return f"{d['backend']}-{d['id'][-4:]}"
+
+    def get(self, did: str) -> dict:
+        d = self.studio._get("directors", did)
+        d["agent"] = self.agent_id(d)
+        return d
+
+    def list(self):
+        out = []
+        for d in sorted(self.store.list("directors"), key=lambda x: x["updated"], reverse=True):
+            last = d["messages"][-1] if d["messages"] else {}
+            out.append({**{k: d[k] for k in ("id", "backend", "title", "project_id", "shot_id", "state", "created", "updated")},
+                        "agent": self.agent_id(d), "message_count": len(d["messages"]),
+                        "preview": " ".join(str(last.get("text", "")).split())[:120]})
+        return out
+
+    def create(self, backend=None, title="", project_id=None, shot_id=None) -> dict:
+        backend = backend or self.studio.settings().get("director_backend") or "claude"
+        if backend not in BACKENDS:
+            raise StudioError(f"backend must be one of: {', '.join(BACKENDS)}")
+        d = {"id": new_id("dir"), "backend": backend, "title": (title or "").strip() or "New conversation",
+             "project_id": project_id, "shot_id": shot_id, "session_ref": str(uuid.uuid4()) if backend == "claude" else None,
+             "session_started": False, "state": "idle", "messages": []}
+        self.store.put("directors", d)
+        self._state(d["id"], "idle")
+        return self.get(d["id"])
+
+    def _patch(self, did: str, **fields) -> dict:
+        with self.studio.lock:
+            d = self.studio._get("directors", did)
+            d.update(fields)
+            return self.store.put("directors", d)
+
+    def _state(self, did: str, state: str, task: str = "") -> dict:
+        d = self._patch(did, state=state)
+        agent = self.agent_id(d)
+        self.studio.agent_status(agent, state, task or {"idle": "Waiting for you", "stopped": "Stopped"}.get(state, state),
+                                 kind=d["backend"])
+        self.bus.publish("director.state", f"{d['title']}: {state}", agent, director_id=did, state=state,
+                         backend=d["backend"], title=d["title"])
+        return d
+
+    def _add(self, did: str, role: str, text: str, **extra):
+        msg = {"role": role, "text": text, "ts": now(), **{k: v for k, v in extra.items() if v is not None}}
+        with self.studio.lock:
+            d = self.studio._get("directors", did)
+            d["messages"].append(msg)
+            del d["messages"][:-MAX_MESSAGES]
+            self.store.put("directors", d)
+        self.bus.publish("director.message", " ".join(text.split())[:160], "user" if role == "user" else self.agent_id(d),
+                         director_id=did, **{k: v for k, v in msg.items() if k != "ts"})
+
+    # Talking ---------------------------------------------------------------------------------------
+    def context_line(self, d: dict, ctx: dict | None) -> str:
+        ctx = ctx or {}
+        sel, bits = ctx.get("selection") or {}, []
+        for label, coll, key in (("project", "projects", "project_id"), ("shot", "shots", "shot_id")):
+            ident = ctx.get(key) or d.get(key)
+            if ident:
+                doc = self.store.get(coll, ident)
+                bits.append(f'{label} "{doc["name"]}" ({ident})' if doc else f"{label} {ident}")
+        if ctx.get("frame") is not None:
+            bits.append(f"frame {ctx['frame']}")
+        picked = [f"{label} {sel.get(camel) or sel.get(snake)}" for label, camel, snake in
+                  (("asset", "assetId", "asset_id"), ("cast member", "castId", "cast_id"), ("layer", "layerId", "layer_id"),
+                   ("job", "jobId", "job_id"), ("note", "noteId", "note_id")) if sel.get(camel) or sel.get(snake)]
+        if picked:
+            bits.append("selected " + ", ".join(picked))
+        return "[Studio context: " + ("; ".join(bits) or "nothing open") + "]"
+
+    def send(self, did: str, text: str, context: dict | None = None) -> dict:
+        text = (text or "").strip()
+        if not text:
+            raise StudioError("Say something to the director first.")
+        with self.studio.lock:
+            d = self.get(did)
+            limit = max(1, int(self.studio.settings().get("max_directors", 2)))
+            if d["state"] == "working":
+                raise StudioError("This director is still working. Wait for it, or stop it first.")
+            if sum(1 for x in self.store.list("directors") if x["state"] == "working") >= limit:
+                raise StudioError(f"{limit} director(s) are already working, which is the limit set in Settings. "
+                                  "Wait for one to finish or stop it.")
+            ctx = context if isinstance(context, dict) else {}
+            fields = {k: ctx[k] for k in ("project_id", "shot_id") if ctx.get(k)}
+            if d["title"] == "New conversation":
+                fields["title"] = " ".join(text.split())[:48]
+            self._patch(did, **fields)
+            prompt = f"{self.context_line(d, ctx)}\n\n{text}"
+            self._add(did, "user", text)
+            self._state(did, "working", "Working on: " + " ".join(text.split())[:60])
+            snapshot = self.get(did)
+            run = self.runs[did] = Run()
+        run.thread = threading.Thread(target=self._run, args=(did, prompt, run), name=f"director-{did}", daemon=True)
+        run.thread.start()
+        return snapshot
+
+    def stop(self, did: str) -> dict:
+        run = self.runs.get(did)
+        if run:
+            run.stopping = True
+            self._kill(run.proc)
+            if run.thread:
+                run.thread.join(6)
+        return self.get(did)
+
+    def shutdown(self):
+        runs = list(self.runs.values())
+        for run in runs:
+            run.stopping = True
+            self._kill(run.proc)
+        for run in runs:
+            if run.thread:
+                run.thread.join(3)
+
+    @staticmethod
+    def _kill(proc):
+        if proc is None or proc.poll() is not None:
+            return
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.killpg(proc.pid, sig)
+                proc.wait(3)
+                return
+            except subprocess.TimeoutExpired:
+                continue
+            except (ProcessLookupError, PermissionError):
+                return
+
+    # Running a turn ---------------------------------------------------------------------------------
+    def system_prompt(self, agent: str) -> str:
+        return PROMPT_FILE.read_text("utf-8").strip() + f"\n\nYour agent id in the studio is {agent}."
+
+    def command(self, d: dict) -> tuple:
+        """(argv, env, cwd) for one turn of this session."""
+        s = self.studio.settings()
+        agent = self.agent_id(d)
+        work = self.store.work_dir(f"director-{d['id']}")
+        spec = server_spec(agent, self.url or config.server_url(), home=self.store.root, instructions=False)
+        prompt, ref, model = self.system_prompt(agent), d.get("session_ref"), s.get("director_model")
+        env = {k: v for k, v in os.environ.items() if k not in DROP[d["backend"]]}
+        if d["backend"] == "claude":
+            cfg = work / "mcp.json"
+            cfg.write_text(json.dumps({"mcpServers": {"animator": {"type": "stdio", **spec}}}))
+            argv = argv_of(s["claude_command"]) + [
+                "-p", "--output-format", "stream-json", "--verbose",
+                "--mcp-config", str(cfg), "--strict-mcp-config",
+                "--allowedTools", "mcp__animator", "--disallowedTools", CLAUDE_DENY,
+                "--permission-mode", "dontAsk", "--disable-slash-commands",
+                "--append-system-prompt", prompt,
+                "--resume" if d.get("session_started") else "--session-id", ref]
+            if model:
+                argv += ["--model", model]
+            env.update(CLAUDE_CODE_DISABLE_CLAUDE_MDS="1", CLAUDE_CODE_DISABLE_AUTO_MEMORY="1")
+        else:
+            resume = bool(d.get("session_started") and ref)
+            argv = argv_of(s["codex_command"]) + ["exec"] + (["resume"] if resume else []) + [
+                "--json", "--skip-git-repo-check", "--ignore-user-config"]
+            for key, val in [("sandbox_mode", "read-only"), ("approval_policy", "never"), ("web_search", "disabled"),
+                             *((f"features.{f}", False) for f in CODEX_OFF), ("developer_instructions", prompt),
+                             ("mcp_servers.animator.command", spec["command"]), ("mcp_servers.animator.args", spec["args"]),
+                             ("mcp_servers.animator.env", spec["env"]),
+                             ("mcp_servers.animator.default_tools_approval_mode", "approve"),
+                             ("mcp_servers.animator.startup_timeout_sec", 30), ("mcp_servers.animator.tool_timeout_sec", 180)]:
+                argv += ["-c", f"{key}={toml(val)}"]
+            if model:
+                argv += ["-m", model]
+            argv += ([ref] if resume else []) + ["-"]
+        return argv, env, str(work)
+
+    def _run(self, did: str, prompt: str, run: Run):
+        try:
+            self._turn(did, prompt, run)
+        except Exception as e:  # noqa: BLE001 - never leave a session stuck in "working"
+            self._end(did, run, "error", f"The director run failed: {type(e).__name__}: {e}")
+
+    def _turn(self, did: str, prompt: str, run: Run):
+        d = self.get(did)
+        stream = (ClaudeStream if d["backend"] == "claude" else CodexStream)(self, did)
+        tail = deque(maxlen=25)
+        try:
+            argv, env, cwd = self.command(d)
+            proc = run.proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                               cwd=cwd, env=env, text=True, encoding="utf-8", errors="replace",
+                                               start_new_session=True)
+        except (OSError, ValueError) as e:
+            return self._end(did, run, "error", f"Could not start {d['backend']}: {e}. Check its command in Settings.")
+        def collect():
+            try:
+                tail.extend(x.rstrip() for x in proc.stderr)
+            except (OSError, ValueError):
+                pass
+
+        drain = threading.Thread(target=collect, daemon=True)
+        drain.start()
+        if run.stopping:
+            self._kill(proc)
+        try:
+            proc.stdin.write(prompt)
+            proc.stdin.close()
+        except OSError:
+            pass
+        noted = False
+        for line in proc.stdout:
+            try:
+                ev = json.loads(line)
+                if isinstance(ev, dict):
+                    stream.feed(ev)
+            except ValueError:
+                continue
+            except Exception as e:  # noqa: BLE001 - one odd event must not end the turn
+                if not noted:
+                    noted = True
+                    self._add(did, "system", f"Could not read part of the agent's output ({type(e).__name__}: {e}).")
+        code = proc.wait()
+        drain.join(2)
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            pipe.close()
+        stderr = " ".join(list(tail)[-6:])[-500:]
+        if run.stopping:
+            self._end(did, run, "stopped", "Stopped.")
+        elif stream.error or (code != 0 and not stream.finished):
+            detail = stream.error or f"{d['backend']} exited with code {code}. {stream.last_error or stderr}".strip()
+            self._end(did, run, "error", detail + hint(d["backend"], detail + stderr))
+        else:
+            self._end(did, run, "idle")
+
+    def _end(self, did: str, run: Run, state: str, note: str | None = None):
+        """Finish a turn. The run is forgotten before the session goes idle, so a quick next message is not confused."""
+        with self.studio.lock:
+            if self.runs.get(did) is run:
+                del self.runs[did]
+        if note:
+            self._add(did, "system", note)
+        self._state(did, state, (note or "")[:120] if state == "error" else "")

@@ -1,0 +1,146 @@
+# Directing the studio with agents
+
+The studio is operated by a *director* agent: Claude Code (default; it is the better animator and rigger) or Codex.
+The director never draws pixels. It calls the studio's **MCP tools** to build the library, stage shots, pose the
+mannequin, plan drawings and review; Codex image workers draw the pictures from the jobs it queues. Both agents run on
+the person's own subscriptions: nothing here uses an API key.
+
+```
+ person ─ Director tab ─► studio server ─► claude -p / codex exec ─► python3 -m animator mcp ─► studio HTTP API
+ person ─ Claude Code or Codex in a terminal ─────────────────────► python3 -m animator mcp ─► studio HTTP API
+```
+
+`python3 -m animator mcp` is a thin MCP server (JSON-RPC over stdio) that wraps the studio's HTTP API. Every request it
+sends carries `X-Animator-Agent: $ANIMATOR_AGENT`, so the Activity feed shows who did what. If the studio is not running
+it is started in the background (`python3 -m animator serve`, detached, logging to `<data>/server.log`) and the tool call
+waits up to 10 s for it. Environment: `ANIMATOR_URL` (default `http://127.0.0.1:8765`), `ANIMATOR_AGENT` (default
+`claude`), `ANIMATOR_HOME` (data directory), `ANIMATOR_INSTRUCTIONS=0` (omit the built-in usage hints).
+
+## From Claude Code in a terminal
+
+`.mcp.json` at the repo root registers the server, so any Claude Code session opened in this repo can direct the studio:
+
+```sh
+cd ~/work_space/Animator
+claude                      # approve the project MCP server "animator" the first time
+```
+
+Allow the tools once with `/permissions` (add `mcp__animator`) so it does not ask before every call, then talk to it:
+"Create Bob, a tall man in his thirties with short brown hair, and make his reference sheet." The server's usage hints
+load automatically; `studio_guide` returns the full director's guide. The config pins `PYTHONPATH` to this checkout; for
+another checkout run `python3 -m animator mcp-config` and paste the output.
+
+## From Codex in a terminal
+
+Add this to `~/.codex/config.toml` (or print it for the current checkout with `python3 -m animator mcp-config --codex`):
+
+```toml
+[mcp_servers.animator]
+command = "python3"
+args = ["-m", "animator", "mcp"]
+startup_timeout_sec = 30
+tool_timeout_sec = 180
+default_tools_approval_mode = "approve"
+
+[mcp_servers.animator.env]
+PYTHONPATH = "~/work_space/Animator"
+ANIMATOR_AGENT = "codex"
+```
+
+Check it with `codex mcp get animator`. Codex is a fine director for library work, review and planning; Claude is better
+at posing the rig, so prefer Claude for pose and animation passes.
+
+## From the Director tab
+
+The tab keeps conversations ("director sessions"). Each message you send runs one headless turn of the chosen CLI and
+resumes the same conversation next time. The studio stores sessions in the `directors` collection and publishes
+`director.message` / `director.state` events; the agent's chip shows idle / working / error / stopped. Messages carry a
+`[Studio context: ...]` line (open project, shot, frame, selection). **Stop** terminates the turn. At most `max_directors`
+(Settings, default 2) turns run at once; a session handles one message at a time.
+
+Settings used: `director_backend` (`claude` | `codex`), `director_model` (empty = the CLI's default; a lighter model such
+as `sonnet` saves plan quota), `claude_command`, `codex_command` (a string split like a shell would, or a list),
+`max_directors`. Only the person can change them.
+
+### What is run
+
+Claude Code, per turn (`--session-id <uuid>` on the first turn, `--resume <uuid>` after):
+
+```
+claude -p --output-format stream-json --verbose --mcp-config <data>/work/director-<id>/mcp.json --strict-mcp-config
+       --allowedTools mcp__animator --disallowedTools Bash,Edit,MultiEdit,Write,NotebookEdit,Read,Glob,Grep,WebFetch,WebSearch,Task,Agent
+       --permission-mode dontAsk --disable-slash-commands --append-system-prompt "<director_prompt.md + agent id>"
+       (--session-id <uuid> | --resume <uuid>) [--model <director_model>]        # prompt on stdin
+```
+
+`-p` with `stream-json` (which requires `--verbose`) gives one JSON event per line. `--mcp-config` plus
+`--strict-mcp-config` expose only the animator server, never the person's other servers. `--allowedTools mcp__animator`
+pre-approves every studio tool; `--permission-mode dontAsk` denies anything else without prompting (nobody can answer a
+prompt), and `--disallowedTools` takes shell, file, web and sub-agent tools out of the director's reach.
+`--disable-slash-commands` skips the skill catalogue (fewer tokens per turn). The working directory is `<data>/work/director-<id>`; the
+environment loses `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` (and OpenAI keys, cloud-provider switches and the parent
+Claude Code session's variables) and gains `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` / `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`.
+
+Codex, per turn (`exec resume <thread_id>` after the first; the prompt is read from stdin through `-`):
+
+```
+codex exec [resume <thread_id>] --json --skip-git-repo-check --ignore-user-config
+      -c sandbox_mode="read-only" -c approval_policy="never" -c web_search="disabled"
+      -c features.<multi_agent|shell_tool|unified_exec|apps|plugins|browser_use|computer_use|image_generation|view_image|in_app_browser>=false
+      -c developer_instructions="<director_prompt.md + agent id>"
+      -c mcp_servers.animator.command=... -c mcp_servers.animator.args=[...] -c mcp_servers.animator.env={...}
+      -c mcp_servers.animator.default_tools_approval_mode="approve" [-m <director_model>] -
+```
+
+`--json` prints events as JSONL (`thread.started`, `item.completed` agent messages, `mcp_tool_call` items, `turn.completed`
+/ `turn.failed`). `--ignore-user-config` keeps the person's own Codex plugins, MCP servers and model preference out of the
+director (set `director_model` to choose a model); with the shell, sub-agent, browser and image features off, the
+only things the director can do are the studio's MCP tools. `default_tools_approval_mode="approve"` stops Codex from
+waiting for approvals nobody can give. `OPENAI_API_KEY` / `CODEX_API_KEY` are removed from the environment.
+
+### When something goes wrong
+
+The session shows a system message with the CLI's own error. "Not logged in": run `claude` (or `codex login`) once in a
+terminal and sign in with the subscription account. "The studio tools did not connect": see `<data>/server.log` and run
+`python3 -m animator mcp` by hand. A Claude conversation the CLI no longer knows is replaced by a fresh one on the next
+message (the studio's own state is unaffected).
+
+## Tools
+
+56 tools; names are grouped by prefix, and each description teaches its conventions (rig angles, cheap motion before
+drawn motion, "always `render_guide` before drawing", "references must be approved before use", review policy).
+
+| Group | Tools |
+|---|---|
+| Studio | `studio_overview`, `studio_guide`, `say`, `set_status`, `settings_get` |
+| Library | `library_list`, `library_get`, `library_create`, `library_update`, `request_sheet`, `create_composite`, `create_variant` |
+| Projects, shots | `project_list`, `project_create`, `project_update`, `shot_create`, `shot_get`, `shot_update` |
+| Cast, rig | `cast_add`, `cast_remove`, `pose_set`, `pose_preset`, `pose_delete`, `pose_walk`, `pose_get`, `rig_info` |
+| Cameras, blocks | `camera3d_key`, `camera_key`, `camera_key_delete`, `object_add`, `object_update`, `object_delete` |
+| Layers | `layer_add`, `layer_update`, `layer_delete`, `layer_key`, `layer_key_delete` |
+| Drawing | `draw_key`, `plan_inbetweens`, `paint_background` |
+| Jobs, review | `jobs_list`, `job_get`, `review_queue`, `job_approve`, `job_reject`, `job_redraw`, `job_cancel`, `job_retry` |
+| Notes | `notes_list`, `note_add`, `note_reply`, `note_resolve` |
+| Seeing, output | `render_guide`, `render_frame`, `view_image` (PNG as MCP image content, at most 1024 px wide), `export_shot` |
+
+List results are digests (jobs and assets without prompts or history) and failures come back as `isError` results with the
+studio's own message. Agents cannot delete library items or shots or change settings; the review policy decides whether an
+agent may approve an image (`review_queue` shows `you_may_approve`); when it may not, the agent leaves a note instead.
+
+## Command line
+
+```
+python3 -m animator serve [--host H] [--port N] [--data DIR]   run the studio (writes <data>/server.pid)
+python3 -m animator mcp                                          MCP server on stdio
+python3 -m animator status | assets [kind] | jobs [status]       what is going on
+python3 -m animator approve JOB | reject JOB [note...] [--regenerate]
+python3 -m animator export SHOT [--format mp4|png] [--mode final|animatic] [--no-wait]
+python3 -m animator mcp-config [--codex]                         config snippets for this checkout
+```
+
+## Limits
+
+- Replies appear when each message completes (no token streaming); the CLI's usage limits apply to every turn.
+- The Claude and Codex event parsers are tested against fake CLIs that emit the documented stream formats
+  (`tests/fake_claude.py`); no test ever starts a model turn.
+- Directors do not poll for finished images; they queue work, say what is waiting and stop. Ask them to check the queue.

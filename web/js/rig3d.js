@@ -192,7 +192,9 @@ export const focalPx = (cam, H) => (H / 2) / Math.tan(rad(cam.fov ?? 35) / 2);
 export const COLORS = { center: [138, 143, 152], left: [59, 123, 217], right: [217, 72, 59] };
 
 // Draw mannequins of the given cast ids (all when null) as seen from `cam` into a W×H area of a
-// 2D canvas context. opts: {alpha=1, ghost=false, highlight=castId, frame=f override per cast}.
+// 2D canvas context. opts: {alpha=1, ghost=false, highlight=castId, frame=f override per cast,
+// outline=edgeWidth (darker edge around every part, like the pose guide), interleave(sortedParts) ->
+// [{at, draw(g)}] (extra drawables, e.g. layout blocks, painted after `at` parts so they can hide a figure)}.
 export function drawMannequins(g, rig, shot, f, castIds, W, H, opts = {}) {
   const cam = opts.camera || cameraAt(shot, f);
   const basis = cameraBasis(cam);
@@ -219,20 +221,35 @@ export function drawMannequins(g, rig, shot, f, castIds, W, H, opts = {}) {
   }
   drawn.sort((p, q) => q.depth - p.depth);
   const alpha = opts.alpha ?? 1;
-  for (const d of drawn) {
+  const extras = opts.interleave ? opts.interleave(drawn).slice().sort((p, q) => p.at - q.at) : [];
+  let ex = 0;
+  for (let i = 0; i <= drawn.length; i++) {
+    while (ex < extras.length && (extras[ex].at <= i || i === drawn.length)) extras[ex++].draw(g);
+    const d = drawn[i];
+    if (!d) break;
     let [r, gr, bl] = COLORS[d.b.side];
     if (opts.ghost) { const m = (r + gr + bl) / 3; r = (r + m) / 2; gr = (gr + m) / 2; bl = (bl + m) / 2; }
     const shade = Math.max(0.75, Math.min(1.1, 1.25 - d.depth * 0.06));
     const hl = opts.highlight && d.cast.id === opts.highlight;
     const col = `rgba(${Math.min(255, r * shade) | 0},${Math.min(255, gr * shade) | 0},${Math.min(255, bl * shade) | 0},${alpha})`;
+    const ew = opts.outline === true ? 1 : +opts.outline || 0;
+    const edge = `rgba(${(r * shade * 0.55) | 0},${(gr * shade * 0.55) | 0},${(bl * shade * 0.55) | 0},${alpha})`;
     g.save();
     if (d.b.kind === 'bone') {
+      if (ew) {
+        g.strokeStyle = edge; g.lineCap = 'round'; g.lineWidth = Math.max(1.5, d.r * 2) + 2 * ew;
+        g.beginPath(); g.moveTo(d.pa[0], d.pa[1]); g.lineTo(d.pb[0], d.pb[1]); g.stroke();
+      }
       g.strokeStyle = col;
       g.lineCap = 'round';
       g.lineWidth = Math.max(1.5, d.r * 2);
       g.beginPath(); g.moveTo(d.pa[0], d.pa[1]); g.lineTo(d.pb[0], d.pb[1]); g.stroke();
       if (hl) { g.strokeStyle = `rgba(255,200,0,${0.5 * alpha})`; g.lineWidth = 1.5; g.stroke(); }
     } else {
+      if (ew) {
+        g.fillStyle = edge;
+        g.beginPath(); g.ellipse(d.pc[0], d.pc[1], Math.max(2, d.r) + ew, Math.max(2, d.ry) + ew, 0, 0, Math.PI * 2); g.fill();
+      }
       g.fillStyle = col;
       g.beginPath(); g.ellipse(d.pc[0], d.pc[1], Math.max(2, d.r), Math.max(2, d.ry), 0, 0, Math.PI * 2); g.fill();
       // Face disc and nose toward the facing direction.

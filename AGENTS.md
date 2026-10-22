@@ -1,0 +1,39 @@
+# Animator — agent and contributor rules
+
+Animator is an agent-operated animation studio: a localhost Python server (`animator/`),
+a browser interface (`web/`), an MCP server that lets Claude Code or Codex direct it, and Codex
+`app-server` image workers. Read `docs/design.md` (model and math contract) and `docs/agents.md`
+(directing the studio) before changing anything.
+
+## Source of truth
+- Hub: `qinda:~/git/Animator.git`. Fetch and fast-forward before laptop work; keep uncommitted
+  work; push finished work to the hub.
+- Software is installed only through Portage. Runtime needs: Python 3 with numpy and Pillow,
+  ffmpeg, Codex CLI, Claude Code CLI. No pip/npm, no CDN scripts, no vendored binaries; the
+  browser code is vanilla ES modules.
+
+## Quota and safety
+- Every generated image counts against the person's ChatGPT plan; every director turn counts
+  against their Claude/ChatGPT plan. Tests must never start a model turn: use
+  `tests/fake_codex.py` and `tests/fake_claude.py`.
+- Never read, copy or log credentials. Child processes drop `OPENAI_API_KEY`, `CODEX_API_KEY`,
+  `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` so subscriptions, never API billing, are used.
+- Codex image workers get no shell, no sub-agents and refuse every approval request.
+- The person owns limits, models and the review policy; agents cannot change them via the API.
+
+## Production invariants
+- Approved images are immutable content-addressed PNG blobs. A job freezes its prompt and the
+  exact blob hashes when it is queued. Rejected images never become references or endpoints.
+- A drawing whose endpoints lack approved pixels must not run. Hero views precede other views;
+  composites wait for their parts.
+- Do not claim the model's consistency is guaranteed; references and guides improve it.
+- `animator/rig.py` and `web/js/rig3d.js` implement the same math, as do `animator/compose.py`
+  and `web/js/compositor.js`. Change both sides together and follow `docs/design.md`.
+
+## Verify
+```sh
+python3 -m unittest discover -s tests -v
+python3 -m animator serve --port 8765        # then open http://127.0.0.1:8765
+```
+Before reporting interface work, look at a headless screenshot:
+`/opt/qindafox/firefox --headless --new-instance --profile "$(mktemp -d)" --window-size 1600,1000 --screenshot out.png http://127.0.0.1:8765/`.

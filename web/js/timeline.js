@@ -1,0 +1,330 @@
+// Timeline / x-sheet footer: transport, ruler, camera rows and one row per layer. Rows are painted on a
+// single canvas (timeline-draw.js); the row headers are ordinary buttons so they stay accessible.
+import { el } from './ui.js';
+import { createTimelineActions, legendNode } from './timeline-actions.js';
+import { drawTimeline, readTheme } from './timeline-draw.js';
+import { icon } from './timeline-icons.js';
+import { Geo, HEAD_W, KIND_LABEL, PAD, RULER_H, buildModel, cadenceHint, cadenceName, describe, hitTest } from './timeline-model.js';
+import { closeMenu, hideTip, showMenu, showTip, togglePopover } from './timeline-pop.js';
+
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const load = (k, d) => { try { const v = localStorage.getItem(`animator.tl.${k}`); return v === null ? d : JSON.parse(v); } catch { return d; } };
+const save = (k, v) => { try { localStorage.setItem(`animator.tl.${k}`, JSON.stringify(v)); } catch { /* private mode */ } };
+
+export function mount(container, ctx) {
+  const act = createTimelineActions(ctx);
+  const geo = new Geo();
+  let M = buildModel({ shot: null });
+  const S = {
+    geo, frame: 0, fps: 24, notes: [], noteHits: [], hover: null, selectedNote: null,
+    get M() { return M; },
+    isSelected: (r) => !!r.layer && (ctx.state.selection.layerId === r.id || (!ctx.state.selection.layerId && !!r.cast && r.cast.id === ctx.state.selection.castId)),
+  };
+  let loop = load('loop', true), autoFit = true, theme = null, raf = 0, animTimer = 0, scrub = null, dpr = 1;
+
+  // Transport -------------------------------------------------------------------------------------------
+  const tbtn = (name, title, onclick, cls = '') => el('button', { type: 'button', class: `tl-btn ${cls}`.trim(), title, 'aria-label': title, onclick, onmousedown: (e) => e.preventDefault() }, icon(name));
+  const playBtn = tbtn('play', 'Play (Space)', () => togglePlay(), 'play');
+  const loopBtn = tbtn('loop', 'Loop playback', () => { loop = !loop; save('loop', loop); syncTransport(); }, 'toggle');
+  const timecode = el('div', { class: 'tl-time', title: 'Frame · seconds into the shot / shot length @ frames per second' });
+  const selBox = el('div', { class: 'tl-sel' });
+  const zoomOut = tbtn('minus', 'Zoom out (Ctrl + wheel)', () => zoomBy(1 / 1.4));
+  const zoomIn = tbtn('plus', 'Zoom in (Ctrl + wheel)', () => zoomBy(1.4));
+  const zoomFit = tbtn('fit', 'Fit the whole shot', () => { autoFit = true; fit(); });
+  const legendBtn = tbtn('help', 'What the colors and shapes mean', () => togglePopover(legendNode(), legendBtn), 'legend');
+  legendBtn.append(el('span', {}, 'Legend'));
+  const bar = el('div', { class: 'tl-bar' },
+    el('div', { class: 'tl-transport' },
+      tbtn('first', 'Jump to the first frame (Home)', () => ctx.setFrame(0)),
+      tbtn('prev', 'Back one frame (← or ,)', () => step(-1)),
+      playBtn,
+      tbtn('next', 'Forward one frame (→ or .)', () => step(1)),
+      tbtn('last', 'Jump to the last frame (End)', () => ctx.setFrame(1e9)),
+      loopBtn),
+    timecode, selBox, el('span', { class: 'tl-spacer' }), legendBtn, el('div', { class: 'tl-zoom' }, zoomOut, zoomIn, zoomFit));
+
+  // Layout -------------------------------------------------------------------------------------------------
+  const heads = el('div', { class: 'tl-heads-inner' });
+  const headClip = el('div', { class: 'tl-heads-clip' }, heads);
+  const side = el('div', { class: 'tl-side' }, el('div', { class: 'tl-corner' }, el('span', {}, 'Layers'), el('em', {}, 'top first')), headClip);
+  const canvas = el('canvas', { class: 'tl-canvas', tabindex: '-1' });
+  const sizer = el('div', { class: 'tl-sizer' }, canvas);
+  const scroller = el('div', { class: 'tl-scroller' }, sizer);
+  const empty = el('div', { class: 'tl-empty' }, 'Open a shot to see its timeline.');
+  const main = el('div', { class: 'tl-main' }, side, scroller, empty);
+  side.style.width = `${HEAD_W}px`;
+  container.replaceChildren(el('div', { class: 'tl-root' }, bar, main));
+  const g = canvas.getContext('2d');
+
+  // Model, sizes and painting -----------------------------------------------------------------------------
+  function rebuild() {
+    const shot = ctx.state.shot;
+    M = buildModel(ctx.state);
+    S.notes = ctx.state.notes || [];
+    S.fps = shot?.fps || 24;
+    geo.duration = shot?.duration || 0;
+    main.classList.toggle('none', !shot);
+    buildHeads();
+    layout();
+    syncSelection();
+    syncTransport();
+    keepAnimating();
+  }
+
+  function layout() {
+    geo.viewW = scroller.clientWidth; geo.viewH = scroller.clientHeight;
+    dpr = window.devicePixelRatio || 1;
+    if (autoFit) geo.ppf = clamp(geo.fitPpf, 1.5, 60);
+    sizer.style.width = `${geo.totalW}px`; sizer.style.height = `${RULER_H + M.total}px`;
+    const w = Math.max(1, geo.viewW), h = Math.max(1, geo.viewH);
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+      canvas.style.width = `${w}px`; canvas.style.height = `${h}px`;
+    }
+    headClip.style.bottom = `${scroller.offsetHeight - scroller.clientHeight}px`;
+    onScroll();
+  }
+
+  function onScroll() {
+    geo.scrollX = scroller.scrollLeft; geo.scrollY = scroller.scrollTop;
+    heads.style.transform = `translateY(${-geo.scrollY}px)`;
+    draw();
+  }
+
+  function draw() { if (!raf) raf = requestAnimationFrame(paint); }
+  function paint() {
+    raf = 0;
+    if (!geo.viewW || !container.offsetParent) return;
+    if (!theme) theme = readTheme(canvas);
+    S.frame = ctx.state.frame; S.selectedNote = ctx.state.selection.noteId;
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (ctx.state.shot) drawTimeline(g, S, theme, performance.now());
+    else g.clearRect(0, 0, geo.viewW, geo.viewH);
+  }
+
+  // Pulsing cells for drawings that are being made right now (about 9 frames a second).
+  function keepAnimating() {
+    const running = M.rows.some((r) => r.drawings?.some((d) => d.status === 'running') || r.job?.status === 'running');
+    if (running && !animTimer) animTimer = setInterval(() => { if (!document.hidden) draw(); }, 110);
+    if (!running && animTimer) { clearInterval(animTimer); animTimer = 0; }
+  }
+
+  function zoomTo(ppf, anchorX, anchorFrame) {
+    geo.ppf = clamp(ppf, geo.fitPpf, 60);
+    autoFit = geo.ppf <= geo.fitPpf * 1.001;
+    sizer.style.width = `${geo.totalW}px`;
+    scroller.scrollLeft = PAD + anchorFrame * geo.ppf - anchorX;
+    onScroll();
+  }
+  const zoomBy = (k) => { const cx = geo.viewW / 2; zoomTo(geo.ppf * k, cx, (cx + geo.scrollX - PAD) / geo.ppf); };
+  function fit() { layout(); scroller.scrollLeft = 0; onScroll(); }
+
+  scroller.addEventListener('scroll', onScroll, { passive: true });
+  new ResizeObserver(() => { layout(); }).observe(scroller);
+  scroller.addEventListener('wheel', (e) => {
+    if (e.ctrlKey) {
+      e.preventDefault();
+      const mx = e.clientX - scroller.getBoundingClientRect().left;
+      zoomTo(geo.ppf * Math.exp(-e.deltaY * (e.deltaMode ? 0.05 : 0.0025)), mx, (mx + geo.scrollX - PAD) / geo.ppf);
+    } else if (!e.shiftKey && !e.deltaX && scroller.scrollHeight <= scroller.clientHeight + 1) {
+      scroller.scrollLeft += e.deltaY * (e.deltaMode ? 20 : 1);   // a plain wheel pans sideways when rows fit
+      e.preventDefault();
+    }
+  }, { passive: false });
+
+  // Row headers ------------------------------------------------------------------------------------------------
+  function selectRow(row) {
+    if (!row.layer) return;
+    if (ctx.state.selection.layerId !== row.id) ctx.select('layerId', row.id);
+    if (row.cast && ctx.state.selection.castId !== row.cast.id) ctx.select('castId', row.cast.id);
+  }
+
+  function cadenceMenu(row, anchor) {
+    const r = anchor.getBoundingClientRect();
+    showMenu([1, 2, 3].map((n) => ({ label: `${cadenceName(n)}${row.layer.step === n ? '  ✓' : ''}`, hint: cadenceHint(n), run: () => act.setCadence(row.layer, n) })), r.left, r.bottom + 4, 'Drawing cadence');
+  }
+
+  function rowHeader(row) {
+    const style = { height: `${row.h}px` };
+    if (row.type === 'cam2d' || row.type === 'cam3d') {
+      const is3 = row.type === 'cam3d';
+      return el('div', { class: `tl-head cam ${is3 ? 'c3' : 'c2'}`, style, title: is3 ? 'Staging camera (3D): the viewpoint the pose guides, and so the drawings, are made from' : 'Camera move (2D): pans, zooms and roll applied over the finished layers' },
+        el('span', { class: 'tl-kind' }, icon(is3 ? 'camera' : 'move', 15)), el('span', { class: 'tl-name' }, is3 ? 'Staging camera' : 'Camera move'), el('em', { class: 'tl-sub' }, is3 ? '3D' : '2D'));
+    }
+    const l = row.layer, hidden = l.visible === false, cel = row.type === 'cel';
+    const sub = cel ? `${row.counts.approved} of ${row.counts.total} approved` : (KIND_LABEL[l.kind] || l.kind);
+    return el('div', { class: `tl-head layer${S.isSelected(row) ? ' sel' : ''}${hidden ? ' off' : ''}`, style, role: 'button', tabindex: '0', title: `${l.name} — ${KIND_LABEL[l.kind] || l.kind}`,
+      onclick: () => selectRow(row), onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); selectRow(row); } },
+      oncontextmenu: (e) => { e.preventDefault(); selectRow(row); showMenu(layerItems(row), e.clientX, e.clientY, l.name); } },
+    el('button', { type: 'button', class: 'tl-eye', title: hidden ? 'Show this layer' : 'Hide this layer', 'aria-pressed': String(!hidden), onclick: (e) => { e.stopPropagation(); act.setVisible(l, hidden); } }, icon(hidden ? 'eyeoff' : 'eye', 15)),
+    el('span', { class: 'tl-kind' }, icon(l.kind === 'cel' ? 'cel' : l.kind, 15)),
+    el('span', { class: 'tl-text' }, el('span', { class: 'tl-name' }, l.name), el('em', { class: 'tl-sub' }, sub)),
+    cel ? el('button', { type: 'button', class: 'tl-cad', title: `Cadence: ${cadenceHint(l.step)}. Click to change.`, onclick: (e) => { e.stopPropagation(); cadenceMenu(row, e.currentTarget); } }, cadenceName(l.step) || 'ones') : null);
+  }
+  function buildHeads() { heads.replaceChildren(...M.rows.map(rowHeader)); }
+  side.addEventListener('wheel', (e) => { scroller.scrollTop += e.deltaY; e.preventDefault(); }, { passive: false });
+
+  // Context menu and the selected-row toolbar ----------------------------------------------------------------
+  function layerItems(row) {
+    const items = [];
+    const f = ctx.state.frame;
+    if (row.type === 'cel') {
+      const span = act.fillSpan(row, f);
+      items.push({ label: row.byFrame.has(f) ? `Redraw key at frame ${f}` : `Draw key at frame ${f}`, hint: 'a new key drawing of this pose', run: () => act.drawKey(row, f) },
+        { label: span ? `Fill in-betweens, frames ${span.start} → ${span.end}` : 'Fill in-betweens', hint: span ? `${span.count} slot${span.count === 1 ? '' : 's'} on ${cadenceName(span.step)}, middle first` : 'put the playhead between two drawings', disabled: !span || span.count < 1, run: () => act.fillInbetweens(row, f) },
+        { sep: true },
+        ...[1, 2, 3].map((n) => ({ label: `Draw on ${cadenceName(n)}${row.layer.step === n ? '  ✓' : ''}`, hint: n === 1 ? 'every frame' : `every ${n === 2 ? '2nd' : '3rd'} frame`, run: () => act.setCadence(row.layer, n) })));
+    }
+    if (row.layer) {
+      if (items.length) items.push({ sep: true });
+      items.push({ label: row.layer.visible === false ? 'Show layer' : 'Hide layer', run: () => act.setVisible(row.layer, row.layer.visible === false) });
+    }
+    return items;
+  }
+
+  let selSig = '';
+  function syncSelection() {
+    const sel = ctx.state.selection, f = ctx.state.frame;
+    const row = M.rows.find((r) => r.type === 'cel' && S.isSelected(r));
+    const span = row ? act.fillSpan(row, f) : null;
+    const sig = JSON.stringify([row?.id, row?.layer.name, row?.layer.step, f, span, row?.byFrame.has(f), row?.layer.step]);
+    if (sig === selSig) return;
+    selSig = sig;
+    if (!row) { selBox.replaceChildren(); return; }
+    const mk = (ico, label, title, onclick, disabled) => el('button', { type: 'button', class: 'tl-act', title, disabled: !!disabled, onclick, onmousedown: (e) => e.preventDefault() }, icon(ico, 14), el('span', {}, label));
+    const step = row.layer.step || 2;
+    selBox.replaceChildren(
+      el('span', { class: 'tl-sel-name', title: 'The selected drawing layer' }, row.layer.name),
+      mk('pencil', row.byFrame.has(f) ? `Redraw key at f${f}` : `Draw key at f${f}`, 'Ask the image worker for a key drawing of the pose at the playhead', () => act.drawKey(row, f)),
+      mk('fill', span ? `Fill in-betweens f${span.start} → f${span.end}` : 'Fill in-betweens', span ? `Plan ${span.count} in-betweens between the drawings before and after the playhead, middle first (${cadenceName(step)})` : 'Put the playhead between two drawings of this layer', () => act.fillInbetweens(row, f), !span || span.count < 1),
+      el('div', { class: 'tl-seg', title: 'How often a new drawing is made' }, [1, 2, 3].map((n) => el('button', { type: 'button', class: step === n ? 'on' : '', title: `On ${cadenceName(n)}: ${cadenceHint(n)}`, onclick: () => act.setCadence(row.layer, n), onmousedown: (e) => e.preventDefault() }, cadenceName(n)))));
+  }
+
+  // Transport ---------------------------------------------------------------------------------------------------
+  function syncTransport() {
+    const s = ctx.state, shot = s.shot, fps = shot?.fps || 24;
+    playBtn.replaceChildren(icon(s.playing ? 'pause' : 'play'));
+    playBtn.title = s.playing ? 'Pause (Space)' : 'Play (Space)';
+    playBtn.classList.toggle('on', !!s.playing);
+    loopBtn.classList.toggle('on', loop); loopBtn.setAttribute('aria-pressed', String(loop));
+    timecode.textContent = shot ? `f ${s.frame} · ${(s.frame / fps).toFixed(2)} s / ${(shot.duration / fps).toFixed(2)} s @ ${fps} fps` : 'No shot';
+  }
+  function togglePlay() {
+    const s = ctx.state;
+    if (!s.shot) return;
+    if (!s.playing && s.frame >= s.shot.duration - 1) ctx.setFrame(0);
+    s.playing = !s.playing;
+    ctx.emit('playing', s.playing);
+    syncTransport();
+  }
+  const step = (n) => { ctx.state.playing = false; ctx.setFrame(ctx.state.frame + n); syncTransport(); };
+
+  function ensureVisible(f) {
+    if (scrub || !geo.viewW) return;
+    const x = geo.x(f);
+    if (x < 24 || x + geo.ppf > geo.viewW - 24) scroller.scrollLeft = Math.max(0, PAD + f * geo.ppf - geo.viewW * 0.25);
+  }
+
+  // Pointer interaction on the canvas ------------------------------------------------------------------------------
+  const local = (e) => { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  const openNote = (id) => { ctx.showTab('right', 'notes'); ctx.select('noteId', id); };
+
+  canvas.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || !ctx.state.shot) return;
+    closeMenu(); hideTip();
+    const [x, y] = local(e);
+    const hit = hitTest(M, geo, x, y, S.noteHits);
+    if (hit.area === 'ruler' && hit.note) { openNote(hit.note); return; }
+    if (hit.area === 'row') {
+      selectRow(hit.row);
+      if (hit.diamond) {
+        if (e.altKey) { act.deleteKey(hit.diamond, hit.row); return; }
+        ctx.state.playing = false; ctx.setFrame(hit.diamond.f); syncTransport(); return;
+      }
+    }
+    ctx.state.playing = false;
+    scrub = { id: e.pointerId };
+    canvas.setPointerCapture(e.pointerId);
+    ctx.setFrame(geo.clampFrame(geo.frameAt(x)));
+    syncTransport();
+  });
+
+  canvas.addEventListener('pointermove', (e) => {
+    const [x, y] = local(e);
+    if (scrub) {
+      if (x < 30) scroller.scrollLeft -= 14; else if (x > geo.viewW - 30) scroller.scrollLeft += 14;
+      ctx.setFrame(geo.clampFrame(geo.frameAt(x)));
+      return;
+    }
+    const hit = hitTest(M, geo, x, y, S.noteHits);
+    const key = JSON.stringify([hit.area, hit.row?.id, hit.frame, hit.diamond && [hit.diamond.kind, hit.diamond.f], hit.drawing?.id, hit.note]);
+    if (key !== S.hoverKey) {
+      S.hoverKey = key;
+      S.hover = hit.area === 'row' ? { row: hit.row, frame: hit.frame, diamond: hit.diamond, drawing: hit.drawing, cx: hit.diamond ? geo.cx(hit.diamond.f) : 0 } : null;
+      canvas.style.cursor = hit.diamond || hit.note ? 'pointer' : 'default';
+      draw();
+    }
+    showTip(describe(hit, M, ctx.state), e.clientX, e.clientY);
+  });
+  const endScrub = () => { scrub = null; };
+  canvas.addEventListener('pointerup', endScrub);
+  canvas.addEventListener('pointercancel', endScrub);
+  canvas.addEventListener('pointerleave', () => { hideTip(); if (S.hover) { S.hover = null; S.hoverKey = ''; draw(); } });
+  canvas.addEventListener('dblclick', (e) => {
+    const [x, y] = local(e);
+    const hit = hitTest(M, geo, x, y, S.noteHits);
+    if (hit.drawing) act.openInReview(hit.drawing);
+  });
+  canvas.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    const [x, y] = local(e);
+    const hit = hitTest(M, geo, x, y, S.noteHits);
+    if (hit.area !== 'row') return;
+    selectRow(hit.row);
+    if (!hit.outside) { ctx.state.playing = false; ctx.setFrame(hit.frame); }
+    const items = layerItems(hit.row);
+    if (hit.diamond) items.unshift({ label: 'Delete this key', hint: 'same as Alt-click', run: () => act.deleteKey(hit.diamond, hit.row) }, { sep: true });
+    if (hit.drawing?.job_id) items.push({ sep: true }, { label: 'Show this drawing in Review', run: () => act.openInReview(hit.drawing) });
+    const title = hit.row.layer ? `${hit.row.layer.name} · frame ${hit.frame}` : `frame ${hit.frame}`;
+    if (items.length) showMenu(items, e.clientX, e.clientY, title);
+  });
+
+  // Keyboard: Space plays, arrows and , . step, Home/End jump. Ignored while typing or in a dialog.
+  const modalOpen = () => (document.getElementById('modal-root')?.children.length || 0) > 0;
+  const typing = (e) => {
+    const t = e.target, tag = t?.tagName;
+    if (!tag) return false;
+    if (tag === 'TEXTAREA' || tag === 'SELECT' || t.isContentEditable) return true;
+    return tag === 'INPUT' && !(t.type === 'range' && e.key === ' ');
+  };
+  document.addEventListener('keydown', (e) => {
+    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || typing(e) || modalOpen() || !ctx.state.shot) return;
+    const big = e.shiftKey ? S.fps : 1;
+    if (e.key === ' ') togglePlay();
+    else if (e.key === 'ArrowLeft' || e.key === ',' || e.key === '<') step(-big);
+    else if (e.key === 'ArrowRight' || e.key === '.' || e.key === '>') step(big);
+    else if (e.key === 'Home') ctx.setFrame(0);
+    else if (e.key === 'End') ctx.setFrame(1e9);
+    else return;
+    e.preventDefault();
+  });
+  document.addEventListener('keyup', (e) => { if (e.key === ' ' && !typing(e) && !modalOpen()) e.preventDefault(); });
+
+  // Shared state ---------------------------------------------------------------------------------------------------
+  ctx.on('frame', (f) => {
+    syncTransport(); syncSelection(); draw();
+    if (ctx.state.playing && !loop && f >= (ctx.state.shot?.duration || 1) - 1) { ctx.state.playing = false; ctx.emit('playing', false); syncTransport(); }
+    ensureVisible(f);
+  });
+  ctx.on('shot', rebuild);
+  ctx.on('drawings', rebuild);
+  ctx.on('jobs', rebuild);
+  ctx.on('notes', () => { S.notes = ctx.state.notes || []; draw(); });
+  ctx.on('select', () => { buildHeads(); syncSelection(); draw(); });
+  ctx.on('tab', draw);
+  setInterval(() => { if (!document.hidden) syncTransport(); }, 400);   // another module may start or stop playback
+  matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => { theme = null; draw(); });
+  new MutationObserver(() => { theme = null; draw(); }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  window.addEventListener('resize', () => { theme = null; layout(); });
+  rebuild();
+}

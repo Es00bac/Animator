@@ -1,0 +1,689 @@
+"""Animator MCP server: the director agent's hands. Newline-delimited JSON-RPC 2.0 over stdio.
+
+A thin client of the running studio (`config.server_url()`). Every request carries
+`X-Animator-Agent: $ANIMATOR_AGENT` (default "claude") so the interface shows who did what.
+When the studio is not running it is started in the background (`python3 -m animator serve`).
+Tool descriptions are the agent's manual; the standing instructions are in director_prompt.md.
+"""
+
+import base64
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+from . import __version__, config, model, rig
+
+PROTOCOL = "2025-06-18"
+GUIDE = Path(__file__).with_name("director_prompt.md")
+MAX_TEXT = 30_000
+INSTRUCTIONS = (
+    "Animator is an agent-run animation studio and you are its director. Start with studio_overview, and read "
+    "studio_guide once if you have not been briefed. Narrate with `say` before each step. Images cost the person's "
+    "plan quota: prefer layer transforms, camera moves, holds and cycles to drawings, check poses with render_guide "
+    "before draw_key, and ask before queuing more than about 24 images. Approved references are the source of truth. "
+    "If job_approve is refused, the review policy reserves approval for the person: leave a note instead.")
+
+
+class ToolError(Exception):
+    """A failure the agent should read and react to; returned as an isError result."""
+
+
+class RpcError(Exception):
+    def __init__(self, code: int, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+class Pic:
+    """A PNG tool result with a caption; downscaled to `width` when sent."""
+
+    def __init__(self, png: bytes, caption: str, width: int = 1024):
+        self.png, self.caption, self.width = png, caption, width
+
+
+# HTTP client --------------------------------------------------------------------------------------------------------
+def _http_error(e: urllib.error.HTTPError) -> str:
+    raw = e.read().decode("utf-8", "replace")
+    try:
+        return json.loads(raw).get("error") or raw
+    except (ValueError, AttributeError):
+        return raw or f"HTTP {e.code}"
+
+
+def _alive(base: str) -> bool:
+    try:
+        with urllib.request.urlopen(base + "/api/state", timeout=2):
+            return True
+    except (OSError, ValueError):
+        return False
+
+
+def ensure_server(base: str, timeout: float = 10.0):
+    """Start the studio in the background (detached, logging to the data dir) and wait for it."""
+    u = urllib.parse.urlparse(base)
+    if (u.hostname or "") not in ("127.0.0.1", "localhost", "::1"):
+        raise ToolError(f"The studio at {base} is on another machine and cannot be started from here.")
+    if _alive(base):
+        return
+    data = config.data_dir()
+    data.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, [str(config.ROOT), os.environ.get("PYTHONPATH")])))
+    with open(data / "server.log", "ab") as log:
+        subprocess.Popen([sys.executable, "-m", "animator", "serve", "--port", str(u.port or 80)], cwd=str(config.ROOT),
+                         env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    end = time.time() + timeout
+    while time.time() < end and not _alive(base):
+        time.sleep(0.25)
+    if not _alive(base):
+        raise ToolError(f"The studio did not start within {timeout:.0f}s; see {data / 'server.log'}.")
+
+
+class Api:
+    def __init__(self, base: str | None = None, agent: str | None = None, autostart: bool = True):
+        self.base = (base or config.server_url()).rstrip("/")
+        self.agent = agent or os.environ.get("ANIMATOR_AGENT") or "claude"
+        self.autostart = autostart
+
+    def request(self, method, path, body=None, query=None, raw=False, timeout=60):
+        query = {k: v for k, v in (query or {}).items() if v is not None}
+        url = self.base + path + ("?" + urllib.parse.urlencode(query) if query else "")
+        data = None if body is None else json.dumps(body).encode()
+        headers = {"X-Animator-Agent": self.agent, "Content-Type": "application/json"}
+        for attempt in (0, 1):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(url, data, headers, method=method), timeout=timeout) as r:
+                    payload, ctype = r.read(), r.headers.get("Content-Type", "")
+                break
+            except urllib.error.HTTPError as e:
+                raise ToolError(_http_error(e)) from None
+            except TimeoutError:
+                raise ToolError(f"The studio did not answer within {timeout}s.") from None
+            except (urllib.error.URLError, ConnectionError) as e:
+                if attempt or not self.autostart:
+                    raise ToolError(f"The studio at {self.base} is not reachable ({getattr(e, 'reason', e)}). "
+                                    "Start it with `python3 -m animator serve`.") from None
+                ensure_server(self.base)
+        if raw:
+            return payload, ctype
+        return json.loads(payload) if payload else None
+
+    def get(self, path, **query):
+        return self.request("GET", path, query=query)
+
+    def post(self, path, body=None):
+        return self.request("POST", path, body=body or {})
+
+
+# Schema helpers -----------------------------------------------------------------------------------------------------
+def _t(kind, desc="", **kw):
+    return {"type": kind, **({"description": desc} if desc else {}), **kw}
+
+
+def STR(desc="", **kw): return _t("string", desc, **kw)
+def INT(desc="", **kw): return _t("integer", desc, **kw)
+def NUM(desc="", **kw): return _t("number", desc, **kw)
+def BOOL(desc="", **kw): return _t("boolean", desc, **kw)
+def OBJ(desc="", **kw): return _t("object", desc, **kw)
+def ARR(desc="", items=None, **kw): return _t("array", desc, **({"items": items} if items else {}), **kw)
+def VEC(desc="", n=3): return ARR(desc, NUM(), minItems=n, maxItems=n)
+
+
+SHOT, CAST, LAYER = STR("Shot id (sht_…)"), STR("Cast member id (cst_…), see shot_get"), STR("Layer id (lyr_…), see shot_get")
+ASSET, JOBID = STR("Asset id (ast_…)"), {"job_id": STR("Job id (job_…)")}
+FRAME = INT("Frame number; 0 is the first frame", minimum=0)
+EASE = STR("Easing of the segment that STARTS at this key", enum=model.EASES)
+DIRECTION = STR("Extra art direction for the image worker, e.g. 'low angle, rim light from the left'")
+NOTE = STR("Your reasoning or corrections in plain words; shown to the person and fed to any redraw")
+WIDTH = INT("Max pixel width of the picture (default 1024; smaller saves tokens)", minimum=128, maximum=1536)
+VIEWS = "; ".join(f"{k}: {', '.join(model.view_keys(k))}" for k in model.KINDS)
+PRESETS = "; ".join(f"{k} ({v.get('note', '')})" for k, v in rig.PRESETS.items())
+RIG = ("Angles are degrees [x, y, z], same meaning on both sides (the rig mirrors the right side). x = flex: shoulder/hip "
+       "+x swings the limb FORWARD; elbow/knee +x bends; spine/neck/head +x bends or nods forward; ankle +x points the toes "
+       "down. z = spread: limbs + swings away from the body midline (shoulder z 90 = arm straight out to the side); "
+       "spine/neck/head + leans or tilts toward the character's own LEFT. y = twist: spine/neck/head + turns toward the "
+       "character's left; limbs + rotates outward. A joint rotates everything below it. root = {pos:[x,y,z], yaw}: pos is "
+       "the floor point under the pelvis in meters (+Y up; raise y to jump); yaw 0 faces the camera (+Z), 90 faces screen "
+       "right (+X), -90 screen left, 180 faces away.")
+LAYER_FIELDS = {
+    "name": STR(), "visible": BOOL(), "opacity": NUM("0..1", minimum=0, maximum=1), "blend": STR(enum=model.BLENDS),
+    "parallax": NUM("How much the 2D camera moves this layer: 1 = with the stage, <1 far away, 0 = fixed to the screen"),
+    "step": INT("Cel cadence: 1 ones, 2 twos, 3 threes", minimum=1, maximum=4),
+    "fit": STR(enum=["cover", "contain", "none"]), "anchor": VEC("Pivot as fractions of the image [ax, ay]", 2),
+    "transform": OBJ("{base: {x, y, scale_x, scale_y, rotation, skew_x, skew_y, opacity}}: the resting transform (x, y are "
+                     "pixel offsets from the frame center); animate with layer_key"),
+    "effects": ARR("{type:'shake', amplitude, frequency, start, end} (px, Hz, frames) or {type:'flash', f, frames, color}",
+                   OBJ()),
+    "cycle": OBJ("{start, end, until}: re-expose the drawings in [start, end) repeatedly from `end` until `until` "
+                 "(walk cycles, blinks, loops) at no image cost"),
+    "shapes": ARR("Vector layers: shapes {type, ...geometry, fill, stroke, stroke_width, opacity, from, to, keys} in frame "
+                  "pixels. Types: rect{x,y,w,h,radius}, ellipse{cx,cy,rx,ry}, line|polyline|polygon{points:[[x,y],…]}, "
+                  "path{commands:[['M',x,y],['L',x,y],['Q',x1,y1,x,y],['C',x1,y1,x2,y2,x,y],['Z']]}, text{x,y,text,"
+                  "font_size,align}, speedlines{cx,cy,count,inner,outer,width,color,seed}. keys animates numeric fields "
+                  "{field:[{f,v,ease}]}; from/to limit visible frames; colors '#rrggbb' or null", OBJ()),
+    "blob": STR("Still/background layers: blob id of a stored image"),
+}
+LAYER_BARE = {k: {a: b for a, b in v.items() if a != "description"} for k, v in LAYER_FIELDS.items()}  # no repeated prose
+OBJ_FIELDS = {"name": STR(), "shape": STR(enum=["box", "cylinder", "sphere"]), "pos": VEC("Base center, meters"),
+              "size": VEC("[width, height, depth], meters"), "rot_y": NUM("Degrees about the vertical axis"),
+              "color": STR("#rrggbb"), "asset_id": STR("Asset this block stands for")}
+
+TOOLS: dict = {}
+
+
+def tool(name, desc, props=None, req=(), http=None, ren=None, post=None, fn=None, ro=None):
+    """Register a tool. `http` = (method, path with {arg} placeholders): the other args become the JSON body (query for
+    GET/DELETE), renamed through `ren`. `fn(api, args)` replaces the HTTP call; `post(result, args)` slims results."""
+    if http:
+        req = list(dict.fromkeys([*req, *re.findall(r"\{(\w+)\}", http[1])]))
+    d = {"name": name, "description": desc, "inputSchema": {"type": "object", "properties": props or {}, "required": list(req)}}
+    if ro or (ro is None and http and http[0] == "GET"):
+        d["annotations"] = {"readOnlyHint": True}
+    TOOLS[name] = {"def": d, "http": http, "ren": ren or {}, "post": post, "fn": fn}
+
+
+# Digests keep list results small ------------------------------------------------------------------------------------
+def _asset(a):
+    views = {k: (v.get("approved") or {}).get("version") for k, v in a.get("views", {}).items()}
+    desc = " ".join((a.get("description") or "").split())
+    return {"id": a["id"], "kind": a["kind"], "name": a["name"], "description": desc if len(desc) < 160 else desc[:159] + "…",
+            "tags": a.get("tags") or [], "parents": a.get("parents") or [], "views": views,
+            "ready": all(v is not None for v in views.values())}
+
+
+def _job(j):
+    d = {k: j[k] for k in ("id", "type", "status", "title", "shot_id", "layer_id", "frame", "asset_id", "view",
+                           "review_class", "attempt", "requested_by", "error") if j.get(k) is not None}
+    if (j.get("result") or {}).get("blob"):
+        d["blob"] = j["result"]["blob"]
+    if (j.get("review") or {}).get("note"):
+        d["review_note"] = j["review"]["note"]
+    return d
+
+
+def _shot(s):
+    return {"id": s["id"], "name": s["name"], "action": s.get("action"), "fps": s["fps"], "duration": s["duration"],
+            "environment_id": s.get("environment_id"),
+            "layers": [{"id": x["id"], "name": x["name"], "kind": x["kind"]} for x in s["layers"]],
+            "cast": [{"id": c["id"], "name": c["name"], "layer_id": c["layer_id"]} for c in s["cast"]]}
+
+
+def _layer_keys(r, a):
+    return {"layer_id": r["id"], "prop": a["prop"], "keys": r["transform"]["keys"].get(a["prop"])}
+
+
+# Tools that need more than one HTTP call ----------------------------------------------------------------------------
+def _rig_info(api, a):
+    r = api.get("/api/rig")
+    return {"conventions": r["conventions"], "posable": r["posable"], "presets": r["presets"],
+            "joint_parents": {j["name"]: j["parent"] for j in r["joints"]}, "pelvis_height": r["pelvis_height"]}
+
+
+def _review_queue(api, a):
+    policy = api.get("/api/settings")["review_policy"]
+    return {"policy": policy, "items": [
+        {**_job(j), "you_may_approve": policy.get(j.get("review_class") or "key") in ("agent", "auto")}
+        for j in api.get("/api/review", shot=a.get("shot_id"))]}
+
+
+def _png(api, path, query, caption, width):
+    png, ctype = api.request("GET", path, query=query, raw=True)
+    if "image" not in ctype:
+        raise ToolError("the studio did not return an image")
+    return Pic(png, caption, width or 1024)
+
+
+def _render_guide(api, a):
+    f, sid = a.get("frame", 0), a["shot_id"]
+    if a.get("layout"):
+        return _png(api, f"/api/shots/{sid}/layout.png", {"f": f}, f"Layout guide (floor and blocks only), frame {f}.",
+                    a.get("width"))
+    onion = ",".join(str(int(x)) for x in a.get("onion") or [])
+    return _png(api, f"/api/shots/{sid}/guide.png", {"f": f, "cast": a.get("cast_id"), "onion": onion or None},
+                f"Pose guide, frame {f}. Blue = character-left limbs, red = character-right, gray = torso/head, nose "
+                f"cone = facing" + (f"; faint ghosts = frames {onion}." if onion else "."), a.get("width"))
+
+
+def _render_frame(api, a):
+    mode, w = a.get("mode", "animatic"), min(int(a.get("width") or 1024), 1536)
+    return _png(api, f"/api/shots/{a['shot_id']}/frame.png", {"f": a.get("frame", 0), "mode": mode, "w": w},
+                f"Composite of the shot at frame {a.get('frame', 0)} ({mode}).", w)
+
+
+def _view_image(api, a):
+    blob = a["blob"].removesuffix(".png")
+    if not re.fullmatch(r"[0-9a-f]{64}", blob):
+        raise ToolError("blob must be a 64-character hex id, e.g. an approved view's `blob` or a job's `blob`")
+    return _png(api, f"/blobs/{blob}.png", None, f"Image {blob[:10]}…", a.get("width"))
+
+
+def _export(api, a):
+    if a.get("export_id"):
+        st = api.get(f"/api/exports/{a['export_id']}")
+    elif a.get("shot_id"):
+        st = api.post(f"/api/shots/{a['shot_id']}/export", {"format": a.get("format", "mp4"), "mode": a.get("mode", "final")})
+    else:
+        raise ToolError("give shot_id to start an export, or export_id to check on one")
+    end = time.time() + min(float(a.get("wait_s", 20)), 90)
+    while st.get("status") == "running" and time.time() < end:
+        time.sleep(1.0)
+        st = api.get(f"/api/exports/{st['id']}")
+    if st.get("url"):
+        path = config.data_dir() / "exports" / st.get("file", "")
+        st = {**st, "url": api.base + st["url"], **({"path": str(path)} if path.is_file() else {})}
+    return st
+
+
+# Tools: studio ------------------------------------------------------------------------------------------------------
+tool("studio_overview", "Start here. Settings (review policy per image class, image workers, queue_paused, gen_size), "
+     "projects with shot ids, library counts per kind, job counts per status, open notes, active agents. Call it first "
+     "and whenever you lose track.", fn=lambda api, a: {**api.get("/api/state"), "you": api.agent}, ro=True)
+tool("studio_guide", "The director's guide: workflow, cheap-motion rules, consistency, resource discipline, review manners. "
+     "Read it once if you were not already briefed.", fn=lambda api, a: GUIDE.read_text("utf-8"), ro=True)
+tool("say", "Tell the person, in one or two plain sentences, what you are doing or just did ('Posing Bob's reach at frame "
+     "12'). They watch the activity feed, not your terminal. Narrate every meaningful step, before anything that costs "
+     "images, and whenever you need a decision from them.", {"message": STR(), "shot_id": SHOT, "frame": FRAME}, ["message"],
+     http=("POST", "/api/agents/say"), post=lambda r, a: "ok")
+tool("set_status", "Show your state on your chip in the interface: working, thinking, waiting (for the person) or idle, plus "
+     "a short task phrase. Set working when you start and waiting/idle when you stop.",
+     {"state": STR(enum=["working", "thinking", "waiting", "idle"]), "task": STR("e.g. 'Posing the walk cycle'")},
+     ["state"], http=("POST", "/api/agents/status"), post=lambda r, a: "ok")
+tool("settings_get", "Studio settings: review_policy (human | agent | auto for reference, key, inbetween, background), "
+     "image_workers, queue_paused, gen_size. Only the person can change them.", http=("GET", "/api/settings"))
+
+# Tools: library -----------------------------------------------------------------------------------------------------
+tool("library_list", "List library assets (digest): kind, name, description, tags, parents and each view's approved version "
+     "(null = not approved); ready=true when every view is approved. Check here before creating anything and reuse "
+     "existing characters, outfits, props and places.", {"kind": STR(enum=model.KINDS), "q": STR("Search name/description/tags")},
+     http=("GET", "/api/assets"), post=lambda r, a: [_asset(x) for x in r])
+tool("library_get", "One asset in full: description, body, parents, every view with its approved image (blob: look at it with "
+     "view_image) and history.", {"asset_id": ASSET}, http=("GET", "/api/assets/{asset_id}"))
+tool("library_create", "Add a library item. Conventions: character = the BASE body in plain neutral gray underwear (no "
+     "clothes, shoes or accessories) so any outfit can be added later; outfit = garments only on a ghost mannequin; "
+     "accessory/prop/furniture = the object alone; architecture/environment = places, empty of characters; style = an "
+     "art-style sample. `description` is the design brief fed into every prompt for this item: be concrete (age, build, "
+     "face, hair, colors, materials, marks). Views per kind: " + VIEWS + ". For 'Bob in uniform A' use create_composite. "
+     "request_sheet=true queues the reference images now (one image per view; the hero view first).",
+     {"kind": STR(enum=[k for k in model.KINDS if k != "composite"]), "name": STR(), "description": STR("The design brief"),
+      "body": OBJ("Characters: {height_m (default 1.7), head_scale (1), build (1)}"), "tags": ARR(items=STR()),
+      "style_id": STR("Style asset whose sample is a style reference"), "request_sheet": BOOL()}, ["kind", "name"],
+     http=("POST", "/api/assets"))
+tool("library_update", "Change name, description, tags, style_id, key_color (chroma key, default #00ff00) or body. Approved "
+     "images do not change; request_sheet again if the design changed.",
+     {"asset_id": ASSET, "name": STR(), "description": STR(), "tags": ARR(items=STR()), "style_id": STR(),
+      "key_color": STR(), "body": OBJ()}, http=("PATCH", "/api/assets/{asset_id}"))
+tool("request_sheet", "Queue reference-sheet views for an asset (all by default). The hero (first) view is drawn first; the "
+     "others wait until it is approved and are drawn FROM it, so approve it first. Parents of composites/variants must be "
+     "approved before. Approved references are the source of truth for every later drawing. One image per view.",
+     {"asset_id": ASSET, "views": ARR("Subset of view keys; default all", STR()), "direction": DIRECTION},
+     http=("POST", "/api/assets/{asset_id}/sheet"), post=lambda r, a: [_job(j) for j in r])
+tool("create_composite", "'Bob wearing uniform A': a character plus outfits/accessories (wear_ids), drawn from the parts' "
+     "approved views and then itself a reference. Approve the parts first. Cast the composite in shots instead of redrawing "
+     "clothes per frame.",
+     {"name": STR(), "character_id": STR("Base character or composite id"), "wear_ids": ARR("Outfit/accessory ids", STR()),
+      "description": STR(), "request_sheet": BOOL("Default true")}, ["name", "character_id", "wear_ids"],
+     http=("POST", "/api/composites"))
+tool("create_variant", "Derive a new asset from an existing one ('Bob, hair down', 'Uniform A, torn'); the source becomes its "
+     "parent and its approved views are references.",
+     {"source_id": ASSET, "name": STR(), "description": STR("What changes"), "request_sheet": BOOL("Default true")}, ["name"],
+     http=("POST", "/api/assets/{source_id}/variant"))
+
+# Tools: projects and shots ------------------------------------------------------------------------------------------
+PROJECT = {"name": STR(), "description": STR("The global look: era, palette, mood"), "fps": INT(), "width": INT(),
+           "height": INT(), "style_id": STR("Style asset used as style reference")}
+tool("project_list", "Projects with their ordered shot ids.", http=("GET", "/api/projects"))
+tool("project_create", "Start a film/episode (fps default 24, size 1920x1080).", PROJECT, ["name"],
+     http=("POST", "/api/projects"))
+tool("project_update", "Change a project's settings or reorder `shots` (same ids).",
+     {"project_id": STR("Project id (prj_…)"), **PROJECT, "shots": ARR(items=STR())},
+     http=("PATCH", "/api/projects/{project_id}"))
+tool("shot_create", "One continuous setup. Give `duration` in frames or `seconds`. It starts with a background layer, the "
+     "default staging camera (pos [0,1.4,6], target [0,1,0], fov 35) and no cast. `action` says in words what happens; it "
+     "feeds the drawing prompts.",
+     {"project_id": STR("Project id (prj_…)"), "name": STR(), "action": STR(), "duration": INT("Frames"), "seconds": NUM(),
+      "environment_id": STR("Environment asset")}, ["name"],
+     http=("POST", "/api/projects/{project_id}/shots"), post=lambda r, a: _shot(r))
+tool("shot_get", "Compact shot summary: cast with pose-key frames, layers with drawing status per frame, camera keys, layout "
+     "blocks, open notes. full=true returns the whole document (large; only for exact keys).",
+     {"shot_id": SHOT, "full": BOOL()}, ["shot_id"],
+     fn=lambda api, a: api.get(f"/api/shots/{a['shot_id']}" + ("" if a.get("full") else "/summary")), ro=True)
+tool("shot_update", "Change name, action, duration (frames), fps, environment_id, or transition_in / transition_out "
+     "({type, frames}; default cut).",
+     {"shot_id": SHOT, "name": STR(), "action": STR(), "duration": INT(), "fps": INT(), "environment_id": STR(),
+      "transition_in": OBJ(), "transition_out": OBJ()}, http=("PATCH", "/api/shots/{shot_id}"), post=lambda r, a: _shot(r))
+
+# Tools: cast and rig ------------------------------------------------------------------------------------------------
+tool("cast_add", "Put a character or composite in a shot; creates its mannequin pose track and cel layer. pos = [x, y, z] "
+     "floor point in meters (+X screen right, +Z toward the default camera), preset = starting pose (see pose_preset).",
+     {"shot_id": SHOT, "asset_id": ASSET, "name": STR(), "pos": VEC(), "yaw": NUM(), "preset": STR(default="stand")},
+     ["asset_id"], http=("POST", "/api/shots/{shot_id}/cast"))
+tool("cast_remove", "Remove a cast member and its cel layer from a shot.", {"shot_id": SHOT, "cast_id": CAST},
+     http=("DELETE", "/api/shots/{shot_id}/cast/{cast_id}"))
+tool("pose_set", "Create or edit the pose key at `frame`. Keys persist; between keys angles interpolate per component, shaped "
+     "by the EARLIER key's ease; expression switches at the midpoint. Unless replace=true, joints you omit keep their "
+     "evaluated value, so you can nudge one joint. Start from pose_preset, then adjust; render_guide to check "
+     "before drawing. " + RIG,
+     {"shot_id": SHOT, "cast_id": CAST, "frame": FRAME,
+      "joints": OBJ("{joint: [x, y, z]} degrees. Joints: " + ", ".join(rig.POSABLE)),
+      "root": OBJ("{pos: [x, y, z], yaw}"), "expression": STR("Face for the drawing prompt (the mannequin has none), e.g. "
+                                                            "'smiling', 'shouting'"),
+      "ease": EASE, "replace": BOOL("Drop the evaluated pose; keep only the joints you give")},
+     ["frame"], http=("PUT", "/api/shots/{shot_id}/cast/{cast_id}/keys"), ren={"frame": "f"})
+tool("pose_preset", "Set the pose key at `frame` from a preset (replaces that key's joints, keeps root x/z, adjusts height). "
+     "mirror swaps left/right (wave_right -> wave_left). Presets: " + PRESETS,
+     {"shot_id": SHOT, "cast_id": CAST, "frame": FRAME, "preset": STR(), "mirror": BOOL(), "expression": STR()},
+     ["frame", "preset"], http=("POST", "/api/shots/{shot_id}/cast/{cast_id}/preset"), ren={"frame": "f"})
+tool("pose_delete", "Delete the pose key at a frame.", {"shot_id": SHOT, "cast_id": CAST, "frame": FRAME},
+     http=("DELETE", "/api/shots/{shot_id}/cast/{cast_id}/keys/{frame}"))
+tool("pose_walk", "Generate walking (or running) keys from floor point `from` to `to` ([x, z] meters) over frames start..end: "
+     "alternating contact and passing poses, root travelling and turning toward the target. Replaces keys in that range; "
+     "`from` defaults to the current position.",
+     {"shot_id": SHOT, "cast_id": CAST, "start": FRAME, "end": FRAME, "to": VEC("[x, z]", 2), "from": VEC("[x, z]", 2),
+      "run": BOOL(), "stride": NUM("Meters per step; default 0.42 x height (0.7 run)")},
+     ["start", "end", "to"], http=("POST", "/api/shots/{shot_id}/cast/{cast_id}/walk"))
+tool("pose_get", "The evaluated pose at a frame with joint world positions (meters) and screen positions (0..1 of the guide, "
+     "[0,0] top-left) from the staging camera: check where hands and feet land relative to props and each other.",
+     {"shot_id": SHOT, "cast_id": CAST, "frame": FRAME}, http=("GET", "/api/shots/{shot_id}/cast/{cast_id}/pose"),
+     ren={"frame": "f"})
+tool("rig_info", "Rig reference: full conventions text, posable joints, the joint tree and all presets with notes.",
+     fn=_rig_info, ro=True)
+
+# Tools: cameras and layout blocks -----------------------------------------------------------------------------------
+tool("camera3d_key", "Key the STAGING camera (3D): the viewpoint of pose guides and so of the drawings. pos/target in meters, "
+     "fov = vertical degrees; omitted values keep the current ones. Default pos [0,1.4,6], target [0,1,0], fov 35.",
+     {"shot_id": SHOT, "frame": FRAME, "pos": VEC(), "target": VEC(), "fov": NUM(), "ease": EASE}, ["frame"],
+     http=("PUT", "/api/shots/{shot_id}/camera3d/keys"), ren={"frame": "f"})
+tool("camera_key", "Key the 2D compositing camera: pan_x/pan_y in pixels (positive pan_x moves the view right, content slides "
+     "left), zoom (1 = none), rotation in degrees. Layers with parallax < 1 move less, which gives depth for free. Pans, "
+     "push-ins and shakes cost no images: prefer them to redrawing.",
+     {"shot_id": SHOT, "frame": FRAME, "pan_x": NUM(), "pan_y": NUM(), "zoom": NUM(), "rotation": NUM(), "ease": EASE},
+     ["frame"], http=("PUT", "/api/shots/{shot_id}/camera/keys"), ren={"frame": "f"})
+tool("camera_key_delete", "Delete a camera key (a camera keeps at least one). which: '2d' (default) or '3d' (staging).",
+     {"shot_id": SHOT, "frame": FRAME, "which": STR(enum=["2d", "3d"])}, ["shot_id", "frame"],
+     fn=lambda api, a: api.request("DELETE", f"/api/shots/{a['shot_id']}/{'camera3d' if a.get('which') == '3d' else 'camera'}"
+                                   f"/keys/{a['frame']}"))
+tool("object_add", "Place a layout block (box, cylinder, sphere) in the 3D staging space for floors, walls, furniture and "
+     "landmarks. Blocks show in pose and layout guides. Meters, +Y up; pos is the base center, size [width, height, depth].",
+     {"shot_id": SHOT, **OBJ_FIELDS}, ["name"], http=("POST", "/api/shots/{shot_id}/objects"))
+tool("object_update", "Move, resize or recolor a layout block.",
+     {"shot_id": SHOT, "object_id": STR("Object id (obj_…)"), **OBJ_FIELDS},
+     http=("PATCH", "/api/shots/{shot_id}/objects/{object_id}"))
+tool("object_delete", "Remove a layout block.", {"shot_id": SHOT, "object_id": STR("Object id (obj_…)")},
+     http=("DELETE", "/api/shots/{shot_id}/objects/{object_id}"))
+
+# Tools: layers ------------------------------------------------------------------------------------------------------
+tool("layer_add", "Add a layer (bottom to top; `index` inserts). kinds: background (a plate; paint_background fills it), "
+     "vector (shapes and effects: speed lines, flashes, bars), image (a still from a blob), guide. Cel layers belong to cast "
+     "members and come from cast_add. Cheap motion lives here: layer_key x, y, scale, rotation, skew and opacity, parallax "
+     "for the camera, `cycle` for loops, `effects` for shake/flash.",
+     {"shot_id": SHOT, "kind": STR(enum=model.LAYER_KINDS), "index": INT(), **LAYER_FIELDS}, ["kind"],
+     http=("POST", "/api/shots/{shot_id}/layers"))
+tool("layer_update", "Change layer fields (same as layer_add) or reorder with `index`.",
+     {"shot_id": SHOT, "layer_id": LAYER, "index": INT(), **LAYER_BARE},
+     http=("PATCH", "/api/shots/{shot_id}/layers/{layer_id}"))
+tool("layer_delete", "Delete a non-cel layer (remove the cast member to drop a cel layer).", {"shot_id": SHOT, "layer_id": LAYER},
+     http=("DELETE", "/api/shots/{shot_id}/layers/{layer_id}"))
+tool("layer_key", "Key a layer transform property at a frame (pixels for x/y, factor for scale, degrees for rotation/skew, "
+     "0..1 opacity). Slides, zooms, squash-and-stretch, fades and held cuts need no new drawings; ease 'hold' keeps the "
+     "value until the next key.",
+     {"shot_id": SHOT, "layer_id": LAYER, "prop": STR(enum=model.LAYER_PROPS), "frame": FRAME, "value": NUM(), "ease": EASE},
+     ["prop", "frame", "value"],
+     http=("PUT", "/api/shots/{shot_id}/layers/{layer_id}/keys"), ren={"frame": "f", "value": "v"}, post=_layer_keys)
+tool("layer_key_delete", "Delete a layer property key.",
+     {"shot_id": SHOT, "layer_id": LAYER, "prop": STR(enum=model.LAYER_PROPS), "frame": FRAME},
+     http=("DELETE", "/api/shots/{shot_id}/layers/{layer_id}/keys/{prop}/{frame}"), post=_layer_keys)
+
+# Tools: drawing -----------------------------------------------------------------------------------------------------
+tool("draw_key", "Queue ONE key drawing for a cast member's cel layer at `frame` (the extreme poses of the action). The image "
+     "worker gets the character's approved sheet, the pose guide for that frame and camera, the previous approved drawing "
+     "and the background plate. Costs one image; waits until the character's reference sheet is approved. render_guide the "
+     "frame first and fix the pose if it does not read: drawings are expensive to redo.",
+     {"shot_id": SHOT, "layer_id": LAYER, "frame": FRAME, "direction": DIRECTION}, ["frame"],
+     http=("POST", "/api/shots/{shot_id}/layers/{layer_id}/key-drawing"), ren={"frame": "f"}, post=lambda r, a: _job(r))
+tool("plan_inbetweens", "Plan in-betweens between two key drawings (`start`, `end`, both already requested with draw_key) "
+     "midpoint-first on the layer's cadence (step 1 ones, 2 twos, 3 threes; default the layer's): the middle slot is drawn "
+     "first from both ends plus the onion-skinned pose guide, then each half is split again; each waits until both "
+     "neighbors are approved. One image per slot: read the count in the result, and prefer fewer drawings (twos/threes, "
+     "holds, cycles) over ones.",
+     {"shot_id": SHOT, "layer_id": LAYER, "start": FRAME, "end": FRAME, "step": INT(minimum=1, maximum=4),
+      "direction": DIRECTION}, ["start", "end"],
+     http=("POST", "/api/shots/{shot_id}/layers/{layer_id}/inbetweens"))
+tool("paint_background", "Queue the background plate of a shot from the layout guide (staging camera and blocks) and the "
+     "environment's approved references. One image. Reuse one plate across shots and pan over it.",
+     {"shot_id": SHOT, "layer_id": STR("Background layer; default the first"), "environment_id": STR("Default: the shot's"),
+      "direction": DIRECTION}, http=("POST", "/api/shots/{shot_id}/background"), post=lambda r, a: _job(r))
+
+# Tools: jobs and review ---------------------------------------------------------------------------------------------
+tool("jobs_list", "Recent image jobs (digest, newest last). status: waiting, queued, running, review, approved, rejected, "
+     "failed, cancelled (comma-separated for several). `blob` is the result image: look with view_image.",
+     {"status": STR(), "shot_id": SHOT, "limit": INT("Default 40")}, http=("GET", "/api/jobs"), ren={"shot_id": "shot"},
+     post=lambda r, a: [_job(j) for j in r[-int(a.get("limit") or 40):]])
+tool("job_get", "One job in full: request, the exact prompt and labeled images that were sent, result, review history, error.",
+     JOBID, http=("GET", "/api/jobs/{job_id}"))
+tool("review_queue", "Images waiting for review with the review policy and whether YOU may approve each (you_may_approve). "
+     "Look at each with view_image and compare it with its references (library_get) and the pose guide before judging.",
+     {"shot_id": SHOT}, fn=_review_queue, ro=True)
+tool("job_approve", "Approve an image in review so it becomes a source of truth (reference view, drawing or background). "
+     "Allowed only when the review policy lets agents approve that class; otherwise refused: give your opinion with note_add "
+     "and let the person decide. Approve only what matches the references and the pose guide.", {**JOBID, "note": NOTE},
+     ["job_id"], http=("POST", "/api/jobs/{job_id}/approve"), post=lambda r, a: _job(r))
+tool("job_reject", "Reject an image in review (rejected images never become references or endpoints). regenerate=true queues "
+     "a fresh attempt with your note as corrections: say precisely what to fix (proportions, hands, outfit detail, pose "
+     "mismatch) and which reference to follow.", {**JOBID, "note": NOTE, "regenerate": BOOL()},
+     http=("POST", "/api/jobs/{job_id}/reject"))
+tool("job_redraw", "Queue another attempt of a job with correction notes (the earlier result stays in review until you "
+     "reject it). One image.", {**JOBID, "note": NOTE}, ["note"], http=("POST", "/api/jobs/{job_id}/redraw"),
+     post=lambda r, a: _job(r))
+tool("job_cancel", "Cancel a job that has not finished (stops it if running).", JOBID, http=("POST", "/api/jobs/{job_id}/cancel"),
+     post=lambda r, a: _job(r))
+tool("job_retry", "Retry a failed or cancelled job.", JOBID, http=("POST", "/api/jobs/{job_id}/retry"), post=lambda r, a: _job(r))
+
+# Tools: notes -------------------------------------------------------------------------------------------------------
+NOTE_ID = {"note_id": STR("Note id (note_…)")}
+tool("notes_list", "Review notes, optionally for one shot and/or status.",
+     {"shot_id": SHOT, "status": STR(enum=["open", "resolved"])},
+     http=("GET", "/api/notes"), ren={"shot_id": "shot"})
+tool("note_add", "Pin a review note to a shot (optionally a frame or range, layer, point x/y in 0..1 of the frame, job or "
+     "drawing). verdict: good, fix, idea, question. Be specific and honest: compare against the references and pose guide "
+     "and name what is off. Use it to hand a decision to the person when approval is reserved for them.",
+     {"shot_id": SHOT, "text": STR(), "frame": FRAME, "frame_end": FRAME, "layer_id": STR(), "x": NUM(), "y": NUM(),
+      "verdict": STR(enum=["good", "fix", "idea", "question"]), "job_id": STR(), "drawing_id": STR()}, ["shot_id", "text"],
+     http=("POST", "/api/notes"))
+tool("note_reply", "Reply on a note thread; resolve=true also marks it resolved.", {**NOTE_ID, "text": STR(), "resolve": BOOL()},
+     ["text"], http=("POST", "/api/notes/{note_id}/replies"))
+tool("note_resolve", "Mark a note resolved once the issue is handled.", NOTE_ID, ["note_id"],
+     fn=lambda api, a: api.request("PATCH", f"/api/notes/{a['note_id']}", {"status": "resolved"}))
+
+# Tools: seeing and exporting ----------------------------------------------------------------------------------------
+tool("render_guide", "SEE the pose guide for a frame: the exact reference the image worker will receive (floor grid, layout "
+     "blocks, mannequin with character-left limbs blue, right limbs red, torso/head gray, nose cone = facing; faint ghosts = "
+     "onion frames). ALWAYS check it before draw_key / plan_inbetweens: readable silhouette, no confusing limb overlaps, "
+     "feet on the floor, camera framing right. layout=true shows only floor and blocks.",
+     {"shot_id": SHOT, "frame": FRAME, "cast_id": STR("Show only this cast member"),
+      "onion": ARR("Frames to ghost, e.g. neighboring keys", INT()), "layout": BOOL(), "width": WIDTH}, ["shot_id"],
+     fn=_render_guide, ro=True)
+tool("render_frame", "SEE the composite of all layers at a frame (animatic = fast preview, final = approved pixels only): judge "
+     "timing, layering, parallax and camera moves.",
+     {"shot_id": SHOT, "frame": FRAME, "mode": STR(enum=["animatic", "final"]), "width": WIDTH}, ["shot_id"],
+     fn=_render_frame, ro=True)
+tool("view_image", "SEE any stored image by blob id: an approved view's `blob` (library_get), a job's `blob` (jobs_list, "
+     "review_queue), a drawing's or layer's `blob`. Transparent areas show on light gray.",
+     {"blob": STR("64-hex blob id"), "width": WIDTH}, ["blob"], fn=_view_image, ro=True)
+tool("export_shot", "Render a shot to video (mp4) or a PNG-sequence zip (png); mode final = approved pixels, animatic = "
+     "preview. Waits up to wait_s seconds (default 20, max 90); if still running, call again with export_id.",
+     {"shot_id": SHOT, "format": STR(enum=["mp4", "png"]), "mode": STR(enum=["final", "animatic"]), "wait_s": NUM(),
+      "export_id": STR("Check an earlier export")}, fn=_export)
+
+
+# Execution ----------------------------------------------------------------------------------------------------------
+def _coerce(v, schema):
+    """Models sometimes send numbers or JSON as strings; accept the obvious ones."""
+    kind = schema.get("type")
+    if isinstance(v, str) and kind in ("array", "object"):
+        try:
+            return json.loads(v)
+        except ValueError:
+            return v
+    if isinstance(v, str) and kind in ("integer", "number") and re.fullmatch(r"-?\d+(\.\d+)?", v.strip()):
+        return int(float(v)) if kind == "integer" else float(v)
+    if isinstance(v, float) and kind == "integer" and v == int(v):
+        return int(v)
+    if isinstance(v, str) and kind == "boolean":
+        return v.strip().lower() in ("true", "1", "yes")
+    return v
+
+
+def check_args(t, args):
+    schema = t["def"]["inputSchema"]
+    if not isinstance(args, dict):
+        raise ToolError("arguments must be an object")
+    unknown = [k for k in args if k not in schema["properties"]]
+    if unknown:
+        raise ToolError(f"unknown argument(s): {', '.join(unknown)}. This tool takes: "
+                        f"{', '.join(schema['properties']) or 'no arguments'}")
+    out = {k: _coerce(v, schema["properties"][k]) for k, v in args.items() if v is not None}
+    missing = [k for k in schema["required"] if out.get(k) in (None, "")]
+    if missing:
+        raise ToolError(f"missing required argument(s): {', '.join(missing)}")
+    return out
+
+
+def run_http(api, t, a):
+    method, path = t["http"]
+    used = set()
+
+    def fill(m):
+        used.add(m.group(1))
+        return urllib.parse.quote(str(a[m.group(1)]), safe="")
+
+    path = re.sub(r"\{(\w+)\}", fill, path)
+    rest = {t["ren"].get(k, k): v for k, v in a.items() if k not in used}
+    return api.request(method, path, query=rest) if method in ("GET", "DELETE") else api.request(method, path, body=rest)
+
+
+def _image_block(png: bytes, width: int):
+    """(MCP image content, caption suffix). Downscales to `width`; transparency is shown on light gray."""
+    note = ""
+    try:
+        from PIL import Image
+        im = Image.open(io.BytesIO(png))
+        im.load()
+        if im.mode in ("RGBA", "LA", "P", "PA"):
+            im = im.convert("RGBA")
+            if im.getchannel("A").getextrema()[0] < 255:
+                bg = Image.new("RGBA", im.size, (221, 221, 221, 255))
+                bg.alpha_composite(im)
+                im, note = bg, " Transparent areas are shown on light gray."
+            im = im.convert("RGB")
+        if im.width > width:
+            im = im.resize((width, max(1, round(im.height * width / im.width))), Image.LANCZOS)
+        buf = io.BytesIO()
+        im.save(buf, "PNG", optimize=True)
+        png, note = buf.getvalue(), note + f" Shown at {im.width}x{im.height}."
+    except (ImportError, OSError, ValueError):
+        pass
+    return {"type": "image", "data": base64.b64encode(png).decode("ascii"), "mimeType": "image/png"}, note
+
+
+def render_result(r) -> dict:
+    if isinstance(r, Pic):
+        block, note = _image_block(r.png, r.width)
+        return {"content": [block, {"type": "text", "text": r.caption + note}]}
+    text = r if isinstance(r, str) else "ok" if r is None else json.dumps(r, ensure_ascii=False, separators=(",", ":"))
+    if len(text) > MAX_TEXT:
+        text = text[:MAX_TEXT] + f"\n…[truncated {len(text) - MAX_TEXT} characters; ask for less: summary, filters, limit]"
+    return {"content": [{"type": "text", "text": text}]}
+
+
+def call_tool(api, name, args) -> dict:
+    t = TOOLS.get(name)
+    if not t:
+        raise RpcError(-32602, f"Unknown tool: {name}")
+    try:
+        a = check_args(t, args or {})
+        if t["fn"]:
+            return render_result(t["fn"](api, a))
+        result = run_http(api, t, a)
+        return render_result(t["post"](result, a) if t["post"] else result)
+    except ToolError as e:
+        return {"isError": True, "content": [{"type": "text", "text": str(e)}]}
+    except Exception as e:  # noqa: BLE001 - tell the agent what broke instead of dropping the connection
+        return {"isError": True, "content": [{"type": "text", "text": f"{type(e).__name__}: {e}"}]}
+
+
+# Protocol -----------------------------------------------------------------------------------------------------------
+def _rpc_error(mid, code, message):
+    return {"jsonrpc": "2.0", "id": mid, "error": {"code": code, "message": message}}
+
+
+def handle(api, msg):
+    """One JSON-RPC message -> response dict (None for notifications and stray responses)."""
+    if not isinstance(msg, dict) or ("method" not in msg and not ("result" in msg or "error" in msg)):
+        return _rpc_error(msg.get("id") if isinstance(msg, dict) else None, -32600, "Invalid request")
+    if "method" not in msg:
+        return None
+    mid, method, params, notify = msg.get("id"), msg["method"], msg.get("params") or {}, "id" not in msg
+    try:
+        if method == "initialize":
+            result = {"protocolVersion": params.get("protocolVersion") or PROTOCOL, "capabilities": {"tools": {}},
+                      "serverInfo": {"name": "animator", "version": __version__}}
+            if os.environ.get("ANIMATOR_INSTRUCTIONS", "1") != "0":
+                result["instructions"] = INSTRUCTIONS
+        elif method == "ping":
+            result = {}
+        elif method == "tools/list":
+            result = {"tools": [t["def"] for t in TOOLS.values()]}
+        elif method == "tools/call":
+            result = call_tool(api, params.get("name"), params.get("arguments"))
+        elif notify:
+            return None
+        else:
+            raise RpcError(-32601, f"Method not found: {method}")
+    except RpcError as e:
+        return None if notify else _rpc_error(mid, e.code, str(e))
+    return None if notify else {"jsonrpc": "2.0", "id": mid, "result": result}
+
+
+def serve_stdio(api=None, stdin=None, stdout=None):
+    api = api or Api()
+    stdin = stdin or io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8", newline="\n")
+    stdout = stdout or io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", newline="\n", write_through=True)
+
+    def send(obj):
+        stdout.write(json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n")
+        stdout.flush()
+
+    try:
+        for line in stdin:
+            if not line.strip():
+                continue
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                send(_rpc_error(None, -32700, "Parse error"))
+                continue
+            if (reply := handle(api, msg)) is not None:
+                send(reply)
+    except (BrokenPipeError, KeyboardInterrupt):
+        pass
+
+
+def server_spec(agent: str = "claude", url: str | None = None, home=None, instructions: bool = True) -> dict:
+    """How to launch this server: {command, args, env}. Used for the director's MCP config and `mcp-config`."""
+    env = {"PYTHONPATH": str(config.ROOT), "ANIMATOR_AGENT": agent, "ANIMATOR_URL": url or config.server_url()}
+    if home or os.environ.get("ANIMATOR_HOME"):
+        env["ANIMATOR_HOME"] = str(home or os.environ["ANIMATOR_HOME"])
+    if not instructions:
+        env["ANIMATOR_INSTRUCTIONS"] = "0"
+    return {"command": sys.executable, "args": ["-m", "animator", "mcp"], "env": env}
+
+
+def main():
+    serve_stdio()

@@ -74,7 +74,13 @@ class CodexImageWorker:
                 self.proc.wait(2)
             except Exception:
                 self.proc.kill()
+            for stream in (self.proc.stdin, self.proc.stdout):
+                try:
+                    stream.close()
+                except Exception:
+                    pass
         self.proc = None
+        self.account_type = None
 
     def _send(self, method: str, params: dict | None = None, id: int | None = None):
         msg = {"method": method}

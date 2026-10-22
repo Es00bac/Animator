@@ -1,0 +1,187 @@
+// Timeline data model: rows (camera moves, layers), per-frame exposure of drawings, geometry of the
+// frame axis, hit testing and tooltip text. No drawing and no DOM here.
+import { exposure } from './rig3d.js';
+import { STATUS_LABEL } from './ui.js';
+
+export const HEAD_W = 220;
+export const RULER_H = 46;
+export const NOTE_Y = 38;
+export const PAD = 14;
+export const ROW_H = { cam: 26, cel: 48, layer: 30 };
+export const KIND_LABEL = { background: 'Background', cel: 'Drawing layer', vector: 'Vector layer', image: 'Image layer', guide: 'Guide layer' };
+export const cadenceName = (n) => ({ 1: 'ones', 2: 'twos', 3: 'threes' }[n] || (n > 3 ? `${n}s` : ''));
+export const cadenceHint = (n) => (n === 1 ? 'a new drawing on every frame (on ones)' : `a new drawing every ${n === 2 ? '2nd' : n === 3 ? '3rd' : `${n}th`} frame (on ${cadenceName(n)})`);
+export const SLOT_STATUS = ['planned', 'waiting', 'queued', 'running', 'review', 'approved', 'rejected', 'failed', 'cancelled'];
+
+// Where things sit inside a row (px from the row's top): drawing cells, pose keys, layer-move keys.
+export const lanes = (row) => (row.type === 'cel' ? { cells: 14, pose: 32, xform: 42 } : { cells: row.h / 2, pose: row.h / 2, xform: row.h / 2 });
+
+export function buildModel(state) {
+  const shot = state.shot;
+  if (!shot) return { rows: [], total: 0, jobs: new Map(), duration: 0 };
+  const duration = shot.duration;
+  const jobs = new Map((state.jobs || []).map((j) => [j.id, j]));
+  const byLayer = new Map();
+  for (const d of state.drawings || []) {
+    if (!byLayer.has(d.layer_id)) byLayer.set(d.layer_id, []);
+    byLayer.get(d.layer_id).push(d);
+  }
+  for (const list of byLayer.values()) list.sort((a, b) => a.frame - b.frame);
+  const rows = [
+    { id: 'cam2d', type: 'cam2d', h: ROW_H.cam, keys: shot.camera?.keys || [] },
+    { id: 'cam3d', type: 'cam3d', h: ROW_H.cam, keys: shot.camera3d?.keys || [] },
+  ];
+  for (const layer of [...shot.layers].reverse()) {   // top-most layer first
+    const cast = layer.cast_id ? shot.cast.find((c) => c.id === layer.cast_id) || null : null;
+    const row = { id: layer.id, type: layer.kind === 'cel' ? 'cel' : 'layer', layer, cast, h: layer.kind === 'cel' ? ROW_H.cel : ROW_H.layer };
+    row.xform = new Map();
+    for (const [prop, keys] of Object.entries(layer.transform?.keys || {})) {
+      for (const k of keys || []) {
+        if (!row.xform.has(k.f)) row.xform.set(k.f, []);
+        row.xform.get(k.f).push({ prop, v: k.v, ease: k.ease });
+      }
+    }
+    if (row.type === 'cel') {
+      const list = byLayer.get(layer.id) || [];
+      row.drawings = list;
+      row.byFrame = new Map(list.map((d) => [d.frame, d]));
+      row.poseKeys = cast?.keys || [];
+      const approved = list.filter((d) => d.blob).map((d) => d.frame);
+      row.counts = { approved: approved.length, total: list.length };
+      Object.assign(row, exposureRuns(approved, layer.cycle, duration), { slots: emptySlots(list, layer.step || 2) });
+    } else {
+      row.job = layer.kind === 'background' ? latestJob(state.jobs, (j) => j.type === 'background' && j.layer_id === layer.id) : null;
+    }
+    rows.push(row);
+  }
+  let y = 0;
+  for (const r of rows) { r.y = y; y += r.h; }
+  return { rows, total: y, jobs, duration };
+}
+
+function latestJob(jobs, pred) {
+  let best = null;
+  for (const j of jobs || []) if (pred(j) && (!best || (j.created || 0) >= (best.created || 0))) best = j;
+  return best;
+}
+
+// Which approved drawing is on screen at each frame (hold bars), including repeats from a cycle.
+function exposureRuns(approved, cycle, duration) {
+  const runs = [];
+  let cur = null;
+  for (let f = 0; f < duration; f++) {
+    const e = exposure(approved, f, cycle);
+    const cycled = !!cycle && cycle.end > cycle.start && f >= cycle.end && f < (cycle.until || Infinity);
+    if (e === null || (e === f && !cycled)) { cur = null; continue; }
+    if (cur && cur.src === e && cur.cycled === cycled && cur.b === f - 1) cur.b = f;
+    else runs.push((cur = { a: f, b: f, src: e, cycled }));
+  }
+  return { runs };
+}
+
+// Frames on the layer's cadence between two drawings that have no drawing yet.
+function emptySlots(list, step) {
+  const out = [];
+  for (let i = 0; i + 1 < list.length; i++) {
+    for (let f = list[i].frame + step; f < list[i + 1].frame; f += step) out.push(f);
+  }
+  return out;
+}
+
+// Frame axis ---------------------------------------------------------------------------------------
+export class Geo {
+  constructor() { Object.assign(this, { ppf: 10, scrollX: 0, scrollY: 0, duration: 72, viewW: 800, viewH: 200 }); }
+  x(f) { return PAD + f * this.ppf - this.scrollX; }
+  cx(f) { return this.x(f) + this.ppf / 2; }
+  frameAt(px) { return Math.floor((px + this.scrollX - PAD) / this.ppf); }
+  clampFrame(f) { return Math.max(0, Math.min(this.duration - 1, f)); }
+  get totalW() { return PAD * 2 + this.duration * this.ppf; }
+  get fitPpf() { return Math.max(1.5, (this.viewW - PAD * 2) / Math.max(1, this.duration)); }
+  visible() { return [Math.max(0, this.frameAt(0) - 1), Math.min(this.duration - 1, this.frameAt(this.viewW) + 1)]; }
+}
+
+// Every key diamond on a row, with the lane (y inside the row) it sits in.
+function diamondsOf(row) {
+  const L = lanes(row);
+  if (row.type === 'cam2d' || row.type === 'cam3d') return row.keys.map((k) => ({ kind: row.type, f: k.f, key: k, y: L.pose }));
+  const out = [];
+  for (const [f, props] of row.xform) out.push({ kind: 'xform', f, props, y: L.xform });
+  for (const k of row.poseKeys || []) out.push({ kind: 'pose', f: k.f, key: k, y: L.pose });
+  return out;
+}
+
+export function hitTest(M, geo, x, y, noteHits = []) {
+  if (y < RULER_H) {
+    const note = noteHits.find((n) => Math.hypot(x - n.x, y - n.y) <= 7);
+    return { area: 'ruler', frame: geo.clampFrame(geo.frameAt(x)), note: note?.id || null };
+  }
+  const yy = y - RULER_H + geo.scrollY;
+  const row = M.rows.find((r) => yy >= r.y && yy < r.y + r.h);
+  const frame = geo.clampFrame(geo.frameAt(x));
+  if (!row) return { area: 'empty', frame };
+  const out = { area: 'row', row, frame, outside: geo.frameAt(x) < 0 || geo.frameAt(x) >= geo.duration };
+  const ry = yy - row.y;
+  const dist = (d) => Math.hypot(x - geo.cx(d.f), ry - d.y);
+  const near = diamondsOf(row).filter((d) => Math.abs(x - geo.cx(d.f)) <= 7 && Math.abs(ry - d.y) <= (d.kind === 'xform' ? 6 : 8)).sort((a, b) => dist(a) - dist(b));
+  if (near.length) out.diamond = near[0];
+  if (row.type === 'cel' && !out.diamond) {
+    out.drawing = row.byFrame.get(frame) || null;
+    const run = row.runs.find((r) => frame >= r.a && frame <= r.b);
+    if (run) out.hold = run;
+    if (!out.drawing && row.slots.includes(frame)) out.slot = true;
+  }
+  return out;
+}
+
+// Tooltips -----------------------------------------------------------------------------------------------
+const fnum = (v) => (typeof v === 'number' ? +v.toFixed(2) : v);
+
+export function describe(hit, M, state) {
+  const shot = state.shot;
+  if (!hit || !shot) return null;
+  const fps = shot.fps || 24;
+  const at = (f) => `frame ${f} · ${(f / fps).toFixed(2)} s`;
+  if (hit.area === 'ruler') {
+    if (hit.note) {
+      const n = (state.notes || []).find((x) => x.id === hit.note);
+      if (n) return { title: `${n.verdict[0].toUpperCase()}${n.verdict.slice(1)} note · ${at(n.frame)}`, lines: [n.text, n.status === 'resolved' ? 'Resolved' : 'Click to open the note'] };
+    }
+    return { title: at(hit.frame), lines: ['Click or drag to move the playhead'] };
+  }
+  if (hit.area !== 'row') return null;
+  const { row, frame } = hit;
+  if (hit.diamond) return describeKey(hit.diamond, row, fps);
+  if (row.type === 'cel') {
+    const name = row.cast?.name || row.layer.name;
+    if (hit.drawing) {
+      const d = hit.drawing;
+      const job = d.job_id ? M.jobs.get(d.job_id) : null;
+      const lines = [`${d.origin === 'key' ? 'Key drawing' : `In-between · drawn ${ordinal((d.level ?? 0) + 1)} (middle first)`}`, `Status: ${STATUS_LABEL[d.status] || d.status}${d.blob && d.status !== 'approved' ? ' — an approved picture is still shown meanwhile' : ''}`];
+      if (job) lines.push(`Job: ${job.title || job.type}`, ...(job.error ? [`Problem: ${String(job.error).slice(0, 140)}`] : []));
+      lines.push('Double-click to open it in Review');
+      return { title: `${name} · ${at(frame)}`, lines };
+    }
+    if (hit.hold) {
+      const run = hit.hold;
+      return { title: `${name} · ${at(frame)}`, lines: [run.cycled ? `Cycle repeat: shows the drawing from frame ${run.src}` : `Hold: the approved drawing from frame ${run.src} stays on screen`, `until frame ${run.b + 1} (the next approved drawing)`] };
+    }
+    if (hit.slot) return { title: `${name} · ${at(frame)}`, lines: [`Empty slot on ${cadenceName(row.layer.step) || 'this cadence'}`, 'No drawing is planned here yet. Use “Fill in-betweens”.'] };
+    return { title: `${name} · ${at(frame)}`, lines: [row.drawings.length ? 'No drawing here' : 'No drawings yet. Right-click for “Draw key at this frame”.'] };
+  }
+  if (row.type === 'layer') {
+    const l = row.layer;
+    const extra = l.kind === 'background' ? (row.job ? `Background picture: ${STATUS_LABEL[row.job.status] || row.job.status}` : l.blob ? 'Background picture approved' : 'No background picture yet') : l.kind === 'vector' ? `${(l.shapes || []).length} shape(s)` : l.blob ? 'Still image' : 'No image yet';
+    return { title: `${l.name} · ${at(frame)}`, lines: [`${KIND_LABEL[l.kind] || l.kind} · ${extra}`] };
+  }
+  return { title: `${row.type === 'cam2d' ? 'Camera move' : 'Staging camera'} · ${at(frame)}`, lines: [] };
+}
+
+function ordinal(n) { const s = ['th', 'st', 'nd', 'rd'], v = n % 100; return n + (s[(v - 20) % 10] || s[v] || s[0]); }
+
+function describeKey(d, row, fps) {
+  const when = `frame ${d.f} · ${(d.f / fps).toFixed(2)} s`;
+  if (d.kind === 'pose') return { title: `Pose key · ${when}`, lines: [`${row.cast?.name || 'Character'}: a pose you set on purpose`, `Easing to the next key: ${d.key.ease || 'linear'}`, 'Click to jump here · Alt-click to delete'] };
+  if (d.kind === 'xform') return { title: `Layer move key · ${when}`, lines: d.props.map((p) => `${p.prop} = ${fnum(p.v)} (${p.ease || 'linear'})`).concat(['Click to jump here · Alt-click to delete']) };
+  if (d.kind === 'cam2d') return { title: `Camera move key · ${when}`, lines: [['zoom', 'pan_x', 'pan_y', 'rotation'].map((k) => `${k} ${fnum(d.key[k] ?? 0)}`).join(' · '), 'Click to jump here · Alt-click to delete'] };
+  return { title: `Staging camera key · ${when}`, lines: [`lens ${fnum(d.key.fov)}° · at ${d.key.pos.map(fnum).join(', ')}`, 'Click to jump here · Alt-click to delete'] };
+}

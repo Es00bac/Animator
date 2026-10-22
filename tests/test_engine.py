@@ -1,0 +1,170 @@
+"""Job engine and Codex worker, end to end against the offline fake Codex server. No model quota is used."""
+
+import importlib.util
+import os
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+from PIL import Image
+
+from animator import server
+from animator.codex_worker import CodexError, CodexImageWorker
+from animator.studio import Forbidden
+
+FAKE = str(Path(__file__).with_name("fake_codex.py"))
+HAVE_GUIDE = importlib.util.find_spec("animator.guide") is not None
+
+
+def drain(engine, timeout=30):
+    """Run the queue until nothing is waiting-ready, queued or running."""
+    end = time.time() + timeout
+    while time.time() < end:
+        engine._tick()
+        st = engine.store
+        if not engine.running and not st.list("jobs", status="queued"):
+            engine._tick()
+            if not engine.running and not st.list("jobs", status="queued"):
+                return
+        time.sleep(0.05)
+    raise AssertionError("queue did not drain")
+
+
+class WorkerTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        os.environ.pop("FAKE_CODEX_MODE", None)
+
+    def tearDown(self):
+        os.environ.pop("FAKE_CODEX_MODE", None)
+        self.tmp.cleanup()
+
+    def test_generate(self):
+        w = CodexImageWorker(FAKE, model="gpt-6.1-sol", effort="max")
+        st = w.connect()
+        self.assertTrue(st["subscription"])
+        self.assertTrue(st["image_generation"])
+        self.assertIn("gpt-6.1-sol", st["models"])
+        out = w.generate("draw", [], Path(self.tmp.name))
+        self.assertTrue(Path(out["path"]).exists())
+        self.assertEqual(out["revised_prompt"], "fake revised prompt")
+        w.close()
+
+    def test_failures(self):
+        for mode, needle in (("fail", "fake failure"), ("noimage", "without an image"), ("apikey", "ChatGPT")):
+            os.environ["FAKE_CODEX_MODE"] = mode
+            w = CodexImageWorker(FAKE)
+            with self.assertRaises(CodexError) as cm:
+                w.generate("draw", [], Path(self.tmp.name))
+            self.assertIn(needle, str(cm.exception))
+            w.close()
+
+
+class EngineTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        os.environ.pop("FAKE_CODEX_MODE", None)
+        self.studio = server.build(self.tmp.name, start_engine=False)
+        self.studio.update_settings({"codex_command": FAKE})
+        self.engine = self.studio.engine
+
+    def tearDown(self):
+        self.engine.stop()
+        self.tmp.cleanup()
+
+    def test_reference_sheet_flow(self):
+        s = self.studio
+        bob = s.create_asset("character", "Bob", "stocky courier with short red hair")
+        jobs = s.request_sheet(bob["id"])
+        drain(self.engine)
+        front = s._get("jobs", jobs[0]["id"])
+        self.assertEqual(front["status"], "review")
+        # Other views wait for the approved front view.
+        self.assertEqual(s._get("jobs", jobs[1]["id"])["status"], "waiting")
+        # The person reserves reference approval; an agent cannot approve.
+        with self.assertRaises(Forbidden):
+            s.approve(front["id"], by="claude")
+        s.approve(front["id"], by="user")
+        blob = s.asset(bob["id"])["views"]["front"]["approved"]["blob"]
+        img = Image.open(s.store.blob_path(blob))
+        self.assertEqual(img.mode, "RGBA")
+        alpha = img.getchannel("A")
+        self.assertLess(alpha.getpixel((5, 5)), 10, "flat key background should be removed")
+        self.assertGreater(alpha.getpixel((770, 500)), 245, "the subject stays opaque")
+        # With auto approval the remaining views finish on their own, each referencing the front view.
+        s.update_settings({"review_policy": {**s.settings()["review_policy"], "reference": "auto"}})
+        drain(self.engine)
+        side = s._get("jobs", jobs[1]["id"])
+        self.assertEqual(side["status"], "approved")
+        self.assertIn("Image 1: Approved front view of Bob", side["frozen"]["prompt"])
+        self.assertTrue(all(v["approved"] for v in s.asset(bob["id"])["views"].values()))
+
+    def test_composite_waits_for_parts(self):
+        s = self.studio
+        s.update_settings({"review_policy": {"reference": "auto", "key": "auto", "inbetween": "auto",
+                                             "background": "auto"}})
+        bob = s.create_asset("character", "Bob", "courier")
+        uni = s.create_asset("outfit", "Uniform A", "navy courier uniform")
+        comp = s.create_composite("Bob in Uniform A", bob["id"], [uni["id"]])
+        drain(self.engine)
+        self.assertTrue(all(not v["approved"] for v in s.asset(comp["id"])["views"].values()))
+        s.request_sheet(bob["id"])
+        s.request_sheet(uni["id"])
+        drain(self.engine)
+        views = s.asset(comp["id"])["views"]
+        self.assertTrue(all(v["approved"] for v in views.values()))
+        job = s._get("jobs", views["front"]["approved"]["job"])
+        prompt = job["frozen"]["prompt"]
+        self.assertIn("Outfit reference “Uniform A”", prompt)
+        self.assertIn("Character reference “Bob”", prompt)
+
+    def test_failed_job_and_retry(self):
+        s = self.studio
+        os.environ["FAKE_CODEX_MODE"] = "fail"
+        prop = s.create_asset("prop", "Lamp", "brass desk lamp")
+        job = s.request_sheet(prop["id"], ["front"])[0]
+        drain(self.engine)
+        self.assertEqual(s._get("jobs", job["id"])["status"], "failed")
+        os.environ["FAKE_CODEX_MODE"] = "ok"
+        self.engine.stop()  # the next run spawns a fresh fake server with the new mode
+        self.engine.workers.clear()
+        self.engine._stop.clear()
+        s.retry(job["id"])
+        drain(self.engine)
+        self.assertEqual(s._get("jobs", job["id"])["status"], "review")
+
+    @unittest.skipUnless(HAVE_GUIDE, "animator.guide not available")
+    def test_keys_then_midpoint_first_inbetweens(self):
+        s = self.studio
+        s.update_settings({"review_policy": {"reference": "auto", "key": "human", "inbetween": "auto",
+                                             "background": "auto"}})
+        bob = s.create_asset("character", "Bob", "courier", request_sheet=True)
+        drain(self.engine)
+        p = s.create_project("Pilot")
+        shot = s.create_shot(p["id"], "Wave", "Bob waves", seconds=1)
+        cast = s.add_cast(shot["id"], bob["id"])
+        s.apply_preset(shot["id"], cast["id"], 12, "wave_right")
+        k0 = s.request_key(shot["id"], cast["layer_id"], 0)
+        k12 = s.request_key(shot["id"], cast["layer_id"], 12)
+        plan = s.plan_inbetweens(shot["id"], cast["layer_id"], 0, 12, step=2)
+        self.assertEqual(plan["order"][0], {"frame": 6, "between": [0, 12], "level": 0})
+        drain(self.engine)
+        # Keys need the person; in-betweens cannot start before both endpoints are approved.
+        self.assertEqual(s._get("jobs", k0["id"])["status"], "review")
+        self.assertTrue(all(s._get("jobs", j)["status"] == "waiting" for j in plan["jobs"]))
+        s.approve(k0["id"])
+        s.approve(k12["id"])
+        drain(self.engine)
+        statuses = {d["frame"]: d["status"] for d in s.drawings(shot["id"], cast["layer_id"])}
+        self.assertEqual(statuses, {0: "approved", 2: "approved", 4: "approved", 6: "approved", 8: "approved",
+                                    10: "approved", 12: "approved"})
+        mid = s._get("jobs", plan["jobs"][0])
+        labels = [i["label"] for i in mid["frozen"]["images"]]
+        self.assertTrue(labels[0].startswith("START drawing (frame 0)"))
+        self.assertTrue(labels[1].startswith("END drawing (frame 12)"))
+        self.assertTrue(any(l.startswith("POSE GUIDE") for l in labels))
+
+
+if __name__ == "__main__":
+    unittest.main()

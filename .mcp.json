@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "animator": {
+      "type": "stdio",
+      "command": "python3",
+      "args": ["-m", "animator", "mcp"],
+      "env": {
+        "PYTHONPATH": "~/work_space/Animator",
+        "ANIMATOR_AGENT": "claude"
+      }
+    }
+  }
+}

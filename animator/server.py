@@ -6,6 +6,7 @@ The server binds to localhost only.
 """
 
 import io
+import os
 import json
 import mimetypes
 import re
@@ -617,6 +618,7 @@ def build(data_dir: Path | None = None, worker_factory=None, start_engine: bool 
 
 
 def serve(host: str = config.HOST, port: int = config.PORT, data_dir=None):
+    os.environ["ANIMATOR_URL"] = f"http://{host}:{port}"  # director sessions reach this studio through it
     studio = build(data_dir)
     Handler.studio = studio
     httpd = ThreadingHTTPServer((host, port), Handler)

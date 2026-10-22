@@ -801,8 +801,6 @@ class Studio:
 
     # Freezing a job: decide exactly which images and words go to the model --------------------------
     def freeze(self, job: dict) -> dict:
-        from . import guide  # imported lazily: rendering pulls in numpy and Pillow
-
         s = self.settings()
         size = tuple(s["gen_size"])
         images = []
@@ -839,6 +837,8 @@ class Studio:
             frozen = {"prompt": prompt, "images": images, "size": None, "cutout": cutout,
                       "key_color": asset.get("key_color", "#00ff00"), "fit": "contain"}
         elif job["type"] in ("key", "inbetween"):
+            from . import guide  # imported lazily: rendering pulls in numpy and Pillow
+
             shot = self.shot(job["shot_id"])
             layer = self._layer(shot, job["layer_id"])
             member = self._cast(shot, layer["cast_id"])
@@ -879,6 +879,8 @@ class Studio:
             frozen = {"prompt": prompt, "images": images, "size": list(size), "cutout": True,
                       "key_color": subject.get("key_color", "#00ff00"), "fit": "contain", "guide": gblob}
         elif job["type"] == "background":
+            from . import guide
+
             shot = self.shot(job["shot_id"])
             env_id = job["request"].get("environment_id")
             env = self.asset(env_id) if env_id else None
