@@ -293,6 +293,14 @@ class RegistrationTest(unittest.TestCase):
             self.assertNotEqual(d["blob"], raw_blob)
             self.assertEqual(d["history"][-1]["blob"], raw_blob)
             self.assertIn("scale", d["registration"])
+            # Re-staged: the character moves; refit follows it, and a later plain re-registration keeps the new window.
+            s.set_pose_key(shot["id"], cast["id"], 0, root={"pos": [1.2, 0, 0]})
+            s.reregister(shot["id"], layer["id"], refit=True)
+            moved = s._get("drawings", d["id"])["placement"]
+            self.assertGreater(moved[0], window[0] + 50)
+            s.reregister(shot["id"], layer["id"])
+            again = s._get("drawings", d["id"])["placement"]
+            self.assertAlmostEqual(again[0], moved[0], delta=2)
             s.engine.stop()
 
 

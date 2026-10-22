@@ -1407,9 +1407,11 @@ class Studio:
                 continue
             with Image.open(self.store.blob_path(raw)) as r:
                 img = r.convert("RGBA")
-            window, size = frozen["placement"], tuple(frozen["size"])
-            if refit:
-                window, size = self.cel_window(shot, member, d["frame"])
+            fit = d.get("fit") or {}  # a window chosen by an earlier refit (the character was re-staged since)
+            window, size = fit.get("window") or frozen["placement"], tuple(fit.get("size") or frozen["size"])
+            if refit or fit:
+                if refit:
+                    window, size = self.cel_window(shot, member, d["frame"])
                 k = min(size[0] / img.width, size[1] / img.height)  # the old canvas, uniformly into the new one
                 fitted = Image.new("RGBA", tuple(size), (0, 0, 0, 0))
                 piece = img.resize((max(1, round(img.width * k)), max(1, round(img.height * k))), Image.LANCZOS)
@@ -1426,6 +1428,8 @@ class Studio:
                 d = self._get("drawings", d["id"])
                 d["history"].append({"blob": d["blob"], "job": d.get("approved_job"), "placement": d.get("placement")})
                 d.update({"blob": self.store.put_blob_image(out), "placement": [x, y, w, h], "registration": info})
+                if refit:
+                    d["fit"] = {"window": list(window), "size": list(size)}
                 self.store.put("drawings", d)
             done.append({"frame": d["frame"], "registration": info})
         self.bus.publish("drawings.registered", f"Re-registered {len(done)} drawings on “{layer['name']}” to the rig",
