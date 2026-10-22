@@ -105,6 +105,33 @@ class Studio:
                                        **{k: v for k, v in data.items() if k in ("layer_id", "cast_id", "f")}})
         return shot
 
+    def mannequin_preview(self, asset_id: str, view: str = "front", preset: str = "stand", size=(768, 1024),
+                          body: dict | None = None):
+        """The character's own guide mannequin (body shape, proportions, markers) in a pose preset, from the front, side,
+        back or three-quarter, exactly as the image model sees mannequins. body: unsaved body changes to preview."""
+        from . import guide
+        asset = self.asset(asset_id)
+        if asset["kind"] not in ("character", "composite"):
+            raise StudioError("mannequins are for characters")
+        member = model.new_cast(asset)
+        if body:
+            member["body"] = {**member["body"], **self._check_body(body)}
+        if preset not in rig.PRESETS:
+            raise StudioError(f"unknown pose preset {preset!r}")
+        p = rig.preset(preset)
+        h = float(member["body"].get("height_m", 1.7))
+        member["keys"] = [{"f": 0, "root": {"pos": [0, 0, 0], "yaw": 0}, "joints": p["joints"], "ease": "linear"}]
+        pose = rig.evaluate(member["keys"], 0)
+        member["keys"][0]["root"]["pos"][1] = -rig.lowest_point(pose, member["body"])
+        yaw = {"front": 0, "three_quarter": 35, "side": 90, "back": 180}.get(view, 0)
+        import math
+        d = h * 2.6
+        a = math.radians(yaw)
+        cam = {"pos": [math.sin(a) * d, h * 0.55, math.cos(a) * d], "target": [0, h * 0.5, 0], "fov": 30}
+        shot = {"id": "preview", "width": size[0], "height": size[1], "duration": 1, "objects": [], "cast": [member],
+                "layers": [], "camera3d": {"keys": [{"f": 0, **cam, "ease": "linear"}]}}
+        return guide.render_pose_guide(shot, 0, size=size, window=[0, 0, size[0], size[1]])
+
     # Floor plans ----------------------------------------------------------------------------------------------------
     def stage_plan(self, shot_id: str, environment_id: str | None = None, by: str = "user") -> dict:
         """Stage the shot's environment floor plan as layout blocks (blocks staged from the plan before are replaced;

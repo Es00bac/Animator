@@ -421,6 +421,13 @@ def _pose_plant(s, a, q, b, by):
     return s.pose_plant(a["id"], a["cid"], b.get("frames"), by)
 
 
+@route("GET", "/api/assets/{id}/mannequin.png")
+def _mannequin(s, a, q, b, by):
+    body = json.loads(q["body"]) if q.get("body") else None
+    w = max(64, min(1536, _int(q, "w", 512)))
+    return _png(s.mannequin_preview(a["id"], q.get("view", "front"), q.get("preset", "stand"), (w, round(w * 4 / 3)), body))
+
+
 @route("POST", "/api/shots/{id}/stage-plan")
 def _stage_plan(s, a, q, b, by):
     return s.stage_plan(a["id"], b.get("environment_id"), by)
