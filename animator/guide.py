@@ -16,7 +16,7 @@ import math
 import numpy as np
 from PIL import Image, ImageColor, ImageDraw
 
-from . import rig
+from . import framing, rig
 
 BG = (242, 241, 238)
 FLOOR_FAR = (228, 227, 223)
@@ -55,11 +55,21 @@ def _mul(color, k):
 class _Cam:
     """The staging camera for one render; `project` is `rig.project` for one point."""
 
-    def __init__(self, cam: dict, w: int, h: int):
+    def __init__(self, cam: dict, w: int, h: int, frame=None, window=None):
+        """frame: the shot frame (W, H) the camera's field of view describes; window: the [x, y, w, h] part of it
+        (in frame pixels) this w x h image shows. Without a window the image covers the frame plus overscan."""
         self.pos = tuple(float(c) for c in cam["pos"])
         self.right, self.up, self.fwd = rig.camera_basis(cam)
-        self.focal = (h / 2) / math.tan(math.radians(cam.get("fov", 35)) / 2)
-        self.cx, self.cy = w / 2, h / 2
+        half = math.tan(math.radians(cam.get("fov", 35)) / 2)
+        if frame is None:
+            self.focal = (h / 2) / half
+            self.cx, self.cy = w / 2, h / 2
+            return
+        FW, FH = frame
+        win = window or framing.frame_window(FW, FH, (w, h))
+        k = w / win[2]
+        self.focal = (FH / 2) / half * k
+        self.cx, self.cy = (FW / 2 - win[0]) * k, (FH / 2 - win[1]) * k
 
     def to_cam(self, p):
         d = (p[0] - self.pos[0], p[1] - self.pos[1], p[2] - self.pos[2])
@@ -523,12 +533,17 @@ def _draw_figure(target: Image.Image, ss: int, origin, fig: _Figure, ew: float, 
 
 
 # Rendering -----------------------------------------------------------------------------------------
-def _render(shot, f, size, figures, floor, blocks, transparent=False):
+def _camera(shot, f, size, window=None):
+    frame = (int(shot.get("width", 1920)), int(shot.get("height", 1080)))
+    return _Cam(rig.camera_at(shot, f), int(size[0]), int(size[1]), frame, window)
+
+
+def _render(shot, f, size, figures, floor, blocks, transparent=False, cam=None):
     w, h = int(size[0]), int(size[1])
     if not (8 <= w <= 8192 and 8 <= h <= 8192):
         raise ValueError("guide size must be between 8 and 8192 pixels each way")
     ss = 3 if w * h <= 800_000 else 2
-    cam = _Cam(rig.camera_at(shot, f), w, h)
+    cam = cam or _camera(shot, f, size)
     ew = max(1.0, 1.3 * w / 1536)
     solids = _block_order([_Block(o) for o in (shot.get("objects") or [])], cam) if blocks else []
     for b in solids:
@@ -572,15 +587,17 @@ def _cast(shot, cast_ids):
     return chosen, [c for c in cast if c not in chosen]
 
 
-def render_pose_guide(shot: dict, f: float, size=(1536, 1024), cast_ids=None, onion=(), others="hide") -> Image.Image:
+def render_pose_guide(shot: dict, f: float, size=(1536, 1024), cast_ids=None, onion=(), others="hide",
+                      window=None) -> Image.Image:
     """The pose guide image for frame f from the staging camera (RGB, no text).
 
     cast_ids: cast members drawn solid (None = all). onion: other frames whose poses of those members are
     drawn first as faint desaturated ghosts. others: "ghost" draws unselected members as faint gray,
-    "hide" omits them.
+    "hide" omits them. window: the part of the shot frame to show ([x, y, w, h] frame pixels, see framing.py);
+    by default the whole frame plus overscan.
     """
     chosen, rest = _cast(shot, cast_ids)
-    cam = _Cam(rig.camera_at(shot, f), int(size[0]), int(size[1]))
+    cam = _camera(shot, f, size, window)
     figures = []
     if others == "ghost":
         figures += [_Figure(c, f, cam, "gray") for c in rest]
@@ -588,16 +605,17 @@ def render_pose_guide(shot: dict, f: float, size=(1536, 1024), cast_ids=None, on
         if of != f:
             figures += [_Figure(c, of, cam, "onion") for c in chosen]
     figures += [_Figure(c, f, cam) for c in chosen]
-    return _render(shot, f, size, figures, floor=True, blocks=True)
+    return _render(shot, f, size, figures, floor=True, blocks=True, cam=cam)
 
 
-def render_layout(shot: dict, f: float, size=(1536, 1024)) -> Image.Image:
+def render_layout(shot: dict, f: float, size=(1536, 1024), window=None) -> Image.Image:
     """Floor grid and layout blocks only, from the staging camera (RGB): the guide for background art."""
-    return _render(shot, f, size, [], floor=True, blocks=True)
+    return _render(shot, f, size, [], floor=True, blocks=True, cam=_camera(shot, f, size, window))
 
 
-def render_mannequins(shot: dict, f: float, size=(1536, 1024), cast_ids=None) -> Image.Image:
+def render_mannequins(shot: dict, f: float, size=(1536, 1024), cast_ids=None, window=None) -> Image.Image:
     """The mannequins alone on a transparent background (RGBA): stand-ins for undrawn cels."""
     chosen, _ = _cast(shot, cast_ids)
-    cam = _Cam(rig.camera_at(shot, f), int(size[0]), int(size[1]))
-    return _render(shot, f, size, [_Figure(c, f, cam) for c in chosen], floor=False, blocks=False, transparent=True)
+    cam = _camera(shot, f, size, window)
+    return _render(shot, f, size, [_Figure(c, f, cam) for c in chosen], floor=False, blocks=False, transparent=True,
+                   cam=cam)

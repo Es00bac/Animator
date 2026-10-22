@@ -247,9 +247,12 @@ def _render_guide(api, a):
         return _png(api, f"/api/shots/{sid}/layout.png", {"f": f}, f"Layout guide (floor and blocks only), frame {f}.",
                     a.get("width"))
     onion = ",".join(str(int(x)) for x in a.get("onion") or [])
-    return _png(api, f"/api/shots/{sid}/guide.png", {"f": f, "cast": a.get("cast_id"), "onion": onion or None},
+    return _png(api, f"/api/shots/{sid}/guide.png", {"f": f, "cast": a.get("cast_id"), "onion": onion or None,
+                                                       "frame_lines": "1"},
                 f"Pose guide, frame {f}. Blue = character-left limbs, red = character-right, gray = torso/head, nose "
-                f"cone = facing" + (f"; faint ghosts = frames {onion}." if onion else "."), a.get("width"))
+                f"cone = facing" + (f"; faint ghosts = frames {onion}" if onion else "") + ". The dashed orange box "
+                "(added for you, not sent to the image model) is the finished frame: anything outside it is trimmed, so "
+                "keep heads, hands and feet that matter inside it.", a.get("width"))
 
 
 def _render_frame(api, a):
@@ -460,9 +463,13 @@ tool("plan_inbetweens", "Plan in-betweens between two key drawings (`start`, `en
       "direction": DIRECTION}, ["start", "end"],
      http=("POST", "/api/shots/{shot_id}/layers/{layer_id}/inbetweens"))
 tool("paint_background", "Queue the background plate of a shot from the layout guide (staging camera and blocks) and the "
-     "environment's approved references. One image. Reuse one plate across shots and pan over it.",
+     "environment's approved references. One image covering the frame plus a little overscan. For a camera move, "
+     "set extend = [left, top, right, bottom] in frame widths/heights to paint beyond the frame (e.g. [0, 0, 0.6, 0] "
+     "before panning right with camera_key pan_x). Reuse one plate across shots and pan over it.",
      {"shot_id": SHOT, "layer_id": STR("Background layer; default the first"), "environment_id": STR("Default: the shot's"),
-      "direction": DIRECTION}, http=("POST", "/api/shots/{shot_id}/background"), post=lambda r, a: _job(r))
+      "direction": DIRECTION, "extend": {"type": "array", "items": {"type": "number"},
+                                         "description": "[left, top, right, bottom] extra coverage, fractions of the frame"}},
+     http=("POST", "/api/shots/{shot_id}/background"), post=lambda r, a: _job(r))
 
 # Tools: jobs and review ---------------------------------------------------------------------------------------------
 tool("jobs_list", "Recent image jobs (digest, newest last). status: waiting, queued, running, review, approved, rejected, "

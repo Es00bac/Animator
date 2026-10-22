@@ -231,6 +231,17 @@ export async function mount(container, ctx) {
     g.strokeStyle = 'rgba(30,30,40,.7)'; g.lineWidth = 1; g.strokeRect(x - 0.5, y - 0.5, fw + 1, fh + 1);
     g.fillStyle = 'rgba(255,255,255,.78)'; g.font = `11px ${T.font}`; g.textAlign = 'left';
     g.fillText(`Pose guide frame · ${V.W} × ${V.H} · what the drawing model sees`, x, y + fh + 15);
+    // The finished frame: the shot's aspect ratio cut from the middle of the drawing (cover fit).
+    const shot = ctx.state.shot;
+    const aspect = shot ? shot.width / shot.height : 16 / 9;
+    const iw = Math.min(V.W, V.H * aspect), ih = iw / aspect;
+    if (V.W - iw > 1 || V.H - ih > 1) {
+      const ix = x + ((V.W - iw) / 2) * V.s, iy = y + ((V.H - ih) / 2) * V.s;
+      g.setLineDash([6, 4]); g.strokeStyle = 'rgba(255,196,0,.85)'; g.lineWidth = 1.2;
+      g.strokeRect(ix, iy, iw * V.s, ih * V.s); g.setLineDash([]);
+      g.fillStyle = 'rgba(255,196,0,.95)'; g.textAlign = 'right';
+      g.fillText(`Final ${shot ? `${shot.width}×${shot.height}` : '16:9'} frame — outside the dashes is trimmed`, ix + iw * V.s - 4, iy - 4);
+    }
     g.restore();
   }
 

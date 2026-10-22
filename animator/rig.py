@@ -335,3 +335,21 @@ def project(cam: dict, p, width: int, height: int):
 
 def pixels_per_meter(cam: dict, depth: float, height: int) -> float:
     return (height / 2) / math.tan(math.radians(cam.get("fov", 35)) / 2) / max(depth, 1e-4)
+
+
+def screen_bounds(shot: dict, member: dict, f: float, W: int, H: int):
+    """[x0, y0, x1, y1] in shot-frame pixels covering a cast member's mannequin at frame f (None if unseen)."""
+    cam = camera_at(shot, f)
+    world = solve(evaluate(member.get("keys") or [], f), member.get("body"))
+    focal = (H / 2) / math.tan(math.radians(cam.get("fov", 35)) / 2)
+    xs, ys = [], []
+    for b in bones(world, member.get("body")):
+        pts = [(b["a"], b["radius"]), (b["b"], b["radius"])] if b["kind"] == "bone" else [(b["center"], max(b["radii"]) * 1.3)]
+        for p, r in pts:
+            x, y, d = project(cam, p, W, H)
+            if x is None:
+                continue
+            rp = r * focal / d
+            xs += [x - rp, x + rp]
+            ys += [y - rp, y + rp]
+    return [min(xs), min(ys), max(xs), max(ys)] if xs else None

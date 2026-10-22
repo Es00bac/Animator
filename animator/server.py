@@ -287,7 +287,8 @@ def _inbetweens(s, a, q, b, by):
 
 @route("POST", "/api/shots/{id}/background")
 def _background(s, a, q, b, by):
-    return s.request_background(a["id"], b.get("layer_id"), b.get("environment_id"), b.get("direction", ""), by)
+    return s.request_background(a["id"], b.get("layer_id"), b.get("environment_id"), b.get("direction", ""), by,
+                                b.get("extend"))
 
 
 @route("GET", "/api/jobs")
@@ -401,7 +402,28 @@ def _guide_png(s, a, q, b, by):
     cast = q.get("cast")
     onion = [int(x) for x in q.get("onion", "").split(",") if x != ""]
     img = guide.render_pose_guide(shot, _int(q, "f", 0), size=size, cast_ids=[cast] if cast else None, onion=onion)
+    if q.get("frame_lines") == "1":
+        _frame_lines(img, shot)
     return _png(img)
+
+
+def _frame_lines(img, shot):
+    """Mark the finished frame (the shot's aspect, cut from the middle of the drawing) on a preview guide.
+    Never on images sent to the image model."""
+    from PIL import ImageDraw
+
+    W, H = img.size
+    aspect = shot["width"] / shot["height"]
+    iw = min(W, H * aspect)
+    ih = iw / aspect
+    x0, y0 = (W - iw) / 2, (H - ih) / 2
+    d = ImageDraw.Draw(img)
+    for i in range(0, int(iw), 18):  # dashed rectangle
+        d.line([(x0 + i, y0), (x0 + min(i + 10, iw), y0)], fill=(230, 160, 0), width=2)
+        d.line([(x0 + i, y0 + ih), (x0 + min(i + 10, iw), y0 + ih)], fill=(230, 160, 0), width=2)
+    for i in range(0, int(ih), 18):
+        d.line([(x0, y0 + i), (x0, y0 + min(i + 10, ih))], fill=(230, 160, 0), width=2)
+        d.line([(x0 + iw, y0 + i), (x0 + iw, y0 + min(i + 10, ih))], fill=(230, 160, 0), width=2)
 
 
 @route("GET", "/api/shots/{id}/layout.png")

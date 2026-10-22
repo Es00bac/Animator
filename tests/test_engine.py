@@ -160,6 +160,10 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(statuses, {0: "approved", 2: "approved", 4: "approved", 6: "approved", 8: "approved",
                                     10: "approved", 12: "approved"})
         mid = s._get("jobs", plan["jobs"][0])
+        # A standing figure is drawn as a tall cut-out around the mannequin, then placed back at that window.
+        self.assertEqual(mid["frozen"]["size"], [1024, 1536])
+        d6 = next(d for d in s.drawings(shot["id"], cast["layer_id"]) if d["frame"] == 6)
+        self.assertEqual(d6["placement"], mid["frozen"]["placement"])
         # Each drawing is conformed to the rig: same height as the mannequin, standing where its feet are.
         reg = mid["result"]["registration"]
         self.assertIn("scale", reg)

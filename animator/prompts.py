@@ -122,10 +122,12 @@ def cel_drawing(subject: dict, shot: dict, frame: int, images: list, *, mode: st
     lines.append(f"Character design: {subject.get('description') or subject['name']}")
     lines.append(GUIDE_EXPLAINER)
     lines.append(image_list(images))
+    shape = "portrait" if size[1] > size[0] else "landscape" if size[0] > size[1] else "square"
     lines.append(
-        f"Canvas: {size[0]}x{size[1]} landscape, the same framing as the pose guide, so the drawing lines up "
-        "with the background when layered. Draw only this character, nothing else: no background, no other "
-        "characters, no props unless they are worn or held."
+        f"Canvas: {size[0]}x{size[1]} ({shape}), exactly the canvas of the pose guide. This drawing is a cut-out "
+        "layer that the studio places into the scene, so the character must have exactly the mannequin's size and "
+        "position on this canvas. Draw only this character, nothing else: no background, no other characters, no "
+        "props unless they are worn or held."
     )
     lines.append(_cutout_rule(subject.get("key_color", "#00ff00")))
     lines.append(_style_line(project, style))

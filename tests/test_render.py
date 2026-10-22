@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 
-from animator import compose, guide, rig, server, vector
+from animator import framing, compose, guide, rig, server, vector
 from animator.store import new_id
 
 BG = (242, 241, 238)
@@ -108,8 +108,18 @@ class GuideTest(StudioCase):
     SIZE = (768, 512)
 
     def screen(self, sc, name, f=0, cid=None):
+        """Canvas position of a joint: pose_at gives shot-frame coordinates; the guide canvas shows the frame plus
+        overscan (framing.frame_window)."""
         x, y = self.studio.pose_at(sc.shot_id, cid or sc.cast["id"], f)["screen"][name]
-        return x * self.SIZE[0], y * self.SIZE[1]
+        shot = sc.shot
+        W, H = shot["width"], shot["height"]
+        win = framing.frame_window(W, H, self.SIZE)
+        k = self.SIZE[0] / win[2]
+        return (x * W - win[0]) * k, (y * H - win[1]) * k
+
+    def canvas(self, shot, p, f=0):
+        """Canvas position and depth of a world point on a default guide of SIZE."""
+        return guide._camera(shot, f, self.SIZE).project(p)
 
     def test_joint_colors_follow_pose_at(self):
         sc = self.scene()
@@ -137,9 +147,8 @@ class GuideTest(StudioCase):
         shot, member = sc.shot, sc.shot["cast"][0]
         world = rig.solve(rig.evaluate(member["keys"], 0), member["body"])
         head = next(b for b in rig.bones(world, member["body"]) if b["kind"] == "head")
-        cam = rig.camera_at(shot, 0)
-        x, y, z = rig.project(cam, head["center"], *self.SIZE)
-        r = head["radii"][1] * (self.SIZE[1] / 2) / math.tan(math.radians(cam["fov"]) / 2) / z
+        x, y, z = self.canvas(shot, head["center"])
+        r = head["radii"][1] * guide._camera(shot, 0, self.SIZE).focal / z
         win = arr(guide.render_pose_guide(shot, 0, size=self.SIZE))[int(y - r):int(y + r), int(x - r):int(x + r), :3]
         lum = win.mean(axis=2)
         ys, xs = np.nonzero((lum > 190) & (lum < 232) & (win[..., 0] - win[..., 2] >= 6))
@@ -192,11 +201,10 @@ class GuideTest(StudioCase):
         self.studio.add_object(sc.shot_id, "crate", "box", pos=[0.9, 0, -2.0], size=[1, 1, 1], color="#c04040")
         shot = sc.shot
         img = guide.render_layout(shot, 0, self.SIZE)
-        cam = rig.camera_at(shot, 0)
         for x in (-1.8, 0, 1.8):
-            c = px(img, *rig.project(cam, [x, 0.6, 0], *self.SIZE)[:2])
+            c = px(img, *self.canvas(shot, [x, 0.6, 0])[:2])
             self.assertGreater(c[1] - c[2], 25, f"block at x={x}")  # each shape shows its color, not the background
-        c = px(img, *rig.project(cam, [0.9, 0.5, -1.5], *self.SIZE)[:2])  # middle of the crate's front face
+        c = px(img, *self.canvas(shot, [0.9, 0.5, -1.5])[:2])  # middle of the crate's front face
         self.assertGreater(c[0] - c[2], 50)
         self.assertEqual(int(((arr(img)[..., 2] - arr(img)[..., 0]) > 60).sum()), 0)  # no mannequin in the layout
 

@@ -7,6 +7,8 @@ naming who did it, so the interface can show agents at work in real time.
 import math
 import threading
 
+from PIL import Image
+
 from . import model, prompts, rig, timing
 from .config import DEFAULT_SETTINGS
 from .events import EventBus
@@ -391,7 +393,7 @@ class Studio:
         pose = rig.evaluate(member["keys"], f)
         world = rig.solve(pose, member["body"])
         cam = rig.camera_at(shot, f)
-        w, h = self.settings()["gen_size"]
+        w, h = shot["width"], shot["height"]
         screen = {}
         for name, j in world.items():
             x, y, d = rig.project(cam, j["pos"], w, h)
@@ -481,7 +483,7 @@ class Studio:
         return layer
 
     LAYER_FIELDS = {"name", "visible", "opacity", "blend", "parallax", "step", "fit", "anchor", "effects",
-                    "cycle", "blob", "shapes", "transform", "register", "register_k"}
+                    "cycle", "blob", "shapes", "transform", "register", "register_k", "placement"}
 
     def _apply_layer_props(self, layer: dict, props: dict):
         for k, v in props.items():
@@ -636,7 +638,11 @@ class Studio:
                 "order": [{"frame": p[0], "between": [p[1], p[2]], "level": p[3]} for p in planned]}
 
     def request_background(self, shot_id: str, layer_id: str | None = None, environment_id: str | None = None,
-                           direction: str = "", by: str = "user") -> dict:
+                           direction: str = "", by: str = "user", extend=None) -> dict:
+        """Paint a background plate. extend = [left, top, right, bottom] fractions of the frame to paint beyond it,
+        so a camera move can pan across the plate (e.g. [0, 0, 0.6, 0] for a pan to the right)."""
+        if extend is not None and (len(extend) != 4 or any(float(x) < 0 or float(x) > 3 for x in extend)):
+            raise StudioError("extend is [left, top, right, bottom], each between 0 and 3 frame widths/heights")
         shot = self.shot(shot_id)
         if layer_id:
             layer = self._layer(shot, layer_id)
@@ -650,7 +656,9 @@ class Studio:
             env = self.asset(env_id)
             deps = [{"view": [env_id, v]} for v in model.view_keys(env["kind"]) if not env["views"][v].get("approved")]
         return self._new_job("background", by, shot_id=shot_id, layer_id=layer["id"], frame=0, deps=deps,
-                             request={"direction": direction, "environment_id": env_id}, review_class="background",
+                             request={"direction": direction, "environment_id": env_id,
+                                      "extend": [float(x) for x in extend] if extend else None},
+                             review_class="background",
                              title=f"{shot['name']} · background")
 
     def redraw(self, job_id: str, note: str, by: str = "user") -> dict:
@@ -750,7 +758,8 @@ class Studio:
                 d = self._get("drawings", job["drawing_id"])
                 if d.get("blob"):
                     d["history"].append({"blob": d["blob"], "job": d.get("approved_job")})
-                d.update({"blob": blob, "approved_job": job_id, "status": "approved", "job_id": job_id})
+                d.update({"blob": blob, "approved_job": job_id, "status": "approved", "job_id": job_id,
+                          "placement": (job.get("frozen") or {}).get("placement")})
                 self.store.put("drawings", d)
             elif job["type"] == "background":
                 shot = self.shot(job["shot_id"])
@@ -758,6 +767,7 @@ class Studio:
                 if layer.get("blob"):
                     layer.setdefault("history", []).append(layer["blob"])
                 layer["blob"] = blob
+                layer["placement"] = (job.get("frozen") or {}).get("placement")
                 self._save_shot(shot, by, f"New background on “{layer['name']}”", layer_id=layer["id"])
             self.set_job(job, "approved", by, f"Approved: {job['title']}" + (f" — {note}" if note else ""))
         if self.engine:
@@ -837,7 +847,7 @@ class Studio:
             frozen = {"prompt": prompt, "images": images, "size": None, "cutout": cutout,
                       "key_color": asset.get("key_color", "#00ff00"), "fit": "contain"}
         elif job["type"] in ("key", "inbetween"):
-            from . import guide  # imported lazily: rendering pulls in numpy and Pillow
+            from . import framing, guide, imaging  # imported lazily: rendering pulls in numpy and Pillow
 
             shot = self.shot(job["shot_id"])
             layer = self._layer(shot, job["layer_id"])
@@ -845,31 +855,49 @@ class Studio:
             subject = self.asset(member["asset_id"])
             style = self.store.get("assets", project.get("style_id")) if project and project.get("style_id") else None
             f = job["frame"]
-            t = None
+            W, H = shot["width"], shot["height"]
+            t, onion, ends = None, [], []
             if job["type"] == "inbetween":
                 lo, hi = job["request"]["start"], job["request"]["end"]
-                dlo = self._drawing_at(shot["id"], layer["id"], lo)
-                dhi = self._drawing_at(shot["id"], layer["id"], hi)
-                add(dlo and dlo.get("blob"), f"START drawing (frame {lo}) — same character, earlier in the motion")
-                add(dhi and dhi.get("blob"), f"END drawing (frame {hi}) — same character, later in the motion")
+                ends = [(lo, self._drawing_at(shot["id"], layer["id"], lo), "START", "earlier"),
+                        (hi, self._drawing_at(shot["id"], layer["id"], hi), "END", "later")]
                 t = (f - lo) / max(1, hi - lo)
                 onion = [lo, hi]
-            else:
-                onion = []
+            # The character is drawn as a cut-out on its own canvas: a window around the mannequin (and, for an
+            # in-between, around both end drawings, so all three line up exactly inside it).
+            boxes = [rig.screen_bounds(shot, member, x, W, H) for x in [f, *onion]]
+            for _, d, _, _ in ends:
+                if d and d.get("placement"):
+                    boxes.append(framing.rect_box(d["placement"]))
+            if not any(boxes):
+                raise StudioError(f"{member['name']} is not in front of the staging camera at frame {f}")
+            window, size = framing.fit_window(framing.union(*boxes))
+            for x, d, word, when in ends:
+                if d and d.get("blob"):
+                    src = Image.open(self.store.blob_path(d["blob"]))
+                    rect = d.get("placement") or framing.cover_placement(W, H, src.width, src.height)
+                    aligned = self.store.put_blob_image(framing.place_into(src, rect, window, size))
+                    add(aligned, f"{word} drawing (frame {x}) — same character, {when} in the motion, already "
+                                 "positioned exactly where it belongs on this canvas")
+            if not ends:
                 prev = [d for d in self.drawings(shot["id"], layer["id"]) if d["frame"] < f and d.get("blob")]
                 if prev:
                     add(prev[-1]["blob"], f"Previous approved drawing of this character (frame {prev[-1]['frame']}) "
-                                          "for continuity of design, size and lighting")
+                                          "for continuity of design and lighting")
             for v in model.view_keys(subject["kind"]):
                 add((subject["views"][v].get("approved") or {}).get("blob"),
                     f"Model sheet of {subject['name']}, {v.replace('_', ' ')} view — exact design to follow")
-            guide_img = guide.render_pose_guide(shot, f, size=size, cast_ids=[member["id"]], onion=onion)
+            guide_img = guide.render_pose_guide(shot, f, size=size, cast_ids=[member["id"]], onion=onion, window=window)
             gblob = self.store.put_blob_image(guide_img)
-            add(gblob, "POSE GUIDE for this exact frame and camera" +
+            add(gblob, "POSE GUIDE for this exact frame, camera and canvas" +
                 (" (faint ghosts show the start and end poses)" if onion else ""))
             bg = next((l for l in shot["layers"] if l["kind"] == "background" and l.get("blob") and l.get("visible")), None)
             if bg:
-                add(bg["blob"], "Background plate of the shot, for scale, perspective and lighting only — do not draw it")
+                src = Image.open(self.store.blob_path(bg["blob"]))
+                rect = bg.get("placement") or framing.cover_placement(W, H, src.width, src.height)
+                behind = self.store.put_blob_image(framing.place_into(src, rect, window, size))
+                add(behind, "The background behind the character on this canvas, for scale, perspective and lighting "
+                            "only — do not draw it")
             pose = rig.evaluate(member["keys"], f)
             if style:
                 add((style["views"]["sample"].get("approved") or {}).get("blob"), "Art style reference (style only)")
@@ -877,11 +905,10 @@ class Studio:
                                          t=t, project=project, style=style, direction=job["request"].get("direction", ""),
                                          note=job["request"].get("note", ""), size=size)
             frozen = {"prompt": prompt, "images": images, "size": list(size), "cutout": True,
-                      "key_color": subject.get("key_color", "#00ff00"), "fit": "contain", "guide": gblob}
+                      "key_color": subject.get("key_color", "#00ff00"), "fit": "contain", "guide": gblob,
+                      "placement": window}
             if layer.get("register", True):
-                from . import imaging
-
-                rig_alpha = guide.render_mannequins(shot, f, size, [member["id"]]).getchannel("A")
+                rig_alpha = guide.render_mannequins(shot, f, size, [member["id"]], window=window).getchannel("A")
                 frozen["register"] = {"target": imaging.silhouette(rig_alpha), "k": float(layer.get("register_k", 1.0))}
         elif job["type"] == "background":
             from . import guide
@@ -890,7 +917,16 @@ class Studio:
             env_id = job["request"].get("environment_id")
             env = self.asset(env_id) if env_id else None
             style = self.store.get("assets", project.get("style_id")) if project and project.get("style_id") else None
-            layout = guide.render_layout(shot, job.get("frame") or 0, size=size)
+            from . import framing
+
+            W, H = shot["width"], shot["height"]
+            window = framing.frame_window(W, H, size)
+            ext = job["request"].get("extend")  # [left, top, right, bottom] as fractions of the frame, for pans
+            if ext:
+                box = framing.union(framing.rect_box(window),
+                                    [-ext[0] * W, -ext[1] * H, W + ext[2] * W, H + ext[3] * H])
+                window, size = framing.fit_window(box, margin=0.0)
+            layout = guide.render_layout(shot, job.get("frame") or 0, size=size, window=window)
             lblob = self.store.put_blob_image(layout)
             add(lblob, "LAYOUT GUIDE: the exact camera, horizon and block placement")
             if env:
@@ -901,7 +937,7 @@ class Studio:
             prompt = prompts.background(shot, images, env, project, style, job["request"].get("direction", ""),
                                         job["request"].get("note", ""), size)
             frozen = {"prompt": prompt, "images": images, "size": list(size), "cutout": False,
-                      "key_color": "#00ff00", "fit": "cover", "guide": lblob}
+                      "key_color": "#00ff00", "fit": "cover", "guide": lblob, "placement": window}
         else:
             raise StudioError(f"unknown job type {job['type']}")
         return frozen

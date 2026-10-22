@@ -30,7 +30,6 @@ import numpy as np
 from PIL import Image, ImageColor
 
 from . import guide, rig, timing, vector
-from .config import DEFAULT_SETTINGS
 from .model import CAMERA2D_PROPS, LAYER_PROPS
 
 CAMERA_DEFAULT = {"pan_x": 0, "pan_y": 0, "zoom": 1.0, "rotation": 0}
@@ -85,21 +84,17 @@ def _blob_image(store, digest: str):
     return _IMAGES.get(("blob", str(store.root), digest), load)
 
 
-def _gen_size(store) -> tuple:
-    doc = store.get("settings", "studio") or {}
-    return tuple(doc.get("gen_size") or DEFAULT_SETTINGS["gen_size"])
-
-
 # Layer sources -------------------------------------------------------------------------------------
 def _drawings(store, shot_id: str, layer_id: str, cache):
-    """(sorted frames, {frame: blob}) of the layer's drawings that have approved pixels."""
+    """(sorted frames, {frame: (blob, placement)}) of the layer's drawings that have approved pixels.
+    placement is the drawing's window in shot-frame pixels (None for legacy full-frame cels)."""
     key = ("drawings", shot_id, layer_id)
     if cache is not None and key in cache:
         return cache[key]
     by_frame = {}
     for d in store.list("drawings", shot_id=shot_id, layer_id=layer_id):  # oldest first: the newest wins
         if d.get("blob") and store.has_blob(d["blob"]):
-            by_frame[int(d["frame"])] = d["blob"]
+            by_frame[int(d["frame"])] = (d["blob"], d.get("placement"))
     result = (sorted(by_frame), by_frame)
     if cache is not None:
         cache[key] = result
@@ -108,7 +103,8 @@ def _drawings(store, shot_id: str, layer_id: str, cache):
 
 def _layout_image(shot, f, size):
     cam = rig.camera_at(shot, f)
-    sig = json.dumps([shot.get("objects"), cam, list(size)], sort_keys=True, default=str)
+    sig = json.dumps([shot.get("objects"), cam, list(size), shot.get("width"), shot.get("height")], sort_keys=True,
+                     default=str)
     return _IMAGES.get(("layout", hashlib.sha1(sig.encode()).hexdigest()),
                        lambda: _premultiplied(guide.render_layout(shot, f, size)))
 
@@ -116,6 +112,12 @@ def _layout_image(shot, f, size):
 def _stand_in(shot, f, size, cast_ids):
     img = guide.render_mannequins(shot, f, size, cast_ids)
     return _premultiplied(img) if img.getbbox() else None
+
+
+def _frame_sized(shot, scale):
+    """Render size for a full-frame helper picture at the output resolution."""
+    W, H = int(shot.get("width", 1920)), int(shot.get("height", 1080))
+    return max(8, round(W * min(scale, 1.0))), max(8, round(H * min(scale, 1.0)))
 
 
 def _source(store, shot, layer, f, mode, scale, cache):
@@ -127,10 +129,16 @@ def _source(store, shot, layer, f, mode, scale, cache):
     kind = layer.get("kind")
     W, H = int(shot.get("width", 1920)), int(shot.get("height", 1080))
     animatic = mode == "animatic"
-    gen = _gen_size(store) if animatic else None
 
     def plain(img):
         return None if img is None else (img, img.width, img.height, (0, 0, 1, 1))
+
+    def placed(img, rect):
+        """A piece generated for a window: the layer acts as a full-frame picture with the piece at `rect`."""
+        if img is None:
+            return None
+        rect = rect or [0, 0, W, H]
+        return img, W, H, (rect[0], rect[1], rect[2] / img.width, rect[3] / img.height), "none"
 
     if kind == "vector":
         full = vector.render_shapes(layer, f, W, H, shot.get("fps", 24), scale=scale)
@@ -143,20 +151,24 @@ def _source(store, shot, layer, f, mode, scale, cache):
         frames, blobs = _drawings(store, shot.get("id"), layer["id"], cache)
         shown = timing.exposure(frames, f, layer.get("cycle"))
         if shown is not None:
-            return plain(_blob_image(store, blobs[shown]))
+            blob, rect = blobs[shown]
+            img = _blob_image(store, blob)
+            return placed(img, rect) if rect else plain(img)
         if animatic and layer.get("cast_id"):
-            return plain(_stand_in(shot, f, gen, [layer["cast_id"]]))
+            return placed(_stand_in(shot, f, _frame_sized(shot, scale), [layer["cast_id"]]), None)
         return None
     if kind == "guide" and not animatic:
         return None
     blob = layer.get("blob")
     img = _blob_image(store, blob) if blob and store.has_blob(blob) else None
-    if img is None and animatic:
+    if img is not None:
+        return placed(img, layer["placement"]) if layer.get("placement") else plain(img)
+    if animatic:
         if kind == "background":
-            img = _layout_image(shot, f, gen)
-        elif kind == "guide":
-            img = _stand_in(shot, f, gen, None)
-    return plain(img)
+            return placed(_layout_image(shot, f, _frame_sized(shot, scale)), None)
+        if kind == "guide":
+            return placed(_stand_in(shot, f, _frame_sized(shot, scale), None), None)
+    return None
 
 
 # Placement and camera -------------------------------------------------------------------------------
@@ -331,8 +343,8 @@ def render_frame(store, shot: dict, f: float, mode: str = "animatic", size=None,
         src = _source(store, shot, layer, f, mode, ow / W, cache)
         if src is None:
             continue
-        img, nw, nh, (ox, oy, sx, sy) = src
-        fit = "none" if layer.get("kind") == "vector" else layer.get("fit") or "cover"
+        img, nw, nh, (ox, oy, sx, sy), *placed = src
+        fit = placed[0] if placed else "none" if layer.get("kind") == "vector" else layer.get("fit") or "cover"
         dx, dy = _shake(layer, f, fps)
         to_view = to_out @ _T(dx, dy) @ _camera_matrix(cam, layer.get("parallax", 1.0), W, H) \
             @ _layer_matrix(layer, props, W, H, nw, nh, fit)  # nominal image pixels -> output pixels

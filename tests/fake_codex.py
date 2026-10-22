@@ -6,11 +6,34 @@ FAKE_CODEX_LOG: optional file receiving each request as a JSON line.
 """
 import json
 import os
+import re
 import sys
+
+import numpy as np
 
 from PIL import Image, ImageDraw
 
 mode = os.environ.get("FAKE_CODEX_MODE", "ok")
+
+
+def trace(guide_path):
+    """'Draw' the character over the pose guide's mannequin, 15% too big and off-center, the way a real image model
+    drifts, on a flat green background on the guide's canvas."""
+    g = np.asarray(Image.open(guide_path).convert("RGB")).astype(np.int32)
+    sat = g.max(axis=2) - g.min(axis=2)
+    figure = (sat > 40) | (g.mean(axis=2) < 170)  # blue/red limbs and the darker gray torso, not the pale floor grid
+    h, w = figure.shape
+    out = Image.new("RGB", (w, h), (0, 255, 0))
+    body = Image.new("RGB", (w, h), (226, 170, 140))
+    mask = Image.fromarray((figure * 255).astype(np.uint8))
+    ys, xs = np.nonzero(figure)
+    if len(xs):
+        cx, bottom = xs.mean(), ys.max()
+        s = 1.15
+        data = (1 / s, 0, cx - cx / s - 9 / s, 0, 1 / s, bottom - bottom / s - 14 / s)
+        mask = mask.transform((w, h), Image.AFFINE, data, resample=Image.BILINEAR)
+    out.paste(body, (0, 0), mask)
+    return out
 log = os.environ.get("FAKE_CODEX_LOG")
 threads = {}
 
@@ -49,11 +72,18 @@ for line in sys.stdin:
             send({"method": "turn/completed", "params": {"turn": {"status": "failed", "error": {"message": "fake failure"}}}})
             continue
         if mode != "noimage":
-            # A figure on a flat green key background, like a model that ignored transparency.
-            img = Image.new("RGB", (1536, 1024), (0, 255, 0))
-            d = ImageDraw.Draw(img)
-            d.ellipse((700, 200, 840, 340), fill=(240, 200, 170), outline=(20, 20, 20), width=6)
-            d.rectangle((690, 340, 850, 700), fill=(40, 60, 140), outline=(20, 20, 20), width=6)
+            inputs = params.get("input") or []
+            text = " ".join(i.get("text", "") for i in inputs if i.get("type") == "text")
+            images = [i["path"] for i in inputs if i.get("type") == "localImage"]
+            m = re.search(r"Image (\d+): POSE GUIDE", text)
+            if m and int(m.group(1)) <= len(images):
+                img = trace(images[int(m.group(1)) - 1])
+            else:
+                # A figure on a flat green key background, like a model that ignored transparency.
+                img = Image.new("RGB", (1536, 1024), (0, 255, 0))
+                d = ImageDraw.Draw(img)
+                d.ellipse((700, 200, 840, 340), fill=(240, 200, 170), outline=(20, 20, 20), width=6)
+                d.rectangle((690, 340, 850, 700), fill=(40, 60, 140), outline=(20, 20, 20), width=6)
             path = os.path.join(threads[tid], "fake.png")
             img.save(path)
             send({"method": "item/agentMessage/delta", "params": {"delta": "Here is the drawing."}})
