@@ -458,7 +458,8 @@ class ModelFigure(Figure):
     """A set piece's 3D model in the guide's z-buffer: flat-shaded facets grouped by the direction they face (one tone
     and one outline per group), so mannequins and models hide each other correctly."""
 
-    def __init__(self, tris, cam, color=(196, 190, 180)):
+    def __init__(self, model, cam, color=(196, 190, 180)):
+        tris, shade = model
         self.ghost, self.style, self.markers, self.hands = None, "model", [], None
         self.height = float(np.ptp(tris[..., 1])) or 1.0
         self.head = self.base = None
@@ -466,19 +467,18 @@ class ModelFigure(Figure):
         tris = np.asarray(tris, float)
         n = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
         n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
-        toward = np.array(cam.pos) - tris.mean(axis=1)  # winding is unknown: every face turned to the camera
+        toward = np.array(cam.pos) - tris.mean(axis=1)  # kept two-sided: back faces are hidden by the z-buffer
         n[(n * toward).sum(axis=1) < 0] *= -1
-        q = np.round(n * 2.0).astype(np.int64)  # 5 x 5 x 5 direction buckets: one facet group each
-        key = (q[:, 0] + 2) * 25 + (q[:, 1] + 2) * 5 + (q[:, 2] + 2)
-        uniq, inv = np.unique(key, return_inverse=True)
-        mean = np.zeros((len(uniq), 3))
-        np.add.at(mean, inv, n)
-        mean /= np.maximum(np.linalg.norm(mean, axis=1, keepdims=True), 1e-12)
+        sn = np.asarray(shade, float)  # smooth normals: two-sided, turned the same way as the faces
+        sn[(sn * toward).sum(axis=1) < 0] *= -1
+        lam = np.maximum(0.0, sn @ light)
+        inv = np.digitize(lam, (0.25, 0.6))  # three cel tones: shadow, mid, light (the outlines fall between them)
+        tones = (0.62, 0.84, 1.04)
         self.verts, self.normals, self.tri_face = tris, n, inv
-        self.nfaces = len(uniq) + 2
-        self.nose_face, self.head_face = len(uniq), len(uniq) + 1
+        self.nfaces = 3 + 2
+        self.nose_face, self.head_face = 3, 4
         self.face_col = np.zeros((self.nfaces, 3), np.float32)
-        self.face_col[:len(uniq)] = np.asarray(color, np.float32) * _lit(mean, light)[:, None]
+        self.face_col[:3] = np.asarray(color, np.float32)[None] * np.array(tones, np.float32)[:, None]
         self.nose_color = np.zeros(3, np.float32)
         self.face = np.zeros(3, np.float32)
         self._camera_space(cam)

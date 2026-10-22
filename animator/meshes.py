@@ -103,7 +103,9 @@ def simplify(v, f, target=6000):
         nv /= np.bincount(inv)[:, None]
         nf = inv[f]
         nf = nf[(nf[:, 0] != nf[:, 1]) & (nf[:, 1] != nf[:, 2]) & (nf[:, 0] != nf[:, 2])]
-        nf = np.unique(np.sort(nf, axis=1), axis=0) if len(nf) else nf  # drop duplicates (winding is re-derived)
+        if len(nf):  # drop duplicate triangles, keeping each one's original winding (outward normals)
+            _u, first = np.unique(np.sort(nf, axis=1), axis=0, return_index=True)
+            nf = nf[np.sort(first)]
         if len(nf) <= target:
             return nv, nf
     return nv, nf
@@ -132,7 +134,18 @@ def fit(model, block: dict, yaw: float = 0.0):
     c, s = math.cos(a), math.sin(a)
     rot = np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]])
     pts = (v * k) @ rot.T + np.asarray(block["pos"], float)
-    return pts[f]
+    return pts[f], _smooth_normals(pts, f)
+
+
+def _smooth_normals(v, f):
+    """Per-triangle shading normals from area-weighted vertex normals (smooth across the simplified surface)."""
+    fn = np.cross(v[f[:, 1]] - v[f[:, 0]], v[f[:, 2]] - v[f[:, 0]])
+    vn = np.zeros_like(v)
+    for i in range(3):
+        np.add.at(vn, f[:, i], fn)
+    vn /= np.maximum(np.linalg.norm(vn, axis=1, keepdims=True), 1e-12)
+    tn = vn[f].mean(axis=1)
+    return tn / np.maximum(np.linalg.norm(tn, axis=1, keepdims=True), 1e-12)
 
 
 ROOT = None  # the studio's data directory (set by Studio): models are <ROOT>/models/<sha256>.glb
