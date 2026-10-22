@@ -390,6 +390,23 @@ def reach(pose: dict, body: dict | None, side: str, target, joint: str = "wrist"
     return {sh: [round(vec[0], 2), round(vec[1], 2), round(vec[2], 2)], el: [round(vec[3], 2), 0, 0]}
 
 
+def face_point(pose: dict, body: dict | None = None, where: str = "lips", out: float = 0.0) -> list:
+    """A point on the front of the head in world space ("lips", "eyes", "chin", "nose"), `out` meters further along
+    where the face points (e.g. a finger's length in front of the lips)."""
+    w = solve(pose, body)
+    h = float((body or {}).get("height_m", 1.7))
+    hs = float((body or {}).get("head_scale", 1.0))
+    R = w["head"]["rot"]
+    c = [HEAD_CENTER[0] * h, HEAD_CENTER[1] * h + (hs - 1.0) * HEAD_RADII[1] * h, HEAD_CENTER[2] * h]
+    ry, rz = HEAD_RADII[1] * h * hs, HEAD_RADII[2] * h * hs
+    local = {"lips": (0.0, -0.45 * ry, 0.92 * rz), "eyes": (0.0, 0.1 * ry, 0.9 * rz), "chin": (0.0, -0.8 * ry, 0.6 * rz),
+             "nose": (0.0, -0.15 * ry, 1.0 * rz)}[where]
+    p = [c[i] + local[i] for i in range(3)]
+    p[2] += out
+    d = _apply(R, p)
+    return [w["head"]["pos"][i] + d[i] for i in range(3)]
+
+
 def sit(pose: dict, body: dict | None = None, seat: float = 0.0, forward: float = 0.3, apart: float = 0.09) -> dict:
     """The pose seated on a surface `seat` meters high (0: the floor): the root moves so the hip joints rest just above
     the surface, and each foot is solved (reach) onto the floor `forward` meters in front of its hip and `apart` meters
