@@ -11,6 +11,7 @@ export const v3 = {
   sub: (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]],
   mul: (a, k) => [a[0] * k, a[1] * k, a[2] * k],
   dot: (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2],
+  cross: (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]],
   len: (a) => Math.hypot(a[0], a[1], a[2]),
   norm: (a) => { const n = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / n, a[1] / n, a[2] / n]; },
   lerp: (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t],
@@ -36,14 +37,14 @@ export function panOrbit(o, fov, H, dx, dy) {
 }
 
 // Distance and target that keep a set of world points in view.
-export function fitPoints(points, fov, aspect) {
+export function fitPoints(points, fov, aspect, margin = 0.95) {
   if (!points.length) return { target: [0, 0.9, 0], dist: 7 };
   const lo = [0, 1, 2].map((i) => Math.min(...points.map((p) => p[i])));
   const hi = [0, 1, 2].map((i) => Math.max(...points.map((p) => p[i])));
   const target = [0, 1, 2].map((i) => (lo[i] + hi[i]) / 2);
   const radius = Math.max(0.8, Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2);
   const half = Math.min(rad(fov) / 2, Math.atan(Math.tan(rad(fov) / 2) * aspect));
-  return { target, dist: clamp((radius * 0.95) / Math.sin(half), 2.5, 40) };
+  return { target, dist: clamp((radius * margin) / Math.sin(half), 2.5, 40) };
 }
 
 const depthOf = (cam, basis, p) => (p[0] - cam.pos[0]) * basis.fwd[0] + (p[1] - cam.pos[1]) * basis.fwd[1] + (p[2] - cam.pos[2]) * basis.fwd[2];

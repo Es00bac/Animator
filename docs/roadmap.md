@@ -34,7 +34,9 @@ everything the person does; what it does never makes the person's work irrelevan
 - **Multiple shot cameras per scene**, each keyed over the whole scene; a **cut list** row on the scene timeline picks
   which camera is live when (drag cut points); the scene plays as edited, with the live camera highlighted.
 - **Free-flying viewport**: move freely in the 3D scene (fly / orbit / pan, WASD + mouse), see every shot camera as a
-  frustum with its framing, look through any camera, place a camera from the current view.
+  frustum with its framing, look through any camera, place a camera from the current view. *Built for the shot's one
+  staging camera (Rig & staging: Orbit, Fly, Look through camera, Set camera from view; the drawing takes a list of
+  cameras with one marked live); several cameras follow the scene model below.*
 - Each shot keeps its own layers and drawings (they depend on the camera); editing the action in the scene updates
   every shot of it.
 

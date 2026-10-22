@@ -5,6 +5,9 @@ const NS = 'http://www.w3.org/2000/svg';
 const ICONS = {
   camera: '<rect x="1.8" y="4.5" width="9" height="7" rx="1.6"/><path d="M11 7.4l3.2-1.9v5L11 8.6z"/>',
   orbit: '<ellipse cx="8" cy="8" rx="6.3" ry="2.7" transform="rotate(-28 8 8)"/><circle cx="8" cy="8" r="1.7" fill="currentColor" stroke="none"/>',
+  fly: '<path d="M2.4 7.6L13.6 2.4 8.4 13.6 7.2 8.8z"/>',
+  setcam: '<path d="M2.5 5.5v-3h3M10.5 2.5h3v3M13.5 10.5v3h-3M5.5 13.5h-3v-3"/><path d="M8 5.6l2.4 2.4L8 10.4 5.6 8z" fill="currentColor"/>',
+  guides: '<rect x="2" y="3" width="12" height="10" rx="1.2"/><path d="M6 3v10M10 3v10M2 6.3h12M2 9.7h12" stroke-width="1"/>',
   onion: '<circle cx="6" cy="8" r="3.8"/><circle cx="10.2" cy="8" r="3.8" stroke-dasharray="2 1.8"/>',
   guide: '<rect x="2" y="3" width="12" height="10" rx="1.6"/><circle cx="5.7" cy="6.4" r="1"/><path d="M2.6 12l3.6-3.4 2.4 2.2 2-1.8 3.2 3"/>',
   panel: '<rect x="2" y="3" width="12" height="10" rx="1.6"/><path d="M10 3v10"/>',

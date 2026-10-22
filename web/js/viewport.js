@@ -1,19 +1,24 @@
 // Rig & staging tab: a canvas viewport on the 3D mannequin rig, with a side inspector.
-// Two views of the same scene: "Shot camera" (through the staging camera, letterboxed to the pose
-// guide frame) and "Orbit" (a free camera). Math and mannequin drawing come from rig3d.js.
+// Two kinds of view of the same scene. The editor views are the person's own: "Orbit" turns around the scene and "Fly" moves
+// freely through it (viewport-fly.js); there the shot camera is an object in the scene (a body, its view cone, its path:
+// viewport-camera.js). "Look through camera" shows exactly what the shot camera sees at this frame, masked to the shot's frame.
+// "Set camera from view" turns the editor view into a camera key. Math and mannequin drawing come from rig3d.js.
 import { el } from './ui.js';
 import { cameraAt, cameraBasis, drawMannequins, evaluatePose, loadRig, project, rigDef, solve } from './rig3d.js';
 import { createActions } from './viewport-actions.js';
+import { coneDepth, drawCone, drawConeWash, drawGuides, drawTrail, liveCamera, shotCameras } from './viewport-camera.js';
 import { JOINT_LABEL, keyState, makeKey, onionFrames, upsertKey } from './viewport-data.js';
+import { LOOK_DEG_PER_PX, createFlyKeys, dolly, eyePos, isFlyKey, lookAround, lookDir, seat, slide, wheelMeters } from './viewport-fly.js';
 import { showGuide } from './viewport-guide.js';
 import { mountInspector } from './viewport-inspector.js';
-import { clamp, distToSegment, fitPoints, floorHit, inPoly, orbitCamera, panOrbit } from './viewport-math.js';
-import { blockOccluders, dotColor, drawAxes, drawBlock, drawBlocks, drawCameraPath, drawFloor, drawFloorTone, drawFrustum, drawHalo, drawMotionPath, drawShadow, hexRgb, jointPoints, sortBlocks } from './viewport-scene.js';
+import { clamp, distToSegment, fitPoints, floorHit, inPoly, orbitCamera, panOrbit, v3 } from './viewport-math.js';
+import { blockOccluders, dotColor, drawAxes, drawBlock, drawBlocks, drawFloor, drawFloorTone, drawHalo, drawMotionPath, drawShadow, hexRgb, jointPoints, sortBlocks } from './viewport-scene.js';
 import { buildToolbar } from './viewport-toolbar.js';
-import { store } from './viewport-ui.js';
+import { fmt, store } from './viewport-ui.js';
 
-const ORBIT_FOV = 40;
+const EDITOR_FOV = 40;   // the lens of the editor views (the shot camera has its own)
 const PRESETS = { orbit34: [32, 16], front: [0, 3], side: [90, 3], top: [0, 84] };
+const VIEWS = ['shot', 'orbit', 'fly'];
 
 export async function mount(container, ctx) {
   const root = el('div', { class: 'rg-root' });
@@ -25,21 +30,29 @@ export async function mount(container, ctx) {
   }
 
   const S = {
-    view: store.get('view', 'shot'), orbit: { target: [0, 0.9, 0], dist: 7, az: 32, el: 16 },
+    view: store.get('view', 'shot'),    // 'shot' = look through the shot camera; 'orbit' and 'fly' are the person's own editor view
+    nav: store.get('nav', 'orbit'),     // the editor view to come back to after looking through the camera
+    orbit: { target: [0, 0.9, 0], dist: 7, az: 32, el: 16 },   // the editor camera, shared by Orbit and Fly (viewport-fly.js)
     onion: store.get('onion', { on: true, mode: 'keys', n: 3 }),
     joints: store.get('joints', true), paths: store.get('paths', true), inspector: store.get('inspector', true),
+    guides: store.get('guides', false),
     joint: null, object: null, hover: null,
+    flown: false,                       // Fly moved the camera since Orbit last chose its pivot
     pv: { cast: null, cam: null },   // local previews while a slider or the floor ring is being dragged
   };
+  if (!VIEWS.includes(S.view)) S.view = 'shot';
+  if (S.view !== 'shot') S.nav = S.view;
+  if (S.nav !== 'fly') S.nav = 'orbit';
   const act = createActions(ctx);
+  const flyKeys = createFlyKeys();
   const canvas = el('canvas', { class: 'rg-canvas', tabindex: '0', 'aria-label': '3D rig viewport' });
   const hudTop = el('div', { class: 'rg-hud rg-hud-top' });
   const hudHelp = el('div', { class: 'rg-hud rg-hud-help' });
   const stage = el('div', { class: 'rg-stage' }, canvas, hudTop, hudHelp);
   const inspEl = el('aside', { class: 'rg-inspector' });
   let size = { w: 0, h: 0, dpr: 1 };
-  let hit = { joints: [], tags: [], ring: null, bodies: [], blocks: [] };
-  let lastView = null, drag = null, raf = 0, shotId = null, needsFit = false, hudKey = '', narrowChecked = false;
+  let hit = { joints: [], tags: [], ring: null, bodies: [], blocks: [], cams: [], camBodies: [] };
+  let lastView = null, drag = null, raf = 0, flyRaf = 0, flyT = 0, shotId = null, needsFit = false, hudKey = '', narrowChecked = false, pointerOver = false;
   const g = canvas.getContext('2d');
 
   // Host interface for the inspector and toolbar ---------------------------------------------------
@@ -51,17 +64,26 @@ export async function mount(container, ctx) {
     get view() { return S.view; },
     get joint() { return S.joint; },
     get object() { return S.object; },
-    setView(v) { S.view = v; store.set('view', v); changed(); },
+    setView(v) {
+      if (v === S.view || !VIEWS.includes(v)) return;
+      if (v === 'orbit') settle();   // turn about what Fly was looking at
+      S.view = v; S.hover = null;
+      if (v !== 'shot') { S.nav = v; store.set('nav', v); }
+      store.set('view', v);
+      flyKeys.clear();
+      changed();
+    },
+    toggleLook() { H.setView(S.view === 'shot' ? S.nav : 'shot'); },
+    setCameraFromView: () => setCameraFromView(),
     selectJoint(n) { S.joint = n; changed(); },
     selectObject(id) { S.object = id; changed(); },
     stopPlayback() { if (ctx.state.playing) { ctx.state.playing = false; ctx.emit('playing', false); } },
     preview(castId, patch) { S.pv.cast = { castId, f: ctx.state.frame, patch }; schedule(); },
     previewCamera(c) { S.pv.cam = { f: ctx.state.frame, ...c }; schedule(); },
     endPreview() { S.pv = { cast: null, cam: null }; schedule(); },
-    orbitCam: () => orbitCamera(S.orbit, ORBIT_FOV),
     effectiveCamera: () => cameraAt(effectiveShot(), ctx.state.frame),
     jointWorld: (member, joint) => solve(rigDef(), evaluatePose(member.keys, ctx.state.frame), member.body)[joint].pos,
-    orbitPreset(k) { [S.orbit.az, S.orbit.el] = PRESETS[k]; changed(); },
+    orbitPreset(k) { settle(); [S.orbit.az, S.orbit.el] = PRESETS[k]; changed(); },
     fitOrbit: () => fitOrbit(), frameCamera,
     setOnion(p) { Object.assign(S.onion, p); store.set('onion', S.onion); changed(); },
     toggle(k) { S[k] = !S[k]; store.set(k, S[k]); changed(); },
@@ -102,13 +124,13 @@ export async function mount(container, ctx) {
     if (themeCache && now - themeAt < 500) return themeCache;
     const cs = getComputedStyle(canvas);
     const v = (n, d) => cs.getPropertyValue(n).trim() || d;
-    const accent = v('--accent', '#4f5bd5');
+    const accent = v('--accent', '#4f5bd5'), cam = v('--tl-cam', '#178a99');   // the camera's color is the one its keys have on the timeline
     themeCache = {
       paper: v('--vp-paper', '#f2f1ee'), orbitBg: v('--vp-orbit-bg', '#e6e4de'),
       floorNear: hexRgb(v('--vp-floor-near', '#f0eee9')), floorFar: hexRgb(v('--vp-floor-far', '#dcdad3')),
       gridMinor: v('--vp-grid', 'rgba(0,0,0,.09)'), gridMajor: v('--vp-grid-major', 'rgba(0,0,0,.17)'),
       text: v('--text', '#1d1d1f'), muted: v('--muted', '#6b6a66'), panel: v('--panel', '#fff'), line: v('--line-2', '#d0cdc5'),
-      accent, accentRgb: hexRgb(accent), dark: v('--vp-dark', '0') === '1', font: cs.fontFamily || 'system-ui, sans-serif',
+      accent, accentRgb: hexRgb(accent), cam, camRgb: hexRgb(cam), camInk: v('--vp-cam-ink', '#fff'), dark: v('--vp-dark', '0') === '1', font: cs.fontFamily || 'system-ui, sans-serif',
     };
     themeAt = now;
     return themeCache;
@@ -124,14 +146,14 @@ export async function mount(container, ctx) {
 
   function makeView(shot, f) {
     const { w, h } = size;
-    if (S.view === 'orbit') {
-      const cam = orbitCamera(S.orbit, ORBIT_FOV);
-      return { kind: 'orbit', cam, basis: cameraBasis(cam), W: w, H: h, tx: 0, ty: 0, s: 1, w, h };
+    if (S.view !== 'shot') {
+      const cam = orbitCamera(S.orbit, EDITOR_FOV);
+      return { kind: 'editor', cam, basis: cameraBasis(cam), W: w, H: h, tx: 0, ty: 0, s: 1, w, h };
     }
     const [GW, GH] = frameSize();
     const pad = 20, cap = 22;
     const s = Math.max(0.05, Math.min((w - pad * 2) / GW, (h - pad * 2 - cap) / GH));
-    const cam = cameraAt(shot, f);
+    const cam = liveCamera(shotCameras(shot)).at(f);
     return { kind: 'shot', cam, basis: cameraBasis(cam), W: GW, H: GH, tx: (w - GW * s) / 2, ty: (h - cap - GH * s) / 2 + 4, s, w, h };
   }
   const toCanvas = (V, p) => [p[0] * V.s + V.tx, p[1] * V.s + V.ty];
@@ -173,12 +195,16 @@ export async function mount(container, ctx) {
     const world = drawWorld(V, T, shot, sel, f);
     g.restore();
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
-    if (V.kind === 'shot') { drawFrameMask(V, T); drawCutout(V, world, sel); }
+    if (V.kind === 'shot') {
+      drawFrameMask(V, T);
+      drawCutout(V, world, sel);
+      if (S.guides) drawGuides(g, V.tx, V.ty, V.W * V.s, V.H * V.s, { color: T.cam, font: T.font });
+    }
     if (!shot.cast.length && !(shot.objects || []).length) drawHint(V, T);
     drawOverlays(V, T, shot, sel, f, world);
     updateHud(shot, sel, f);
     if (S.inspector) inspector.update();
-    canvas.style.cursor = drag ? (drag.mode === 'orbit' || drag.mode === 'pan' ? 'grabbing' : 'default') : S.hover ? 'pointer' : V.kind === 'orbit' ? 'grab' : 'default';
+    canvas.style.cursor = drag ? (drag.mode === 'look' ? 'crosshair' : drag.mode === 'orbit' || drag.mode === 'pan' ? 'grabbing' : 'default') : S.hover ? 'pointer' : V.kind === 'editor' ? 'grab' : 'default';
   }
 
   function drawEmpty(T, title, sub) {
@@ -189,7 +215,7 @@ export async function mount(container, ctx) {
 
   // A friendly nudge on an empty set.
   function drawHint(V, T) {
-    const cx = V.kind === 'shot' ? V.tx + (V.W * V.s) / 2 : size.w / 2, cy = V.kind === 'shot' ? V.ty + (V.H * V.s) * 0.42 : size.h * 0.4;
+    const cx = V.kind === 'shot' ? V.tx + (V.W * V.s) / 2 : size.w / 2, cy = V.kind === 'shot' ? V.ty + (V.H * V.s) * 0.42 : size.h * 0.68;
     g.save(); g.textAlign = 'center'; g.fillStyle = V.kind === 'shot' ? 'rgba(40,40,48,.62)' : T.muted;
     g.font = `600 15px ${T.font}`; g.fillText('Nothing staged yet', cx, cy);
     g.font = `13px ${T.font}`; g.fillText('Cast a character from the Library, then pose it here.', cx, cy + 22);
@@ -203,38 +229,44 @@ export async function mount(container, ctx) {
     // Floor: tone toward the horizon, then the 0.5 m grid (the same look as the pose guide).
     const area = { x0: -V.tx / V.s - 4, x1: (size.w - V.tx) / V.s + 4, y0: -V.ty / V.s - 4, y1: (size.h - V.ty) / V.s + 4 };
     drawFloorTone(g, V, { ...area, near: isShot ? [242, 241, 238] : T.floorNear, far: isShot ? [228, 227, 223] : T.floorFar });
-    drawFloor(g, V, { extent: isShot ? 12 : 10, px, fade: isShot ? 34 : 40, rgb: dark ? [255, 255, 255] : [0, 0, 0], aMinor: dark ? 0.08 : 0.1, aMajor: dark ? 0.16 : 0.2, axes: !isShot, axisX: 'rgba(217,72,59,.7)', axisZ: 'rgba(59,123,217,.7)' });
+    // The editor views' grid follows the camera (whole meters), so it never ends under a view that has flown away from the origin.
+    drawFloor(g, V, { extent: 12, px, fade: isShot ? 34 : 40, rgb: dark ? [255, 255, 255] : [0, 0, 0], aMinor: dark ? 0.08 : 0.1, aMajor: dark ? 0.16 : 0.2, axes: !isShot, axisExtent: 24, axisX: 'rgba(217,72,59,.7)', axisZ: 'rgba(59,123,217,.7)',
+      center: isShot ? [0, 0] : [Math.round(V.cam.pos[0]), Math.round(V.cam.pos[2])] });
     // Things lying on the floor first (shadows, the walked path), so blocks can stand over them.
     for (const c of shot.cast) drawShadow(g, V, rig, c, evaluatePose(c.keys, f), { shadow: 'rgba(0,0,0,.15)' });
     if (S.paths && sel) drawMotionPath(g, V, sel, shot, { px, color: alpha(T, 0.8) });
-    if (S.paths && !isShot) drawCameraPath(g, V, shot, { px, color: alpha(T, 0.75) });
+    // The shot camera, in the editor views only (looking through it, it is the view): the floor it covers and the path it travels.
+    const [GW, GH] = frameSize();
+    const cams = isShot ? [] : shotCameras(shot).map((c) => {
+      const cam = c.at(f);
+      return { c, cam, o: { px, rgb: T.camRgb, color: T.cam, halo: T.dark ? 'rgba(20,21,24,.85)' : 'rgba(255,255,255,.85)', live: c.live, far: coneDepth(cam), aspect: GW / GH, duration: shot.duration, unit: clamp(Math.hypot(...cam.pos.map((v, i) => v - V.cam.pos[i])) * 0.04, 0.1, 0.75) } };
+    });
+    for (const { c, o } of cams) if (S.paths) drawTrail(g, V, c, o);
     // Blocks next; a block that hides part of a figure is painted again at the right moment while the figure is drawn.
     const ordered = sortBlocks(V, shot.objects || []);
     const bo = { px, accent: T.accent, selectedId: S.object };
     const blocks = drawBlocks(g, V, ordered, bo);
+    for (const { cam, o } of cams) drawConeWash(g, V, cam, o);   // what the shot camera sees, under the figures
     const occlude = blockOccluders(V, ordered, (gg, ob) => drawBlock(gg, V, ob, bo), 3 * px);
     if (sel) drawHalo(g, V, rig, sel, evaluatePose(sel.keys, f), { color: 'rgba(255,196,0,.5)', grow: 9 * px });
     const ghosts = S.onion.on && sel ? onionFrames(sel, f, S.onion.mode, S.onion.n, shot.duration) : [];
     const edge = Math.max(1, 1.1 * px);
     for (const o of ghosts) drawMannequins(g, rig, shot, o.f, [sel.id], V.W, V.H, { camera: V.cam, ghost: true, alpha: 0.3, outline: edge, interleave: occlude });
     const drawn = drawMannequins(g, rig, shot, f, null, V.W, V.H, { camera: V.cam, outline: edge, interleave: occlude });
-    let camPoint = null;
-    if (!isShot) {
-      const stag = cameraAt(shot, f);
-      camPoint = drawFrustum(g, V, stag, frameSize()[0] / frameSize()[1], { px, color: T.accent, fill: alpha(T, 0.07), depth: clamp(S.orbit.dist * 0.13, 0.5, 2.2) });
-    }
-    return { blocks, drawn, ghosts, camPoint };
+    const cones = cams.map(({ c, cam, o }) => ({ c, cam, ...drawCone(g, V, cam, o) }));
+    return { blocks, drawn, ghosts, cones };
   }
 
-  // Dim everything outside the pose guide frame and outline it.
+  // Looking through the shot camera: dim everything outside the shot's frame and outline it in the camera's color, the same color
+  // the camera has in the editor views.
   function drawFrameMask(V, T) {
     const x = V.tx, y = V.ty, fw = V.W * V.s, fh = V.H * V.s;
     g.save();
     g.beginPath(); g.rect(0, 0, size.w, size.h); g.rect(x, y, fw, fh);
     g.fillStyle = 'rgba(24,25,30,.5)'; g.fill('evenodd');
-    g.strokeStyle = 'rgba(30,30,40,.7)'; g.lineWidth = 1; g.strokeRect(x - 0.5, y - 0.5, fw + 1, fh + 1);
+    g.strokeStyle = T.cam; g.lineWidth = 2; g.strokeRect(x - 1, y - 1, fw + 2, fh + 2);
     g.fillStyle = 'rgba(255,255,255,.78)'; g.font = `11px ${T.font}`; g.textAlign = 'left';
-    g.fillText(`Shot frame · ${V.W} × ${V.H} · what the audience sees`, x, y + fh + 15);
+    g.fillText(`Shot camera · ${V.W} × ${V.H} · what the audience sees`, x, y + fh + 15);
     g.restore();
   }
 
@@ -267,11 +299,13 @@ export async function mount(container, ctx) {
     g.restore();
   }
 
-  function pill(text, x, y, { bg, fg, border, font = 11, align = 'center', pad = 6 }) {
+  // keep: a tag whose anchor is on screen is slid sideways to stay fully on screen.
+  function pill(text, x, y, { bg, fg, border, font = 11, align = 'center', pad = 6, keep = false }) {
     g.save();
     g.font = `600 ${font}px system-ui, sans-serif`;
     const tw = g.measureText(text).width, bw = tw + pad * 2, bh = font + 7;
-    const bx = align === 'center' ? x - bw / 2 : align === 'left' ? x : x - bw;
+    let bx = align === 'center' ? x - bw / 2 : align === 'left' ? x : x - bw;
+    if (keep && x > 0 && x < size.w) bx = clamp(bx, 4, Math.max(4, size.w - bw - 4));
     g.beginPath(); g.roundRect(bx, y - bh / 2, bw, bh, bh / 2);
     g.fillStyle = bg; g.fill();
     if (border) { g.strokeStyle = border; g.lineWidth = 1.5; g.stroke(); }
@@ -282,7 +316,7 @@ export async function mount(container, ctx) {
   }
 
   function drawOverlays(V, T, shot, sel, f, world) {
-    hit = { joints: [], tags: [], ring: null, bodies: [], blocks: [] };
+    hit = { joints: [], tags: [], ring: null, bodies: [], blocks: [], cams: [], camBodies: [] };
     for (const d of world.drawn) {
       if (d.b.kind !== 'bone') continue;
       const a = toCanvas(V, d.pa), b = toCanvas(V, d.pb);
@@ -305,6 +339,20 @@ export async function mount(container, ctx) {
       const on = sel && c.id === sel.id;
       const box = pill(c.name, x, y - 8, { bg: on ? T.accent : T.panel, fg: on ? '#fff' : T.text, border: on ? null : T.line, font: 11 });
       hit.tags.push({ id: c.id, ...box });
+    }
+    // The shot camera (editor views): a tag with its name and lens; click it, or the camera, to look through it.
+    if (V.kind === 'editor') {
+      drawAxes(g, 46, size.h - 76, V.basis, { axisX: '#d9483b', axisZ: '#3b7bd9' });
+      for (const cn of world.cones) {
+        const hov = S.hover?.type === 'cam' && S.hover.id === cn.c.id;
+        if (cn.box) { const [x0, y0] = toCanvas(V, [cn.box[0], cn.box[1]]), [x1, y1] = toCanvas(V, [cn.box[2], cn.box[3]]); hit.camBodies.push({ id: cn.c.id, x: x0, y: y0, w: x1 - x0, h: y1 - y0 }); }
+        if (!cn.label) continue;
+        const [x, y] = toCanvas(V, cn.label);
+        const roll = cn.cam.roll ? ` · roll ${fmt(cn.cam.roll, 0)}°` : '';
+        const box = pill(`${cn.c.name} · ${fmt(cn.cam.fov, 0)}° fov${roll}`, x, y - 4, { bg: T.cam, fg: T.camInk, font: 10, border: hov ? '#fff' : null, keep: true });
+        hit.cams.push({ id: cn.c.id, ...box });
+        if (hov) pill('Click to look through this camera', x, y - 24, { bg: 'rgba(24,25,30,.88)', fg: '#fff', font: 11, keep: true });
+      }
     }
     if (!sel) return;
     const jp = jointPoints(V, rig, sel, evaluatePose(sel.keys, f));
@@ -334,41 +382,91 @@ export async function mount(container, ctx) {
       }
     }
     if (S.hover?.type === 'ring') pill('Drag to move on the floor', hit.ring.poly[0][0], hit.ring.poly[0][1] - 14, { bg: 'rgba(24,25,30,.88)', fg: '#fff', font: 11 });
-    if (V.kind === 'orbit') {
-      drawAxes(g, 46, size.h - 52, V.basis, { axisX: '#d9483b', axisZ: '#3b7bd9' });
-      if (world.camPoint) { const [x, y] = toCanvas(V, world.camPoint); pill('Staging camera', x, y - 14, { bg: alpha(T, 0.9), fg: '#fff', font: 10 }); }
-    }
   }
 
+  // The label that says which kind of view this is: the person's own (Orbit, Fly), or the shot camera.
   function updateHud(shot, sel, f) {
-    const fps = shot.fps || 24;
+    const fps = shot.fps || 24, look = S.view === 'shot';
     let line2 = '';
     if (sel) {
       const ks = keyState(sel, f);
       line2 = ks.key ? `${sel.name} · pose key at frame ${f}` : `${sel.name} · in between${ks.prev && ks.next ? ` (frames ${ks.prev.f} → ${ks.next.f})` : ''}`;
     }
-    const mode = S.view === 'shot' ? 'Shot camera — through the staging camera' : 'Orbit — free view';
-    const text = `${mode}  ·  frame ${f}  ·  ${(f / fps).toFixed(2)} s`;
-    if (`${text}|${line2}` === hudKey) return;
-    hudKey = `${text}|${line2}`;
-    hudTop.replaceChildren(...[el('div', {}, text), line2 ? el('div', { class: 'rg-hud-sub' }, line2) : null].filter(Boolean));
-    hudHelp.hidden = S.view !== 'orbit';
-    hudHelp.textContent = 'Drag to turn · shift-drag or right-drag to pan · wheel to zoom · double-click empty space to fit';
+    const cam = look ? lastView.cam : null;
+    const key = look ? (shot.camera3d?.keys || []).find((k) => k.f === f) : null;
+    const where = `frame ${f}  ·  ${(f / fps).toFixed(2)} s`;
+    const text = look
+      ? `Through the shot camera  ·  ${fmt(cam.fov, 0)}° fov  ·  ${key ? '◆ camera key  ·  ' : ''}${where}`
+      : `${S.view === 'fly' ? 'Fly' : 'Orbit'}: your own view, not the shot camera  ·  ${where}`;
+    const sig = `${look}|${text}|${line2}|${S.view}`;
+    if (sig === hudKey) return;
+    hudKey = sig;
+    hudTop.classList.toggle('is-cam', look);
+    hudTop.replaceChildren(...[
+      el('div', { class: 'rg-hud-row' }, el('span', { class: `rg-badge ${look ? 'cam' : 'ed'}` }, look ? 'Shot camera' : 'Editor view'), el('span', {}, text)),
+      line2 ? el('div', { class: 'rg-hud-sub' }, line2) : null].filter(Boolean));
+    hudHelp.replaceChildren(...helpItems(S.view));
   }
 
-  // Orbit helpers ------------------------------------------------------------------------------------
-  function fitOrbit(quiet) {
-    const shot = ctx.state.shot;
-    if (!shot) return;
+  // The controls of the current view, as keycaps and what they do.
+  function helpItems(view) {
+    const cap = (...names) => el('span', { class: 'rg-keys' }, names.map((n) => el('kbd', {}, n)));
+    const item = (keysEl, what) => el('span', { class: 'rg-hint' }, keysEl, what);
+    if (view === 'fly') {
+      return [item(cap('right-drag'), 'look'), item(cap('Alt', 'drag'), 'look'), item(cap('W', 'A', 'S', 'D'), 'move'), item(cap('Q'), 'down'), item(cap('E'), 'up'),
+        item(cap('Shift'), 'faster'), item(cap('wheel'), 'dolly'), item(cap('drag'), 'slide'), item(cap('double-click'), 'fit')];
+    }
+    if (view === 'orbit') return [item(cap('drag'), 'turn'), item(cap('Shift', 'drag'), 'pan'), item(cap('right-drag'), 'pan'), item(cap('wheel'), 'zoom'), item(cap('double-click'), 'fit')];
+    return [el('span', { class: 'rg-hint' }, 'The frame the pose guide, and so every drawing, is made from.'), item(cap('Esc'), 'back to your view')];
+  }
+
+  // The staged scene: where the cast stands and moves, the blocks, and (for Fit) the shot camera's positions.
+  function scenePoints(shot, withCamera) {
     const pts = [];
     for (const c of shot.cast) {
       const h = c.body?.height_m ?? 1.7;
       for (const k of c.keys) { pts.push([k.root.pos[0], k.root.pos[1], k.root.pos[2]], [k.root.pos[0], k.root.pos[1] + h, k.root.pos[2]]); }
     }
     for (const o of shot.objects || []) pts.push(o.pos, [o.pos[0], o.pos[1] + o.size[1], o.pos[2]]);
+    if (withCamera) for (const k of shot.camera3d?.keys || []) pts.push(k.pos);
+    return pts;
+  }
+  // The middle and half-size of the staged scene (without the camera); null when nothing is staged. Kept until the shot changes.
+  let sceneBox;
+  function scene() {
+    if (sceneBox !== undefined) return sceneBox;
+    const shot = ctx.state.shot, pts = shot ? scenePoints(shot, false) : [];
+    sceneBox = null;
+    if (pts.length) {
+      const lo = [0, 1, 2].map((i) => Math.min(...pts.map((p) => p[i]))), hi = [0, 1, 2].map((i) => Math.max(...pts.map((p) => p[i])));
+      sceneBox = { center: [0, 1, 2].map((i) => (lo[i] + hi[i]) / 2), radius: Math.max(0.8, Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2) };
+    }
+    return sceneBox;
+  }
+  // How far the middle of the scene is along the view; sets how fast panning and the wheel move in Fly.
+  function focusDist() {
+    const c = scene()?.center;
+    if (!c) return S.orbit.dist;
+    return clamp(v3.dot(v3.sub(c, eyePos(S.orbit)), lookDir(S.orbit)), 1.5, 40);
+  }
+  // Fly speed grows with the size of the scene: a street takes longer to cross than a table.
+  const flyScale = () => clamp((scene()?.radius ?? 3) / 4, 0.5, 5);
+
+  // Editor view helpers ---------------------------------------------------------------------------------
+  // After flying, the target is just a point ahead: pick a better pivot before Orbit (or a preset) turns about it.
+  function settle() {
+    if (!S.flown) return;
+    Object.assign(S.orbit, seat(S.orbit, scene()?.center));
+    S.flown = false;
+  }
+
+  // Frame the whole staged scene and the shot camera.
+  function fitOrbit(quiet) {
+    const shot = ctx.state.shot;
+    if (!shot) return;
     const aspect = Math.max(0.6, size.w / Math.max(1, size.h));
-    const fit = fitPoints(pts, ORBIT_FOV, aspect);
-    S.orbit.target = fit.target; S.orbit.dist = fit.dist;
+    const fit = fitPoints(scenePoints(shot, true), EDITOR_FOV, aspect, 1.15);   // room for the camera's name tag too
+    S.orbit.target = fit.target; S.orbit.dist = fit.dist; S.flown = false;
     if (quiet !== true) changed();
   }
 
@@ -378,23 +476,51 @@ export async function mount(container, ctx) {
     if (!shot) return;
     const cam = cameraAt(shot, ctx.state.frame);
     const off = [cam.pos[0] - cam.target[0], cam.pos[2] - cam.target[2]];
-    const fit = fitPoints([cam.pos, cam.target, [cam.target[0], 0, cam.target[2]]], ORBIT_FOV, Math.max(0.6, size.w / Math.max(1, size.h)));
+    const fit = fitPoints([cam.pos, cam.target, [cam.target[0], 0, cam.target[2]]], EDITOR_FOV, Math.max(0.6, size.w / Math.max(1, size.h)));
     S.orbit.target = fit.target;
     S.orbit.dist = Math.max(fit.dist, 3.5);
     S.orbit.az = (Math.atan2(off[0], off[1]) * 180) / Math.PI + 70;
     S.orbit.el = 18;
+    S.flown = false;
     changed();
+  }
+
+  // Make the shot camera look as the editor view does, as a camera key at this frame. The lens (and any dutch angle) stay; a key
+  // that tracked or chased a character is freed, or the camera would still aim where that character is instead of where you look.
+  function setCameraFromView() {
+    const shot = ctx.state.shot;
+    if (!shot) return;
+    if (S.view === 'shot') {
+      H.setView(S.nav);
+      ctx.toast('This is already the shot camera. Move to the angle you want, then press Set camera from view.', 'info', 5000);
+      return;
+    }
+    const f = ctx.state.frame, r3 = (c) => +c.toFixed(3);
+    const eye = eyePos(S.orbit), dir = lookDir(S.orbit);
+    // In Orbit the pivot is what the person is looking at; after flying, aim at the depth of the staged scene.
+    const target = S.view === 'orbit' && !S.flown ? S.orbit.target : v3.add(eye, v3.mul(dir, focusDist()));
+    const had = (shot.camera3d?.keys || []).find((k) => k.f === f) || {};
+    const patch = { pos: eye.map(r3), target: target.map(r3) };
+    if (had.look_at) patch.look_at = false;
+    if (had.follow) patch.follow = false;
+    H.stopPlayback();
+    act.setCamera(f, patch).then((saved) => {   // undefined when saving failed (the person has been told why)
+      if (saved) ctx.toast(`Camera key set at frame ${f}` + (had.look_at || had.follow ? ' (it no longer follows the character)' : ''), 'ok');
+    });
   }
 
   // Picking and pointer handling ---------------------------------------------------------------------
   function pick(x, y) {
     for (const j of hit.joints) if (Math.hypot(x - j.x, y - j.y) <= j.r) return { type: 'joint', name: j.name };
-    for (const t of hit.tags) if (x >= t.x && x <= t.x + t.w && y >= t.y && y <= t.y + t.h) return { type: 'tag', id: t.id };
+    const inBox = (b) => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h;
+    for (const t of hit.tags) if (inBox(t)) return { type: 'tag', id: t.id };
+    for (const c of hit.cams) if (inBox(c)) return { type: 'cam', id: c.id };
     if (hit.ring && inPoly([x, y], hit.ring.poly)) return { type: 'ring' };
     for (let i = hit.bodies.length - 1; i >= 0; i--) {
       const b = hit.bodies[i];
       if (distToSegment(x, y, b.ax, b.ay, b.bx, b.by) <= b.r) return { type: 'body', id: b.id };
     }
+    for (const c of hit.camBodies) if (inBox(c)) return { type: 'cam', id: c.id };
     for (let i = hit.blocks.length - 1; i >= 0; i--) if (inPoly([x, y], hit.blocks[i].poly)) return { type: 'block', id: hit.blocks[i].id };
     return null;
   }
@@ -410,7 +536,10 @@ export async function mount(container, ctx) {
   canvas.addEventListener('pointerdown', (e) => {
     if (!ctx.state.shot || !lastView) return;
     const [x, y] = local(e);
-    const h = e.button === 0 ? pick(x, y) : null;
+    // Fly: right-drag or Alt-drag looks around; a plain drag on empty space slides the view. Orbit: drag turns, Shift-drag or right-drag pans.
+    const looking = S.view === 'fly' && (e.button === 2 || (e.button === 0 && e.altKey));
+    const h = e.button === 0 && !looking ? pick(x, y) : null;
+    const viewMode = looking ? 'look' : S.view === 'orbit' ? (e.button === 0 && !e.shiftKey ? 'orbit' : 'pan') : S.view === 'fly' ? 'pan' : null;
     drag = { x0: x, y0: y, x, y, moved: false, hit: h, mode: null, orbit0: { az: S.orbit.az, el: S.orbit.el } };
     if (h?.type === 'ring') {
       const m = selectedMember();
@@ -418,8 +547,9 @@ export async function mount(container, ctx) {
       const p0 = floorHit(V.cam, V.basis, vx, vy, V.W, V.H, 0);
       const root = evaluatePose(m.keys, ctx.state.frame).root;
       if (p0) { drag.mode = 'ring'; drag.grab = [root.pos[0] - p0[0], root.pos[2] - p0[2]]; drag.root = root; H.stopPlayback(); }
-    } else if (h) drag.mode = 'click';
-    else if (S.view === 'orbit') drag.mode = e.button === 0 && !e.shiftKey ? 'orbit' : 'pan';
+    } else if (h?.type === 'cam') drag.mode = viewMode || 'click';   // a click looks through it; a drag still moves the view
+    else if (h) drag.mode = 'click';
+    else drag.mode = viewMode;
     if (drag.mode) canvas.setPointerCapture(e.pointerId);
     canvas.focus({ preventScroll: true });
     e.preventDefault();
@@ -437,11 +567,17 @@ export async function mount(container, ctx) {
     if (!drag.moved && Math.hypot(x - drag.x0, y - drag.y0) < 4) return;
     drag.moved = true; drag.x = x; drag.y = y;
     if (drag.mode === 'orbit') {
+      const el0 = drag.orbit0.el;   // never forced back into the usual range at the first move (Fly can leave it)
       S.orbit.az = drag.orbit0.az - (x - drag.x0) * 0.45;
-      S.orbit.el = clamp(drag.orbit0.el + (y - drag.y0) * 0.45, -10, 86);
+      S.orbit.el = clamp(el0 + (y - drag.y0) * 0.45, Math.min(-10, el0), Math.max(86, el0));
       schedule();
-    } else if (drag.mode === 'pan') { panOrbit(S.orbit, ORBIT_FOV, size.h, dx, dy); schedule(); }
-    else if (drag.mode === 'ring') {
+    } else if (drag.mode === 'pan') {
+      if (S.view === 'fly') { slide(S.orbit, EDITOR_FOV, size.h, dx, dy, focusDist()); S.flown = true; } else panOrbit(S.orbit, EDITOR_FOV, size.h, dx, dy);
+      schedule();
+    } else if (drag.mode === 'look') {
+      lookAround(S.orbit, dx * LOOK_DEG_PER_PX, -dy * LOOK_DEG_PER_PX); S.flown = true;
+      schedule();
+    } else if (drag.mode === 'ring') {
       const V = lastView, [vx, vy] = toView(V, x, y);
       const p = floorHit(V.cam, V.basis, vx, vy, V.W, V.H, 0);
       if (p) {
@@ -465,6 +601,7 @@ export async function mount(container, ctx) {
       if (h?.type === 'joint') { S.joint = h.name; }
       else if (h?.type === 'tag' || h?.type === 'body') selectCast(h.id);
       else if (h?.type === 'block') S.object = h.id;
+      else if (h?.type === 'cam') { H.setView('shot'); return; }
       else if (!h && e.button === 0) { S.joint = null; S.object = null; }
       changed();
     }
@@ -474,14 +611,56 @@ export async function mount(container, ctx) {
   canvas.addEventListener('pointercancel', endDrag);
   canvas.addEventListener('pointerleave', () => { if (!drag && S.hover) { S.hover = null; schedule(); } });
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
-  canvas.addEventListener('dblclick', (e) => { if (S.view === 'orbit' && !pick(...local(e))) fitOrbit(); });
+  canvas.addEventListener('dblclick', (e) => { if (S.view !== 'shot' && !pick(...local(e))) fitOrbit(); });
   canvas.addEventListener('wheel', (e) => {
-    if (S.view !== 'orbit') return;
+    if (S.view === 'shot') return;
     e.preventDefault();
-    const k = e.deltaMode === 1 ? 16 : 1;
-    S.orbit.dist = clamp(S.orbit.dist * Math.exp(e.deltaY * k * 0.0015), 0.8, 60);
+    if (S.view === 'fly') { dolly(S.orbit, wheelMeters(e, focusDist())); S.flown = true; }
+    else {
+      const k = e.deltaMode === 1 ? 16 : 1;
+      S.orbit.dist = clamp(S.orbit.dist * Math.exp(e.deltaY * k * 0.0015), 0.8, 60);
+    }
     schedule();
   }, { passive: false });
+  stage.addEventListener('pointerenter', () => { pointerOver = true; });
+  stage.addEventListener('pointerleave', () => { pointerOver = false; });
+
+  // Fly: W A S D move, Q down, E up, Shift faster. The keys count only while the pointer is over the viewport and never while typing,
+  // so they do not take shortcuts away from the other panels. The loop runs only while the camera is moving.
+  const typing = (e) => {
+    const t = e.target, tag = t?.tagName;
+    if (!tag) return false;
+    if (tag === 'TEXTAREA' || tag === 'SELECT' || t.isContentEditable) return true;
+    return tag === 'INPUT' && !['range', 'checkbox', 'radio', 'button'].includes(t.type);
+  };
+  const modalOpen = () => (document.getElementById('modal-root')?.children.length || 0) > 0;
+  const mine = () => !!ctx.state.shot && !!stage.offsetParent && pointerOver && !modalOpen();   // only while the pointer is over the viewport
+
+  function flyTick(t) {
+    flyRaf = 0;
+    if (S.view !== 'fly' || !stage.offsetParent) { flyKeys.clear(); return; }
+    const dt = Math.min(0.05, Math.max(0, (t - flyT) / 1000));
+    flyT = t;
+    if (!flyKeys.step(S.orbit, dt, flyScale())) return;
+    S.flown = true;
+    flyRaf = requestAnimationFrame(flyTick);
+    if (raf) { cancelAnimationFrame(raf); raf = 0; }
+    render();
+  }
+  const startFly = () => { if (!flyRaf) { flyT = performance.now(); flyRaf = requestAnimationFrame(flyTick); } };
+
+  const onKey = (e, down) => {
+    flyKeys.setFast(e.shiftKey);
+    if (down && e.key === 'Escape' && S.view === 'shot' && !e.defaultPrevented && !typing(e) && mine()) { H.setView(S.nav); e.preventDefault(); return; }
+    if (!isFlyKey(e.code)) return;
+    if (!down) { flyKeys.release(e.code); return; }
+    if (S.view !== 'fly' || e.ctrlKey || e.metaKey || e.altKey || typing(e) || !mine()) return;
+    flyKeys.press(e.code); startFly();
+    e.preventDefault(); e.stopPropagation();   // so no other shortcut sees it (Review uses A to approve and R to reject)
+  };
+  document.addEventListener('keydown', (e) => onKey(e, true), true);
+  document.addEventListener('keyup', (e) => onKey(e, false), true);
+  window.addEventListener('blur', () => flyKeys.clear());
 
   // Shared state events ------------------------------------------------------------------------------
   ctx.on('frame', schedule);
@@ -491,8 +670,13 @@ export async function mount(container, ctx) {
     schedule();
   });
   ctx.on('overview', schedule);
-  ctx.on('tab', (e) => { if (e.area === 'center' && e.tab === 'rig') requestAnimationFrame(() => { resize(); changed(); }); });
+  ctx.on('tab', (e) => {
+    if (e.area !== 'center') return;
+    if (e.tab === 'rig') requestAnimationFrame(() => { resize(); changed(); });
+    else flyKeys.clear();
+  });
   ctx.on('shot', (shot) => {
+    sceneBox = undefined;
     if (shot?.id !== shotId) {
       shotId = shot?.id || null;
       S.joint = null; S.object = null; S.pv = { cast: null, cam: null };
@@ -514,17 +698,20 @@ export async function mount(container, ctx) {
   matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => { themeCache = null; schedule(); });
   new MutationObserver(() => { themeCache = null; schedule(); }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
-  // Development shortcuts: #rig opens this tab; #rig,orbit,f=36,joint=r_elbow,az=40,el=20,hideinspector.
+  // Development shortcuts: #rig opens this tab; #rig,orbit,f=36,joint=r_elbow,az=40,el=20,hideinspector. Also fly, look (through
+  // the camera), guides and tx, ty, tz (the editor camera's target). The studio's own #shot=…&f=… can follow: #rig,fly&shot=sht_1&f=12.
   let devOpts = null;
   const applyDev = () => {
     const o = devOpts, shot = ctx.state.shot;
     if (!o || !shot) return;
     devOpts = null;
-    if ('orbit' in o) { S.view = 'orbit'; store.set('view', 'orbit'); }
-    if ('shotview' in o) { S.view = 'shot'; store.set('view', 'shot'); }
+    for (const v of ['orbit', 'fly']) if (v in o) { S.view = S.nav = v; store.set('view', v); store.set('nav', v); }
+    if ('shotview' in o || 'look' in o) { S.view = 'shot'; store.set('view', 'shot'); }
+    if ('guides' in o) { S.guides = true; store.set('guides', true); }
     if (o.az) S.orbit.az = +o.az;
     if (o.el) S.orbit.el = +o.el;
     if (o.dist) S.orbit.dist = +o.dist;
+    if (o.tx != null || o.ty != null || o.tz != null) S.orbit.target = [+(o.tx ?? S.orbit.target[0]), +(o.ty ?? S.orbit.target[1]), +(o.tz ?? S.orbit.target[2])];
     if (o.f) ctx.setFrame(+o.f);
     if (o.cast) selectCast(shot.cast[+o.cast]?.id);
     if (o.joint) S.joint = o.joint;

@@ -591,19 +591,20 @@ button.p-link:hover { text-decoration: underline; }
 /* === rig viewport + timeline === */
 :root {
   --vp-paper: #f2f1ee; --vp-orbit-bg: #e6e4de; --vp-floor-near: #f0eee9; --vp-floor-far: #dcdad3; --vp-dark: 0; --vp-grid: rgba(0,0,0,.09); --vp-grid-major: rgba(0,0,0,.17);
+  --vp-cam-ink: #fff;   /* text on the shot camera's color (--tl-cam) */
   --tl-pose: #c2388f; --tl-cam: #178a99; --tl-xform: #8a6d3b; --tl-hold: rgba(47,158,98,.30); --tl-range: #7a4fd0;
   --tl-row: #fbfaf8; --tl-row-alt: #f6f5f1; --tl-sel: rgba(79,91,213,.10); --tl-grid: rgba(0,0,0,.055);
   --note-good: var(--ok); --note-fix: var(--bad); --note-idea: var(--info); --note-question: var(--warn);
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --vp-dark: 1; --vp-orbit-bg: #17181b; --vp-floor-near: #25262b; --vp-floor-far: #17181b; --vp-grid: rgba(255,255,255,.07); --vp-grid-major: rgba(255,255,255,.13);
+    --vp-dark: 1; --vp-orbit-bg: #17181b; --vp-floor-near: #25262b; --vp-floor-far: #17181b; --vp-grid: rgba(255,255,255,.07); --vp-grid-major: rgba(255,255,255,.13); --vp-cam-ink: #06242a;
     --tl-pose: #e76cb8; --tl-cam: #4cc3d1; --tl-xform: #cfae6e; --tl-hold: rgba(70,190,125,.30); --tl-range: #ab8cff;
     --tl-row: #1f2024; --tl-row-alt: #232429; --tl-sel: rgba(135,144,255,.16); --tl-grid: rgba(255,255,255,.06);
   }
 }
 :root[data-theme="dark"] {
-  --vp-dark: 1; --vp-orbit-bg: #17181b; --vp-floor-near: #25262b; --vp-floor-far: #17181b; --vp-grid: rgba(255,255,255,.07); --vp-grid-major: rgba(255,255,255,.13);
+  --vp-dark: 1; --vp-orbit-bg: #17181b; --vp-floor-near: #25262b; --vp-floor-far: #17181b; --vp-grid: rgba(255,255,255,.07); --vp-grid-major: rgba(255,255,255,.13); --vp-cam-ink: #06242a;
   --tl-pose: #e76cb8; --tl-cam: #4cc3d1; --tl-xform: #cfae6e; --tl-hold: rgba(70,190,125,.30); --tl-range: #ab8cff;
   --tl-row: #1f2024; --tl-row-alt: #232429; --tl-sel: rgba(135,144,255,.16); --tl-grid: rgba(255,255,255,.06);
 }
@@ -616,17 +617,26 @@ button.p-link:hover { text-decoration: underline; }
 .rg-stage { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
 .rg-canvas { position: absolute; inset: 0; display: block; outline: none; touch-action: none; }
 .rg-hud { position: absolute; left: 12px; pointer-events: none; font-size: 12px; color: #fff; text-shadow: 0 1px 2px rgba(0,0,0,.7); }
-.rg-hud-top { top: 10px; display: grid; gap: 2px; background: rgba(24,25,30,.62); padding: 5px 10px; border-radius: 8px; text-shadow: none; }
+.rg-hud-top { top: 10px; display: grid; gap: 2px; background: rgba(24,25,30,.62); padding: 5px 10px; border-radius: 8px; text-shadow: none; border-left: 3px solid rgba(255,255,255,.35); }
+.rg-hud-top.is-cam { border-left-color: var(--tl-cam); }
+.rg-hud-row { display: flex; align-items: center; gap: 8px; }
+.rg-badge { font-size: 9.5px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; padding: 1px 7px; border-radius: 999px; white-space: nowrap; }
+.rg-badge.ed { border: 1px solid rgba(255,255,255,.45); color: #fff; }
+.rg-badge.cam { background: var(--tl-cam); color: var(--vp-cam-ink); }
 .rg-hud-sub { color: #d8dafc; font-size: 11px; }
 .rg-hud-top:empty { display: none; }
 .rg-hud-help[hidden] { display: none; }
-.rg-hud-help { bottom: 8px; color: var(--muted); text-shadow: none; font-size: 11px; max-width: 70%; }
+.rg-hud-help { bottom: 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; max-width: calc(100% - 24px); padding: 4px 9px; border-radius: 8px; background: color-mix(in srgb, var(--panel) 84%, transparent); color: var(--muted); text-shadow: none; font-size: 11px; }
+.rg-hint { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.rg-keys { display: inline-flex; gap: 2px; }
+.rg-keys kbd { font: 600 10px/1 system-ui, sans-serif; color: var(--text); background: var(--panel-2); border: 1px solid var(--line-2); border-bottom-width: 2px; border-radius: 4px; padding: 2px 5px; }
 .rg-inspector { width: 304px; flex: none; overflow-y: auto; overflow-x: hidden; background: var(--panel); border-left: 1px solid var(--line); font-size: 12px; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
 .rg-no-inspector .rg-inspector { display: none; }
 
 .rg-btn { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; font-size: 12px; line-height: 1.5; white-space: nowrap; }
 .rg-btn.small { padding: 2px 8px; }
 .rg-btn.on { background: var(--accent-weak); border-color: var(--accent); color: var(--accent); }
+.rg-btn.look.on { background: var(--tl-cam); border-color: var(--tl-cam); color: var(--vp-cam-ink); }
 .rg-btn.danger { color: var(--bad); }
 .rg-btn.primary { justify-content: center; }
 .rg-btn[hidden] { display: none; }

@@ -47,6 +47,22 @@ class CollabTest(unittest.TestCase):
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read() or b"null")
 
+    def test_refused_edit_leaves_the_connection_usable(self):
+        """The browser keeps its connection open: the refused request's unread body must not corrupt the retry that carries
+        the reason (the server answered 501 to it)."""
+        conn = http.client.HTTPConnection("127.0.0.1", self.httpd.server_address[1], timeout=10)
+        self.addCleanup(conn.close)
+        path = f"/api/shots/{self.shot['id']}/camera3d/keys"
+        body = json.dumps({"f": 0, "pos": [1, 1.5, 5], "target": [0, 1, 0]})
+        head = {"Content-Type": "application/json", "X-Animator-Agent": "user"}
+        conn.request("PUT", path, body, head)
+        r = conn.getresponse()
+        r.read()
+        self.assertEqual(r.status, 428)
+        conn.request("PUT", path, body, {**head, "X-Animator-Why": urllib.parse.quote("a street-side angle")})
+        r = conn.getresponse()
+        self.assertEqual(r.status, 200, r.read())
+
     def test_edits_need_a_reason_and_are_recorded(self):
         path = f"/api/shots/{self.shot['id']}/cast/{self.cast['id']}/keys"
         code, body = self.call("PUT", path, {"f": 6, "joints": {"neck": [10, 0, 0]}})

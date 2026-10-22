@@ -54,7 +54,7 @@ live in the browser.
 | Top bar | Project and shot, live agent chips, queue summary, pause/resume, settings |
 | Library / Shot (left) | Asset cards with sheet progress and lineage; the shot, cast, layer and camera inspector |
 | Composite (centre) | Live layered playback, animatic/final, onion skin, safe areas, click-to-pin notes; a **layers palette** (thumbnails, visibility, lock, drag to reorder) and **click to select** a layer on the picture, then move, scale, rotate or skew it with handles: letting go keys the change at the playhead |
-| Rig & staging (centre) | The mannequin through the shot camera or an orbit view, onion skin, joint and preset editing, layout blocks |
+| Rig & staging (centre) | The scene in your own Orbit or Fly view (the shot camera is drawn as a camera with its view cone and path), a look through the shot camera, Set camera from view, onion skin, joint and preset editing, layout blocks |
 | Reference sheet (centre) | Every view of the selected asset, version history and *what was sent to the model* |
 | Director / Activity / Review / Notes / Agents (right) | The conversation; a live feed of every action by every agent; the review queue; notes; agent and queue management |
 | Timeline (bottom) | Transport and a dope sheet: one row per layer, each frame coloured by its drawing's status, pose and transform keys, note markers. A strip under each drawing layer shows what every frame shows now (drawn, held, stale, in review, drawing, queued, waiting, failed). Shift-drag selects a range of frames with a primary frame, and **Note on frames…** turns it into a note (with an intent) that can go straight to the director |

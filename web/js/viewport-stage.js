@@ -33,14 +33,9 @@ export function cameraSection(H) {
   const followRow = el('div', { class: 'rg-row' },
     el('label', { class: 'rg-check', title: 'From this key on, the camera keeps aiming at the selected character' }, track, el('span', {}, 'Track the character')),
     el('label', { class: 'rg-check', title: 'From this key on, the camera rides along with the selected character at its current distance (a chase camera)' }, chase, el('span', {}, 'Chase the character')));
-  const setFromOrbit = button('Set camera key from this orbit view', { cls: 'primary', ico: 'camera',
-    title: 'Make the staging camera look exactly as the Orbit view does now, at this frame (keeps the current lens)',
-    onclick: () => {
-      if (H.view !== 'orbit') { H.setView('orbit'); H.ctx.toast('Find the angle you want in the Orbit view, then press this button again.', 'info', 5000); return; }
-      const cam = H.orbitCam();
-      H.act.setCamera(H.frame, { pos: cam.pos.map((c) => +c.toFixed(3)), target: cam.target.map((c) => +c.toFixed(3)) });
-      H.ctx.toast(`Camera key set at frame ${H.frame}`, 'ok');
-    } });
+  const setFromView = button('Set camera from view', { cls: 'primary', ico: 'setcam',
+    title: 'Make the staging camera look exactly as the editor view (Orbit or Fly) does now, as a key at this frame. Keeps the current lens; if you are looking through the camera it takes you to the editor view first',
+    onclick: () => H.setCameraFromView() });
   const frameBtns = Object.keys(FRAMINGS).map((kind) => button(FRAMINGS[kind].label, { cls: 'small', title: `${FRAMINGS[kind].hint} — keys the camera at this frame, on the selected character`, onclick: () => {
     if (!H.member) return;
     const fr = framing(rigDef(), H.shot, H.member, H.frame, kind);
@@ -52,7 +47,7 @@ export function cameraSection(H) {
     if (await confirmBox(H.ctx, 'Delete camera key?', `Remove the staging camera key at frame ${f}? The camera will move smoothly between its other keys instead.`)) H.act.deleteCameraKey(f);
   } });
   const body = el('div', { class: 'rg-stack' }, status, readout, fov.el, roll.el, followRow,
-    setFromOrbit,
+    setFromView,
     el('div', { class: 'rg-field' }, el('span', {}, 'Quick framing of the selected character'), el('div', { class: 'rg-row' }, frameBtns)),
     del);
   return {
