@@ -385,7 +385,16 @@ edges. The mannequin follows "Guide mannequin" above, rasterized with a z-buffer
 (per-pixel depth shading, facet edges from a face-id buffer so hidden edges never show), the head
 ellipsoid ray-cast into the same buffer with a lighter face disc, eyes and a nose cone toward
 `facing`. Onion ghosts (other frames) are drawn first at ~30 % opacity in desaturated tones. No
-text in images sent to the model.
+text in the pose guide itself (the labeled copy and the motion strip carry words, for reading only).
+
+## What a drawing job is given (`Studio.freeze`, at most `MAX_IMAGES` = 16)
+In this order, most important first, each with a label that says what it is for: the neighbouring drawings placed on
+this canvas (an in-between's start and end; a key's nearest approved drawings before and after), the model sheet views,
+the **pose guide**, the **motion strip** (`guide.render_motion_strip`: the mannequin at f-3 ... f+3 inside the shot,
+one panel per frame on one shared window, this frame outlined, so the model sees where every limb comes from and goes),
+each neighbour drawing with its own mannequin drawn over it, the labeled copy, the light study, the side view, the
+backdrop, the style sample and a split cel's other part. Before 2026-10-22 the cap was 10 and the light study, side
+view and backdrop were dropped from most in-betweens.
 
 ## API
 `animator/server.py` lists every route; the MCP server wraps the same routes as tools. Mutations

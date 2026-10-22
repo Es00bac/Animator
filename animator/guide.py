@@ -459,6 +459,36 @@ LABEL_JOINTS = (("l_hand", "LEFT HAND", (40, 100, 215)), ("r_hand", "RIGHT HAND"
                 ("l_toe", "LEFT FOOT", (40, 160, 80)), ("r_toe", "RIGHT FOOT", (235, 140, 25)))
 
 
+def render_motion_strip(shot: dict, member: dict, f: int, frames, window, panel_w: int = 420) -> Image.Image:
+    """The mannequin over the frames around f (e.g. f-3 ... f+3), one panel per frame, all on the same window of the
+    shot frame and each through its own frame's camera, so the motion reads left to right as it plays: where every
+    limb comes from and where it is going. f's panel is outlined and marked THIS FRAME; the others carry their offset
+    and frame number. For reading only (never drawn)."""
+    from PIL import ImageDraw
+    from . import vector
+
+    frames = sorted({int(x) for x in frames} | {int(f)})
+    ww, wh = max(1.0, window[2]), max(1.0, window[3])
+    ph = max(64, round(panel_w * wh / ww))
+    if ph > 640:  # a tall cut-out: keep the strip a sensible size
+        panel_w, ph = max(64, round(panel_w * 640 / ph)), 640
+    pad, top, n = 12, 40, len(frames)
+    out = Image.new("RGB", (n * panel_w + (n + 1) * pad, ph + top + 2 * pad), (246, 246, 243))
+    d = ImageDraw.Draw(out)
+    font = vector._font(max(14, min(22, panel_w // 14)))
+    for i, x in enumerate(frames):
+        ox, oy = pad + i * (panel_w + pad), top + pad
+        im = render_pose_guide(shot, x, size=(panel_w, ph), cast_ids=[member["id"]], window=window, occlude=False)
+        out.paste(im.convert("RGB"), (ox, oy))
+        if x == f:
+            d.rectangle([ox - 5, oy - 5, ox + panel_w + 4, oy + ph + 4], outline=(214, 36, 150), width=6)
+            d.text((ox + 2, pad + 4), f"THIS FRAME ({x})", fill=(214, 36, 150), font=font)
+        else:
+            d.rectangle([ox - 1, oy - 1, ox + panel_w, oy + ph], outline=(150, 150, 150), width=2)
+            d.text((ox + 2, pad + 4), f"{x - f:+d}  (frame {x})", fill=(70, 70, 70), font=font)
+    return out
+
+
 def render_pose_labeled(shot: dict, f: float, member: dict, size, window=None, motion_from=()) -> Image.Image:
     """The pose guide with words on it, for reading only: each hand and foot named (the character's own left and
     right), an arrow from the head along where the face points, a legend of the limb colors, and, for each frame in

@@ -28,6 +28,12 @@ class NotFound(StudioError):
 NOTE_INTENTS = ("conform", "replace", "add", "retime", "other")
 
 
+# Images attached to one drawing job, most important first: neighbouring drawings, the model sheet (up to four
+# views), pose guide, motion strip, mannequin overlays of the neighbours, labeled copy, light study, side view,
+# backdrop, style and a split cel's other part: sixteen when everything exists.
+MAX_IMAGES = 16
+
+
 class NeedsReason(StudioError):
     status = 428
 
@@ -1837,7 +1843,7 @@ class Studio:
         images = []
 
         def add(blob, label):
-            if blob and self.store.has_blob(blob) and len(images) < 10:
+            if blob and self.store.has_blob(blob) and len(images) < MAX_IMAGES:
                 images.append({"blob": blob, "label": label})
 
         project = style = None
@@ -1917,6 +1923,14 @@ class Studio:
             gblob = self.store.put_blob_image(guide_img)
             add(gblob, "POSE GUIDE for this exact frame, camera and canvas" +
                 (" (faint ghosts show the start and end poses)" if onion else ""))
+            around = [x for x in range(f - 3, f + 4) if 0 <= x < shot["duration"]]
+            if len(around) > 1:  # the motion this frame is part of: where every limb comes from and where it goes
+                swin, _ = self.cel_window(shot, member, f, around, crop=bool(layer.get("crop")), part=layer.get("part"))
+                add(self.store.put_blob_image(guide.render_motion_strip(shot, member, f, around, swin)),
+                    f"MOTION STRIP, for reading only (never copy its panels, borders or numbers): the mannequin over "
+                    f"frames {around[0]}-{around[-1]} through this shot's camera, one panel per frame, left to right in "
+                    "time; the outlined panel is THIS frame. See where every limb comes from and where it is going, "
+                    "and draw this frame as one moment of that movement (weight, swing, follow-through)")
             for x, placed, word in neighbours:  # how the mannequin maps onto her body in the drawings around this one
                 add(self.store.put_blob_image(guide.render_overlay(shot, member, x, placed, size, window)),
                     f"The {word.lower()} drawing (frame {x}) with ITS mannequin drawn over it: the same mannequin parts "

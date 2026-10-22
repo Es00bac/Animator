@@ -181,6 +181,10 @@ class EngineTest(unittest.TestCase):
         self.assertTrue(labels[0].startswith("START drawing (frame 0)"))
         self.assertTrue(labels[1].startswith("END drawing (frame 12)"))
         self.assertTrue(any(l.startswith("POSE GUIDE") for l in labels))
+        # The motion around this frame (f-3 ... f+3) comes as one strip, and nothing past the cap is dropped silently.
+        self.assertTrue(any(l.startswith("MOTION STRIP") and "frames 3-9" in l for l in labels))
+        self.assertTrue(any(l.startswith("LABELED copy") for l in labels))
+        self.assertLessEqual(len(labels), 16)
 
 
 class BackgroundFreezeTest(unittest.TestCase):
