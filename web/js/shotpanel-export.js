@@ -6,7 +6,7 @@ export function createExports(kit) {
   const ctx = kit.ctx;
   const items = new Map(); // export id -> {id, shot_id, format, mode, status, done, total, url, error}
   let listEl = null;
-  const opt = { format: 'mp4', mode: 'final' };
+  const opt = { format: 'mp4', mode: 'final', rig: false };
   try { Object.assign(opt, JSON.parse(localStorage.getItem('animator.export') || '{}')); } catch { /* defaults */ }
   const remember = () => { try { localStorage.setItem('animator.export', JSON.stringify(opt)); } catch { /* storage unavailable */ } };
 
@@ -17,7 +17,7 @@ export function createExports(kit) {
     const mine = [...items.values()].filter((x) => x.shot_id === shotId || (x.project_id && x.project_id === projectId)).slice(-3).reverse();
     listEl.replaceChildren(...mine.map((x) => {
       const pct = x.status === 'done' ? 100 : x.total ? Math.round((x.done / x.total) * 100) : 0;
-      const what = `${x.project_id ? 'Whole project · ' : ''}${x.format === 'mp4' ? 'MP4' : 'PNG frames'} · ${x.mode === 'final' ? 'Final' : 'Animatic'}`;
+      const what = `${x.project_id ? 'Whole project · ' : ''}${x.format === 'mp4' ? 'MP4' : 'PNG frames'} · ${x.mode === 'final' ? 'Final' : 'Animatic'}${x.rig ? ' · with rig' : ''}`;
       return el('div', { class: `sp-export ${x.status}` },
         el('div', { class: 'sp-export-h' }, el('span', {}, what),
           x.status === 'done' && x.url ? el('a', { href: x.url, download: '', class: 'sp-dl' }, 'Download')
@@ -51,8 +51,8 @@ export function createExports(kit) {
   async function start() {
     const shot = kit.shot();
     try {
-      const x = await ctx.api.post(`/api/shots/${shot.id}/export`, { format: opt.format, mode: opt.mode });
-      items.set(x.id, { done: 0, total: 0, format: opt.format, mode: opt.mode, ...x });
+      const x = await ctx.api.post(`/api/shots/${shot.id}/export`, { format: opt.format, mode: opt.mode, rig: opt.rig ? 0.65 : 0 });
+      items.set(x.id, { done: 0, total: 0, format: opt.format, mode: opt.mode, rig: opt.rig, ...x });
       paint();
       ctx.toast('Export started — it keeps running while you work', 'ok');
     } catch (e) { ctx.toast(e.message, 'error'); }
@@ -74,7 +74,9 @@ export function createExports(kit) {
     const node = el('div', { class: 'sp-exportbox' },
       el('div', { class: 'sp-export-opts' },
         segmented([['mp4', 'MP4 video', 'A single video file'], ['png', 'PNG frames', 'A zip of numbered pictures']], () => opt.format, (v) => { opt.format = v; remember(); }, 'Format'),
-        segmented([['animatic', 'Animatic', 'Stand-ins for unfinished pieces'], ['final', 'Final', 'Only approved art']], () => opt.mode, (v) => { opt.mode = v; remember(); }, 'Quality')),
+        segmented([['animatic', 'Animatic', 'Stand-ins for unfinished pieces'], ['final', 'Final', 'Only approved art']], () => opt.mode, (v) => { opt.mode = v; remember(); }, 'Quality'),
+        el('label', { class: 'sp-check', title: 'Draw the animated rig over the characters on every frame, even where a drawing is held' },
+          el('input', { type: 'checkbox', checked: opt.rig, onchange: (e) => { opt.rig = e.target.checked; remember(); } }), ' Show the rig')),
       el('div', { class: 'sp-actions' }, btn('Export', start, 'primary', 'Render this shot to a file'),
         btn('Whole project', startProject, '', 'Join every shot of the project into one MP4 (uses the Quality choice)')), listEl);
     paint();
