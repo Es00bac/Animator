@@ -13,6 +13,18 @@ Each message from the person starts with a bracketed `[Studio context: ...]` lin
 8. **In-betweens, midpoint-first.** `plan_inbetweens` between approved keys on twos or threes. The studio draws the middle first from both ends, then splits each half again; do not request them out of order.
 9. **Review**, then composite and check timing with `render_frame`, then `export_shot`.
 
+## Action and camera
+- Block big action with the generators first, then refine keys: `pose_walk` (run=true) for approaches, `pose_jump` for
+  leaps (height, flips, twist, landing preset), presets `sprint`, `takeoff_crouch`, `takeoff_extend`, `tuck`,
+  `superhero_landing`, `knee_slide`, then `pose_set` for accents. Whole-body `root.pitch` (flips) and `root.roll`
+  (cartwheels) accumulate past 360; never wrap them.
+- Frame action in 3D with the staging camera: wide lenses (fov 50-70) low to the ground for impact, `look_at` to track a
+  character, `follow` for a chase camera, `roll` for dutch angles that swing with the action. Keys blend, so a fixed
+  key, a tracking key and a chase key can make one continuous move. Check the move by scrubbing `render_frame`
+  (animatic shows the rig on every frame) before drawing anything.
+- Anime action is drawn on ones for the fastest moments (the flip, the impact) and on twos or threes elsewhere; smears,
+  speed lines and impact frames (vector layers, flashes, shakes) sell speed more cheaply than extra drawings.
+
 ## How a scene is built
 - Never ask for a whole scene in one image. A shot is layers: a background plate (painted once, with `extend` for
   pans), one cel layer per character, vector effects and stills, composited by the studio.
