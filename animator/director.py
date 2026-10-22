@@ -116,6 +116,8 @@ class Stream:
 
     def tool(self, name, inp, uid=None):
         name = str(name or "tool").removeprefix("mcp__animator__")
+        if name == "ToolSearch":  # Claude Code loading tool schemas: not studio work
+            return
         if uid:
             self.tools[uid] = name
         inp = inp if isinstance(inp, dict) else {"value": inp}

@@ -550,6 +550,10 @@ def check_args(t, args):
     schema = t["def"]["inputSchema"]
     if not isinstance(args, dict):
         raise ToolError("arguments must be an object")
+    props = schema["properties"]
+    for a, b in (("text", "message"), ("message", "text"), ("frame", "f"), ("f", "frame")):  # common slips
+        if a in args and a not in props and b in props and b not in args:
+            args = {**{k: v for k, v in args.items() if k != a}, b: args[a]}
     unknown = [k for k in args if k not in schema["properties"]]
     if unknown:
         raise ToolError(f"unknown argument(s): {', '.join(unknown)}. This tool takes: "
