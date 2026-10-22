@@ -67,3 +67,10 @@ def place_into(img: Image.Image, placement, window, size) -> Image.Image:
     data = (1 / a, 0, -ox / a, 0, 1 / e, -oy / e)
     return img.convert("RGBA").convert("RGBa").transform(tuple(size), Image.AFFINE, data,
                                                          resample=Image.BICUBIC).convert("RGBA")
+
+
+def legacy_window(W: float, H: float, size) -> list:
+    """Where a drawing made before windows existed belongs: it was drawn on the whole generation canvas, with the
+    staging camera's field of view spanning the canvas height, so the canvas maps to a frame-high window."""
+    w = size[0] * H / size[1]
+    return [(W - w) / 2, 0.0, w, float(H)]

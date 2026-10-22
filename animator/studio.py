@@ -758,8 +758,15 @@ class Studio:
                 d = self._get("drawings", job["drawing_id"])
                 if d.get("blob"):
                     d["history"].append({"blob": d["blob"], "job": d.get("approved_job")})
+                frozen = job.get("frozen") or {}
+                placement = frozen.get("placement")
+                if not placement and frozen.get("size"):  # requested before cut-out windows existed
+                    from . import framing
+
+                    shot = self.shot(job["shot_id"])
+                    placement = framing.legacy_window(shot["width"], shot["height"], frozen["size"])
                 d.update({"blob": blob, "approved_job": job_id, "status": "approved", "job_id": job_id,
-                          "placement": (job.get("frozen") or {}).get("placement")})
+                          "placement": placement})
                 self.store.put("drawings", d)
             elif job["type"] == "background":
                 shot = self.shot(job["shot_id"])
