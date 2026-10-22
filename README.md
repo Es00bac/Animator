@@ -66,6 +66,12 @@ backgrounds), whether approval needs **you**, can come from an **agent**, or is 
 By default only in-betweens may be agent-approved. Agents cannot change limits, models or the
 policy.
 
+## Watching the director work
+
+Open http://127.0.0.1:8765/watch for a non-interactive live view: what the director is doing (its watch
+feed, `POST /api/watch`), the shot in focus playing, what each Codex worker is drawing, drawings as they arrive, and
+a screening room playing every shot as it currently stands (previews re-rendered whenever a shot changes).
+
 ## Agents and accounts
 
 - Image workers run `codex app-server` with your ChatGPT sign-in, the model `gpt-6.1-sol` at

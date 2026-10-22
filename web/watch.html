@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Animator — Watch</title>
+<style>
+  :root { --bg: #0b0d10; --panel: #13171c; --line: #232a32; --text: #e6e9ee; --dim: #8a94a2; --live: #ff4d5e;
+          --accent: #e8b04b; --ok: #4fc38a; --wait: #6f8db3; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+               font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; overflow: hidden; cursor: default; }
+  body { display: grid; grid-template-rows: auto minmax(0, 1fr) 160px minmax(170px, 30vh); height: 100vh; grid-template-columns: minmax(0, 1fr); }
+  header { display: flex; align-items: center; gap: 16px; padding: 10px 18px; border-bottom: 1px solid var(--line); }
+  .live { color: var(--live); font-weight: 700; letter-spacing: .08em; display: flex; align-items: center; gap: 6px; }
+  .live::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--live); animation: pulse 1.4s infinite; }
+  @keyframes pulse { 50% { opacity: .25; } }
+  #doing { flex: 1; font-size: 18px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #doing small { color: var(--dim); font-weight: 400; margin-left: 10px; font-size: 13px; }
+  .counts { display: flex; gap: 14px; color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .counts b { color: var(--text); }
+  #clock { color: var(--dim); font-variant-numeric: tabular-nums; }
+  main { min-width: 0; display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 12px; padding: 12px 18px 0; min-height: 0; }
+  .card { min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+  .card h2 { margin: 0; padding: 8px 12px; font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--dim); border-bottom: 1px solid var(--line); display: flex; gap: 8px; }
+  .card h2 span { color: var(--text); letter-spacing: 0; text-transform: none; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #now-img { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; background: #000; }
+  #now-img img, #now-img canvas { max-width: 100%; max-height: 100%; object-fit: contain; }
+  #now-text { padding: 8px 12px; color: var(--text); font-size: 15px; max-height: 5.5em; overflow: hidden; }
+  #log { padding: 4px 12px 8px; color: var(--dim); font-size: 12px; border-top: 1px solid var(--line); max-height: 7.5em; overflow: hidden; }
+  #log div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #log time { color: #5d6672; margin-right: 8px; font-variant-numeric: tabular-nums; }
+  .side { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 12px; min-height: 0; }
+  #focus canvas { width: 100%; aspect-ratio: 16 / 9; background: #000; display: block; }
+  #focus-info { padding: 6px 12px 8px; color: var(--dim); font-size: 12px; }
+  #workers { overflow: hidden; padding: 4px 0; }
+  .w { display: grid; grid-template-columns: 74px minmax(0, 1fr) 48px; gap: 8px; padding: 3px 12px; font-size: 12px; align-items: center; }
+  .w .slot { color: var(--accent); font-variant-numeric: tabular-nums; }
+  .w .t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .w .el { color: var(--dim); text-align: right; font-variant-numeric: tabular-nums; }
+  .w .bar { grid-column: 1 / -1; height: 2px; background: var(--line); border-radius: 2px; overflow: hidden; }
+  .w .bar i { display: block; height: 100%; background: var(--accent); }
+  section.strip { padding: 10px 18px 0; }
+  section.strip h3 { margin: 0 0 6px; font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--dim); }
+  #drawn { display: flex; gap: 8px; overflow: hidden; height: 128px; }
+  .d { flex: 0 0 auto; width: 92px; height: 128px; background: #1b2128 center / contain no-repeat; border-radius: 6px; position: relative; border: 1px solid var(--line); animation: arrive .6s ease-out; }
+  .d span { position: absolute; left: 0; right: 0; bottom: 0; font-size: 10px; padding: 2px 4px; background: #000a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .d.ok { border-color: #2f6b4f; }
+  @keyframes arrive { from { transform: translateY(10px); opacity: 0; } }
+  #screening { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 6px; padding-bottom: 12px; }
+  section.strip:last-child { overflow: hidden; min-height: 0; }
+  .tile { position: relative; border-radius: 6px; overflow: hidden; border: 1px solid var(--line); background: #000; }
+  .tile canvas { width: 100%; aspect-ratio: 16 / 9; display: block; }
+  .tile .n { position: absolute; left: 0; right: 0; bottom: 0; font-size: 11px; padding: 2px 6px; background: linear-gradient(transparent, #000c); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tile.focus { outline: 2px solid var(--accent); }
+  .tile .badge { position: absolute; top: 4px; right: 4px; font-size: 10px; padding: 1px 5px; border-radius: 8px; background: #000b; color: var(--dim); }
+  .tile .badge.busy { color: var(--accent); }
+</style>
+</head>
+<body>
+<header>
+  <div class="live">LIVE</div>
+  <div id="doing">Connecting…</div>
+  <div class="counts" id="counts"></div>
+  <div id="clock"></div>
+</header>
+<main>
+  <div class="card">
+    <h2>Now <span id="now-title"></span></h2>
+    <div id="now-img"></div>
+    <div id="now-text"></div>
+    <div id="log"></div>
+  </div>
+  <div class="side">
+    <div class="card" id="focus">
+      <h2>In focus <span id="focus-name">—</span></h2>
+      <canvas width="384" height="216"></canvas>
+      <div id="focus-info"></div>
+    </div>
+    <div class="card">
+      <h2>Drawing now <span id="worker-count"></span></h2>
+      <div id="workers"></div>
+    </div>
+  </div>
+</main>
+<section class="strip"><h3>Just drawn</h3><div id="drawn"></div></section>
+<section class="strip"><h3>Screening room — every shot as it stands now</h3><div id="screening"></div></section>
+<script type="module" src="/js/watch.js"></script>
+</body>
+</html>

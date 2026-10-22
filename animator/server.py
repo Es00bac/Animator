@@ -576,6 +576,25 @@ def _export_status(s, a, q, b, by):
     return s.exports[a["id"]]
 
 
+@route("GET", "/api/watch")
+def _watch(s, a, q, b, by):
+    return {"items": s.previews.feed()}
+
+
+@route("POST", "/api/watch")
+def _watch_post(s, a, q, b, by):
+    import base64
+    png = base64.b64decode(b["png"]) if b.get("png") else None
+    return s.previews.post(b.get("title") or "", b.get("text") or "", png, b.get("shot_id"), b.get("frame"), by)
+
+
+@route("GET", "/api/shots/{id}/preview")
+def _preview(s, a, q, b, by):
+    if q.get("first"):
+        s.previews.want(a["id"], first=True)
+    return s.previews.get(a["id"])
+
+
 @route("POST", "/api/blobs")
 def _blob_upload(s, a, q, b, by):
     raise StudioError("send raw PNG bytes with Content-Type: image/png")
@@ -623,6 +642,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._sse(int(q.get("since", self.studio.bus.seq)))
             if method == "GET" and path.startswith("/blobs/"):
                 return self._file(self.studio.store.blob_path(path[7:].removesuffix(".png")), immutable=True)
+            if method == "GET" and path.startswith("/previews/"):
+                name = path[10:]
+                if "/" in name or name.startswith("."):
+                    raise StudioError("bad preview name")
+                return self._file(self.studio.store.root / "previews" / name)
+            if method == "GET" and path == "/watch":
+                return self._static("/watch.html")
             if method == "GET" and path.startswith("/exports/"):
                 name = path[9:]
                 if "/" in name or name.startswith("."):
@@ -724,6 +750,8 @@ def build(data_dir: Path | None = None, worker_factory=None, start_engine: bool 
     if os.environ.get("ANIMATOR_PAUSED") == "1":
         # Development and inspection runs: nothing queued may reach Codex until the person resumes.
         studio.update_settings({"queue_paused": True}, "user")
+    from .preview import Previews
+    studio.previews = Previews(studio)
     engine = JobEngine(studio, worker_factory)
     try:
         from .director import DirectorManager
