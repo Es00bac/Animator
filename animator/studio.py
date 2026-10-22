@@ -599,7 +599,7 @@ class Studio:
 
     LAYER_FIELDS = {"name", "visible", "opacity", "blend", "parallax", "step", "fit", "anchor", "effects",
                     "cycle", "blob", "shapes", "transform", "register", "register_k", "placement", "carry",
-                    "projection", "motion_blur", "matte"}
+                    "projection", "motion_blur", "matte", "crop"}
 
     def _apply_layer_props(self, layer: dict, props: dict):
         for k, v in props.items():
@@ -1290,7 +1290,7 @@ class Studio:
                         (hi, self._drawing_at(shot["id"], layer["id"], hi), "END", "later")]
                 t = (f - lo) / max(1, hi - lo)
                 onion = [lo, hi]
-            window, size = self.cel_window(shot, member, f, onion, [d for _, d, _, _ in ends])
+            window, size = self.cel_window(shot, member, f, onion, [d for _, d, _, _ in ends], crop=bool(layer.get("crop")))
             for x, d, word, when in ends:
                 if d and d.get("blob"):
                     src = Image.open(self.store.blob_path(d["blob"]))
@@ -1313,6 +1313,10 @@ class Studio:
             gblob = self.store.put_blob_image(guide_img)
             add(gblob, "POSE GUIDE for this exact frame, camera and canvas" +
                 (" (faint ghosts show the start and end poses)" if onion else ""))
+            side = guide.render_pose_side(shot, f, member)
+            add(self.store.put_blob_image(side), "The SAME POSE seen from the side (the camera swung 90 degrees to the "
+                "right around the figure), only to show depth: which arm and leg are nearer the shot camera and how far "
+                "forward each reaches. Draw from the pose guide's camera, not this one")
             from . import compose
 
             backdrop = compose.render_backdrop(self.store, shot, f, window, size)
@@ -1496,7 +1500,7 @@ class Studio:
             window, size = fit.get("window") or frozen["placement"], tuple(fit.get("size") or frozen["size"])
             if refit or fit:
                 if refit:
-                    window, size = self.cel_window(shot, member, d["frame"])
+                    window, size = self.cel_window(shot, member, d["frame"], crop=bool(layer.get("crop")))
                 k = min(size[0] / img.width, size[1] / img.height)  # the old canvas, uniformly into the new one
                 fitted = Image.new("RGBA", tuple(size), (0, 0, 0, 0))
                 piece = img.resize((max(1, round(img.width * k)), max(1, round(img.height * k))), Image.LANCZOS)
@@ -1521,7 +1525,7 @@ class Studio:
                          by, shot_id=shot_id, layer_id=layer_id)
         return {"drawings": done}
 
-    def cel_window(self, shot: dict, member: dict, f: int, onion=(), ends=()) -> tuple:
+    def cel_window(self, shot: dict, member: dict, f: int, onion=(), ends=(), crop: bool = False) -> tuple:
         """(window, canvas size) a drawing of `member` at frame f is generated on: a cut-out fitted around the
         mannequin and, for an in-between, around its end drawings too, so all of them line up inside it."""
         from . import framing
@@ -1531,11 +1535,16 @@ class Studio:
         boxes = [rig.screen_bounds(shot, member, x, shot["width"], shot["height"]) for x in [f, *onion]]
         if not any(boxes):
             raise StudioError(f"{member['name']} is not in front of the staging camera at frame {f}")
-        # Only what the frame can show is drawn: a close-up gets the whole canvas for the face, not for an unseen body.
+        # The whole figure is always drawn, even where the frame crops it: the drawing then lines up with the rig
+        # everywhere and serves other framings of the same animation. Only a layer marked crop: true (an extreme
+        # close-up that needs the canvas for the face) is limited to what the frame shows.
         W, H = shot["width"], shot["height"]
         x0, y0, x1, y1 = framing.union(*boxes)
-        box = [max(x0, -0.12 * W), max(y0, -0.12 * H), min(x1, 1.12 * W), min(y1, 1.12 * H)]
-        if box[2] <= box[0] or box[3] <= box[1]:
+        if crop:
+            box = [max(x0, -0.12 * W), max(y0, -0.12 * H), min(x1, 1.12 * W), min(y1, 1.12 * H)]
+        else:
+            box = [x0, y0, x1, y1]
+        if box[2] <= box[0] or box[3] <= box[1] or x1 < -0.05 * W or x0 > 1.05 * W or y1 < -0.05 * H or y0 > 1.05 * H:
             raise StudioError(f"{member['name']} is outside the frame at frame {f}")
         # A generous margin: the image model tends to draw a little large, and registration needs the whole
         # figure on the canvas to measure it.

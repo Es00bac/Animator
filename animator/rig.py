@@ -58,6 +58,46 @@ JOINT_INDEX = {j[0]: j for j in JOINTS}
 POSABLE = ["pelvis", "spine", "chest", "neck", "head",
            "l_shoulder", "l_elbow", "l_wrist", "r_shoulder", "r_elbow", "r_wrist",
            "l_hip", "l_knee", "l_ankle", "r_hip", "r_knee", "r_ankle"]
+# Human range of motion per posable joint, degrees, as (min, max) for [bend, twist, side-bend or spread]. solve() clamps
+# every pose to it (no twisted necks, broken spines, backward feet or knees bending the wrong way) unless the
+# character's body says {"limits": false}. Whole-body turns and flips go on the root, which is never limited.
+LIMITS = {
+    "pelvis": ((-40, 40), (-45, 45), (-30, 30)),
+    "spine": ((-30, 60), (-35, 35), (-30, 30)),
+    "chest": ((-25, 40), (-35, 35), (-25, 25)),
+    "neck": ((-70, 60), (-60, 60), (-35, 35)),
+    "head": ((-35, 35), (-30, 30), (-25, 25)),
+    "shoulder": ((-60, 180), (-90, 90), (-40, 180)),
+    "elbow": ((0, 150), (-85, 85), (-10, 10)),
+    "wrist": ((-80, 80), (-25, 25), (-30, 40)),
+    "hip": ((-30, 140), (-45, 45), (-40, 75)),
+    "knee": ((0, 155), (-10, 10), (-5, 5)),
+    "ankle": ((-50, 45), (-30, 30), (-30, 30)),
+}
+
+
+def limit(name: str, xyz) -> list:
+    """The joint's angles clamped to the human range (LIMITS)."""
+    part = name[2:] if name[:2] in ("l_", "r_") else name
+    lim = LIMITS.get(part)
+    v = list(xyz or [0, 0, 0])[:3] + [0] * (3 - len(xyz or []))
+    if not lim:
+        return v
+    return [min(hi, max(lo, a)) for a, (lo, hi) in zip(v, lim)]
+
+
+def violations(pose: dict, tolerance: float = 0.5) -> list:
+    """[(joint, axis, value, (min, max))] for every angle of a pose outside the human range."""
+    out = []
+    for name, xyz in (pose.get("joints") or {}).items():
+        clamped = limit(name, xyz)
+        for i, (a, c) in enumerate(zip(list(xyz) + [0] * 3, clamped)):
+            if abs(a - c) > tolerance:
+                part = name[2:] if name[:2] in ("l_", "r_") else name
+                out.append((name, "xyz"[i], round(a, 1), LIMITS[part][i]))
+    return out
+
+
 # Bones whose sole child points down: positive flex is a negative raw X rotation.
 _DOWN = {"shoulder", "elbow", "wrist", "hip"}
 # Head ellipsoid relative to the head joint (units of height): center offset and radii.
@@ -120,6 +160,8 @@ def solve(pose: dict, body: dict | None = None) -> dict:
     root = pose.get("root") or {}
     rpos = root.get("pos") or [0, 0, 0]
     joints = pose.get("joints") or {}
+    if body.get("limits", True):
+        joints = {n: limit(n, v) for n, v in joints.items()}
     out = {}
     for name, parent, off, _r in JOINTS:
         local = local_rotation(name, joints.get(name)) if name in POSABLE else IDENTITY
@@ -322,7 +364,8 @@ def reach(pose: dict, body: dict | None, side: str, target, joint: str = "wrist"
     sh, el = (f"{side}_hip", f"{side}_knee") if leg else (f"{side}_shoulder", f"{side}_elbow")
     joints = {k: list(v) for k, v in (pose.get("joints") or {}).items()}
     vec = list(joints.get(sh, [0, 0, 0])) + [joints.get(el, [0, 0, 0])[0]]
-    limits = [(-40, 150), (-50, 50), (-30, 70), (0, 160)] if leg else [(-60, 175), (-80, 80), (-20, 120), (0, 150)]
+    a, b = LIMITS["hip" if leg else "shoulder"], LIMITS["knee" if leg else "elbow"]
+    limits = [a[0], a[1], a[2], b[0]]
     end = f"{side}_{joint}"
 
     def err(v):

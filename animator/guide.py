@@ -446,6 +446,29 @@ def render_pose_guide(shot: dict, f: float, size=(1536, 1024), cast_ids=None, on
     return _render(shot, f, size, figures, floor=True, blocks=True, cam=cam, occlude=occlude)
 
 
+def render_pose_side(shot: dict, f: float, member: dict, size=(768, 768), turn: float = 90.0) -> Image.Image:
+    """The same pose seen from the side: the camera swung `turn` degrees around the figure (positive: to the shot
+    camera's right) at the figure's height, framing the whole body on a plain floor. Shows the image model which
+    limbs are nearer and which farther, and how far forward each one reaches, which one view cannot."""
+    world = rig.solve(rig.evaluate(member.get("keys") or [], f), member.get("body"))
+    h = float((member.get("body") or {}).get("height_m", 1.7))
+    shot_cam = rig.camera_at(shot, f)
+    fwd = [shot_cam["target"][i] - shot_cam["pos"][i] for i in range(3)] if shot_cam.get("target") else [0, 0, -1]
+    yaw = math.atan2(fwd[0], fwd[2]) + math.radians(turn)
+    pts = [w["pos"] for w in world.values()]
+    cx = sum(p[0] for p in pts) / len(pts)
+    cz = sum(p[2] for p in pts) / len(pts)
+    ys = [p[1] for p in pts]
+    cy = (min(ys) + max(ys)) / 2
+    span = max(max(ys) - min(ys) + 0.25 * h, max(abs(p[0] - cx) for p in pts) * 2 + 0.3 * h, 0.9 * h)
+    fov = 28.0
+    dist = (span * 0.62) / math.tan(math.radians(fov / 2))
+    pos = [cx - math.sin(yaw) * dist, cy + 0.08 * h, cz - math.cos(yaw) * dist]
+    cam = _Cam({"pos": pos, "target": [cx, cy, cz], "fov": fov, "roll": 0.0}, int(size[0]), int(size[1]))
+    figures = [guide_mesh.Figure(member, f, cam)]
+    return _render(shot, f, size, figures, floor=True, blocks=False, cam=cam, occlude=False)
+
+
 def render_layout(shot: dict, f: float, size=(1536, 1024), window=None, camera=None, figures=()) -> Image.Image:
     """Floor grid and layout blocks, from the staging camera (RGB): the guide for background art. camera overrides
     the staging camera at f (e.g. a plate painted with a level horizon). figures: (cast member, frame) pairs drawn as

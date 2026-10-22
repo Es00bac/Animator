@@ -122,6 +122,9 @@ function jointSection(H) {
       if (!j || !m) return;
       if (shown !== j) {
         shown = j;
+        // The sliders span the joint's human range (no broken necks or backward knees) unless limits are off.
+        const part = j.replace(/^[lr]_/, ''), lim = m.body?.limits !== false && rig.limits?.[part];
+        sliders.forEach((sl, i) => { sl.range.min = lim ? lim[i][0] : -180; sl.range.max = lim ? lim[i][1] : 180; });
         const info = axisInfo(j);
         title.textContent = JOINT_LABEL[j] || j;
         note.textContent = info.note;

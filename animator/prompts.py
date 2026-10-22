@@ -14,6 +14,16 @@ HOUSE_STYLE = (
     "on-model proportions."
 )
 
+# Backgrounds are made to sit behind cel-animated characters, like the art of a TV anime episode, not as finished
+# illustrations of their own.
+BG_STYLE = (
+    "TV anime background art, made for cel-animated characters to stand in: clean simple shapes with crisp edges, "
+    "flat or softly graded color areas, a limited palette, and detail placed deliberately where the eye goes and left "
+    "out elsewhere (do more with less). No photographic texture, grime noise, film grain, lens flare, haze-everywhere "
+    "or hyper-detailed rendering; it must not look like a standalone illustration or wallpaper. Attached location and "
+    "neighbouring images show what is there, not how densely to render it."
+)
+
 
 def _style_line(project: dict | None, style_asset: dict | None) -> str:
     parts = [HOUSE_STYLE]
@@ -206,6 +216,7 @@ def background(shot: dict, images: list, env: dict | None, project=None, style=N
     shape = "portrait" if size[1] > size[0] else "landscape" if size[0] > size[1] else "square"
     lines.append(f"Canvas: {size[0]}x{size[1]} ({shape}), fill the whole canvas, painted anime background art.")
     lines.append(_style_line(project, style))
+    lines.append(BG_STYLE)
     if direction:
         lines.append(f"Additional direction: {direction}")
     if note:

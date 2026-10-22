@@ -75,6 +75,72 @@ def bone_mesh(p, c, rot, radius):
     return tris, _outward(tris, s)
 
 
+# The "body" mannequin of the guides sent to the image model (docs/design.md "Guide mannequin"): tapered 8-sided
+# segments with body volume, a torso with a light front panel and darker back, forward-pointing feet with dark soles,
+# paddle hands with a thumb, and hair on the back of the head, so front and back, facing and which limb is nearer read
+# without ambiguity. Sizes are (lateral, front-to-back) half-widths at the parent and at the child end, in units of
+# body height (the lateral ones times build).
+SEGMENTS = {
+    "spine": ((0.072, 0.050), (0.076, 0.050)),      # abdomen
+    "chest": ((0.076, 0.050), (0.086, 0.056)),      # lower rib cage
+    "neck": ((0.086, 0.056), (0.098, 0.048)),       # upper chest to the shoulder line
+    "head": ((0.024, 0.024), (0.022, 0.022)),       # neck
+    "shoulder": ((0.036, 0.036), (0.036, 0.036)),   # deltoid
+    "elbow": ((0.034, 0.034), (0.027, 0.027)),      # upper arm
+    "wrist": ((0.027, 0.027), (0.020, 0.018)),      # forearm
+    "hand": ((0.028, 0.011), (0.024, 0.010)),       # paddle hand
+    "hip": ((0.040, 0.040), (0.058, 0.056)),        # hip
+    "knee": ((0.060, 0.058), (0.043, 0.043)),       # thigh
+    "ankle": ((0.042, 0.042), (0.028, 0.028)),      # shin
+    "toe": ((0.030, 0.026), (0.028, 0.018)),        # foot
+}
+FRONT = (236, 226, 204)   # the torso's front panel and the pelvis buckle
+SOLE = (52, 54, 60)
+HAIR = (58, 60, 68)
+SIDES = 8
+
+
+def segment_mesh(p, c, rot, ra, rb, sides=SIDES, ext=(0.0, 0.0)):
+    """A tapered prism from p to c with elliptical cross-sections ra = (lateral, depth) at p and rb at c, capped at both
+    ends. The lateral axis is the parent's world x made perpendicular to the segment, the depth axis completes it toward
+    the parent's front. ext = (back, forward) lengthens the segment past p and c. Returns (tris, normals, facet, dirs):
+    facet numbers the faces (0..sides-1 around, sides and sides+1 the caps) and dirs is each side face's outward
+    direction in (lateral, depth) terms."""
+    p, c, rot = np.asarray(p, float), np.asarray(c, float), np.asarray(rot, float)
+    v = c - p
+    length = float(np.linalg.norm(v))
+    if length < 1e-9:
+        return None
+    d = v / length
+    a = None
+    for axis in (rot[:, 0], rot[:, 2], np.array([0.0, 1.0, 0.0])):
+        t = axis - d * (axis @ d)
+        if np.linalg.norm(t) > 1e-4:
+            a = t / np.linalg.norm(t)
+            break
+    b = np.cross(a, d)
+    if b @ rot[:, 2] < 0:  # the depth axis points to the parent's front
+        b = -b
+    p0, c0 = p - ext[0] * d, c + ext[1] * d
+    ang = np.linspace(0, 2 * np.pi, sides, endpoint=False) + np.pi / sides
+    ca, sa = np.cos(ang), np.sin(ang)
+    ring0 = p0 + np.outer(ra[0] * ca, a) + np.outer(ra[1] * sa, b)
+    ring1 = c0 + np.outer(rb[0] * ca, a) + np.outer(rb[1] * sa, b)
+    tris, facet = [], []
+    for i in range(sides):
+        j = (i + 1) % sides
+        tris += [(ring0[i], ring1[i], ring1[j]), (ring0[i], ring1[j], ring0[j])]
+        facet += [i, i]
+    for i in range(sides):
+        j = (i + 1) % sides
+        tris += [(p0, ring0[j], ring0[i]), (c0, ring1[i], ring1[j])]
+        facet += [sides, sides + 1]
+    tris = np.array(tris)
+    mid = (p0 + c0) / 2
+    dirs = np.stack([np.cos(ang + np.pi / sides), np.sin(ang + np.pi / sides)], axis=1)
+    return tris, _outward(tris, mid), np.array(facet), dirs
+
+
 class _Head:
     """The head ellipsoid in its local unit-sphere space, where camera rays are easy to intersect with it."""
 
@@ -115,8 +181,9 @@ class _Head:
 class Figure:
     """One cast member posed at one frame and seen from `cam` (a guide._Cam): bone triangles and a head ellipsoid."""
 
-    def __init__(self, member, f, cam, ghost=None):
+    def __init__(self, member, f, cam, ghost=None, style="body"):
         body = member.get("body") or {}
+        self.style = style
         self.ghost = ghost  # None | "onion" | "gray"
         self.height = float(body.get("height_m", 1.7))
         self.head = self.base = None
@@ -125,18 +192,31 @@ class Figure:
         world = rig.solve(rig.evaluate(member.get("keys") or [], f), body)
         light = light_dir(cam)
         verts, tri_face, face_col, nrms, nose = [], [], [], [], None
+        nface = 0
         for item in rig.bones(world, body):
-            if item["kind"] == "bone":
-                m = bone_mesh(item["a"], item["b"], world[rig.JOINT_INDEX[item["joint"]][1]]["rot"], item["radius"])
+            if item["kind"] != "bone":
+                self.head, nose = _Head(item, cam), self._nose(item)
+                self.base = self._tone("center")
+                continue
+            prot = world[rig.JOINT_INDEX[item["joint"]][1]]["rot"]
+            if style != "body":
+                m = bone_mesh(item["a"], item["b"], prot, item["radius"])
                 if m:
                     verts.append(m[0])
                     nrms.append(m[1])
                     face_col.append(self._tone(item["side"]) * _lit(m[1], light)[:, None])
-                    tri_face.append(len(tri_face) * 8 + np.arange(8))  # every face has its own color and edges
-            else:
-                self.head, nose = _Head(item, cam), self._nose(item)
-                self.base = self._tone("center")
-        self.nose_face, self.head_face = 8 * len(tri_face), 8 * len(tri_face) + 1  # faces after the bones' faces
+                    tri_face.append(nface + np.arange(8))  # every face has its own color and edges
+                    nface += 8
+                continue
+            for tris, normals, facet, colors in self._body_parts(item, world, body, prot):
+                verts.append(tris)
+                nrms.append(normals)
+                # one face per facet: light per facet from its first triangle's normal
+                first = np.unique(facet, return_index=True)[1]
+                face_col.append(colors * _lit(normals[first], light)[:, None])
+                tri_face.append(nface + facet)
+                nface += len(first)
+        self.nose_face, self.head_face = nface, nface + 1  # faces after the bones' faces
         self.nfaces = self.head_face + 1
         if nose:  # the nose is a single flat face: no edges inside it
             verts.append(nose[0])
@@ -150,6 +230,55 @@ class Figure:
         self.normals = np.concatenate(nrms) if nrms else np.zeros((0, 3))
         self.tri_face = np.concatenate(tri_face) if tri_face else np.zeros(0, int)
         self._camera_space(cam)
+
+    def _body_parts(self, item, world, body, prot):
+        """The body-style meshes for one rig bone: [(tris, normals, facet, facet colors)]."""
+        h = float(body.get("height_m", 1.7))
+        build = float(body.get("build", 1.0))
+        joint = item["joint"]
+        part = joint[2:] if joint[:2] in ("l_", "r_") else joint
+        size = SEGMENTS.get(part)
+        if not size:
+            return []
+        (la, da), (lb, db) = size
+        ra, rb = (la * h * build, da * h), (lb * h * build, db * h)
+        ext = (0.0, 0.0)
+        if part == "toe":  # the foot runs from behind the ankle (the heel) to past the toe joint
+            ext = (0.045 * h, 0.02 * h)
+        if part == "hip":  # the pelvis: from the hip joint toward the center, drawn by both sides as one block
+            ext = (0.0, 0.03 * h)
+        m = segment_mesh(item["a"], item["b"], prot, ra, rb, ext=ext)
+        if m is None:
+            return []
+        tris, normals, facet, dirs = m
+        base = self._tone(item["side"] if part not in ("spine", "chest", "neck", "head") else "center")
+        if part == "hip":
+            base = self._tone("center")
+        cols = np.repeat(base[None], SIDES + 2, axis=0)
+        if self.ghost != "gray":
+            depth_dir = dirs[:, 1]
+            if part in ("chest", "neck", "spine"):
+                front = int(np.argmax(depth_dir))
+                cols[front] = np.array(FRONT, np.float32)          # the front panel: chest and belly
+                cols[np.argmin(depth_dir)] *= 0.72                  # the back, darker
+            if part == "hip":
+                cols[int(np.argmax(depth_dir))] = np.array(FRONT, np.float32) * 0.9  # the buckle on the front
+            if part == "toe":
+                down = np.array([np.asarray(t).mean(axis=0) for t in tris[:2 * SIDES:2]])  # side faces' centers
+                cols[int(np.argmin(down[:, 1]))] = np.array(SOLE, np.float32)          # the sole underneath
+                cols[SIDES + 1] = base * 1.15                                          # the toe cap
+        out = [(tris, normals, facet, cols)]
+        if part == "hand":  # a thumb on the front edge of the paddle, angled out: hand orientation reads at a glance
+            a, b = np.asarray(item["a"], float), np.asarray(item["b"], float)
+            wrot = np.asarray(world[joint.replace("hand", "wrist")]["rot"], float)
+            front, along = wrot[:, 2], (b - a) / max(1e-9, float(np.linalg.norm(b - a)))
+            base = a + 0.25 * (b - a) + front * 0.012 * h
+            tip = base + (0.6 * along + 0.8 * front) / np.linalg.norm(0.6 * along + 0.8 * front) * 0.045 * h
+            t = segment_mesh(base, tip, wrot, (0.010 * h, 0.010 * h), (0.008 * h, 0.008 * h), sides=6)
+            if t is not None:
+                ttris, tn, tf, _d = t
+                out.append((ttris, tn, tf, np.repeat((base_col := self._tone(item["side"]) * 1.12)[None], 8, axis=0)))
+        return out
 
     def _tone(self, side):
         base = np.array(GHOST_GRAY if self.ghost == "gray" else COLORS[side], np.float32)
@@ -371,6 +500,9 @@ def _shade_head(fg, h, cam, light, ss, cols, rows, z, edge):
     lit = f(0.55) + f(0.45) * np.maximum(ndl, f(0))
     depth = depth_factor(z, f(fg.zmin), f(fg.zinv))
     col = fg.base * (lit * depth)[:, None]
+    if fg.style == "body":  # hair over the back and the crown: the head's facing reads even from behind
+        hair = np.flatnonzero((s[2] < -0.15) | ((s[1] > 0.55) & (s[2] < 0.35)))
+        col[hair] = np.array(HAIR, np.float32) * (lit[hair] * depth[hair])[:, None]
     disc = np.flatnonzero(s[2] >= DISC)  # the face stays light even when turned from the light, so it reads from any side
     col[disc] = fg.face * np.minimum(f(1), (f(0.8) + f(0.2) * lit[disc]) * depth[disc])[:, None]
     d = [x[disc] for x in s]

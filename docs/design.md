@@ -290,10 +290,23 @@ ellipsoid with its face disc and nose cone.
   (the guide uses a depth buffer; the browser sorts faces far to near).
 - Joint markers in the interface are drawn on top; the image sent to the model has no markers or text.
 
+## Guide mannequin (`guide_mesh.py`, images sent to the image model)
+The interface keeps the diamond bones above; the pose guides, layout figures and registration targets the image model
+sees use the **body** mannequin, which reads as a figure in 3D at a glance:
+- Every bone is a tapered 8-sided prism (`segment_mesh`) with an elliptical cross-section: lateral × front-to-back
+  half-widths per part in `SEGMENTS` (units of body height, lateral ones times build), from the parent's x axis.
+- Torso (abdomen, rib cage, upper chest) gray with a light **front panel** (`FRONT`) and a darker back facet; the hip
+  segments form the pelvis with a light buckle on the front.
+- Feet run from behind the ankle (heel) past the toe joint with a dark **sole** and a lighter toe cap; hands are flat
+  paddles.
+- The head keeps its face disc, eyes and nose and gets dark **hair** over the back and crown, so facing reads from any
+  angle.
+- Joints are clamped to the human range (`rig.LIMITS`) before anything is drawn.
+
 ## Pose guide image (`guide.py`, `guide_mesh.py`)
 Light neutral background (#f2f1ee); floor grid every 0.5 m (thin, light gray) to ±12 m with a
 slightly darker horizon-facing fade; layout blocks as flat-shaded light-gray solids with darker
-edges. The mannequin follows "Mannequin look" above: octahedral bones rasterized with a z-buffer
+edges. The mannequin follows "Guide mannequin" above, rasterized with a z-buffer
 (per-pixel depth shading, facet edges from a face-id buffer so hidden edges never show), the head
 ellipsoid ray-cast into the same buffer with a lighter face disc, eyes and a nose cone toward
 `facing`. Onion ghosts (other frames) are drawn first at ~30 % opacity in desaturated tones. No

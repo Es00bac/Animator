@@ -150,7 +150,7 @@ class GuideTest(StudioCase):
         chest = self.patch(img, *self.along(sc, "spine", "chest"))
         self.assertGreater(left[2] - left[0], 45)     # character-left limbs are blue
         self.assertGreater(right[0] - right[2], 45)   # character-right limbs are red
-        self.assertLess(max(chest) - min(chest), 30)  # the torso is gray
+        self.assertLess(max(chest) - min(chest), 45)  # the torso is neutral: gray with a cream front panel
         self.assertGreater(self.screen(sc, "l_wrist")[0], self.screen(sc, "r_wrist")[0])  # facing the camera, left is screen right
 
     def head_view(self, yaw):
@@ -254,7 +254,8 @@ class GuideTest(StudioCase):
         part = a[(a[..., 3] >= 64) & (a[..., 3] < 255)]
         self.assertGreater(len(part), 100)  # antialiased edges ...
         # ... without dark fringes: a blended edge pixel is never darker than the darkest (outline) pixel of the figure
-        self.assertGreaterEqual(part[:, :3].sum(axis=1).min(), a[a[..., 3] == 255][:, :3].sum(axis=1).min() - 12)
+        darkest = min(a[a[..., 3] == 255][:, :3].sum(axis=1).min(), sum(guide_mesh.HAIR) * 0.55 * 0.68)  # hair at the rim
+        self.assertGreaterEqual(part[:, :3].sum(axis=1).min(), darkest - 12)
 
     def test_projection_matches_rig(self):
         for cam in (rig.CAMERA_DEFAULT, {"pos": [3, 2, 4], "target": [0, 1, 0], "fov": 50},
@@ -304,11 +305,12 @@ class GuideTest(StudioCase):
         img = arr(guide.render_pose_guide(sc.shot, 0, size=self.SIZE))
         x, y = self.along(sc, "l_hip", "l_knee")
         mid = int(round(x))  # the ridge runs down the middle of the thigh, seen from the front
-        row = img[int(round(y)), mid - 14:mid + 15, :3].mean(axis=1)
-        faces = (row[10] + row[11] + row[17] + row[18]) / 4
-        self.assertLess(row[13:17].min(), 0.88 * faces)  # a darker line along the ridge
-        win = img[int(round(y)), mid - 14:mid + 15, :3]
+        row = img[int(round(y)), mid - 20:mid + 21, :3].mean(axis=1)
+        win = img[int(round(y)), mid - 20:mid + 21, :3]
         thigh = np.nonzero(win[:, 2] - win[:, 0] > 15)[0]  # the blue pixels of the left thigh, outline included
+        inside = row[thigh.min() + 3:thigh.max() - 2]
+        faces = float(np.median(inside))
+        self.assertLess(inside.min(), 0.9 * faces)  # a darker line between two of the thigh's facets
         self.assertLess(min(row[thigh.min() + 1], row[thigh.max() - 1]), 0.9 * faces)  # and one around the silhouette
 
     def test_hand_in_front_of_the_face_hides_it(self):

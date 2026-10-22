@@ -123,11 +123,21 @@ export function evaluatePose(keys, f) {
   };
 }
 
+// Human range of motion (rig.limits from /api/rig, the LIMITS table of animator/rig.py): every pose is clamped to it
+// unless the body says limits: false.
+export function limit(rig, name, xyz) {
+  const part = name.startsWith('l_') || name.startsWith('r_') ? name.slice(2) : name;
+  const lim = rig.limits?.[part];
+  const v = [0, 1, 2].map((i) => (xyz || [])[i] || 0);
+  return lim ? v.map((a, i) => Math.min(lim[i][1], Math.max(lim[i][0], a))) : v;
+}
+
 export function solve(rig, pose, body = {}) {
   const h = body.height_m ?? 1.7, build = body.build ?? 1;
   const root = pose.root || {};
   const rpos = root.pos || [0, 0, 0];
-  const joints = pose.joints || {};
+  let joints = pose.joints || {};
+  if (body.limits !== false) joints = Object.fromEntries(Object.entries(joints).map(([n, v]) => [n, limit(rig, n, v)]));
   const posable = new Set(rig.posable);
   const out = {};
   for (const { name, parent, offset } of rig.joints) {

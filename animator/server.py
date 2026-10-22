@@ -73,7 +73,7 @@ def _rig(s, a, q, b, by):
     return {"joints": [{"name": n, "parent": p, "offset": o, "radius": r} for n, p, o, r in rig.JOINTS],
             "posable": rig.POSABLE, "presets": {k: v.get("note", "") for k, v in rig.PRESETS.items()},
             "head": {"center": rig.HEAD_CENTER, "radii": rig.HEAD_RADII}, "pelvis_height": rig.PELVIS_HEIGHT,
-            "conventions": rig.__doc__}
+            "limits": {k: [list(r) for r in v] for k, v in rig.LIMITS.items()}, "conventions": rig.__doc__}
 
 
 @route("GET", "/api/assets")

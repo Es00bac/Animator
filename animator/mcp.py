@@ -181,6 +181,8 @@ LAYER_FIELDS = {
                  "those layout blocks are (a painted counter or railing in front of the characters; fit the blocks to the "
                  "painting with object_fit first), or with invert everywhere except them (an interior with its windows "
                  "cut out so another plate shows through)"),
+    "crop": BOOL("Cel layers: draw only what the frame shows (an extreme close-up that needs the canvas for the face). "
+                 "Off by default: every drawing shows the whole figure, even where the frame crops it."),
     "carry": BOOL("Cel layers: move a held drawing along with the rig (pelvis and neck) until the next drawing, so a "
                   "character on twos or threes still tracks the camera and travels smoothly (slides, glides, spins)"),
     "motion_blur": NUM("Camera-mapped background layers: shutter as a fraction of a frame (0.5 is filmic) that smears "
