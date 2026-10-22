@@ -10,7 +10,7 @@ import threading
 import numpy as np
 from PIL import Image
 
-from . import model, prompts, rig, timing
+from . import lights, model, prompts, rig, timing
 from .config import DEFAULT_SETTINGS
 from .events import EventBus
 from .store import Store, new_id, now
@@ -336,7 +336,7 @@ class Studio:
 
     def update_shot(self, id: str, changes: dict, by: str = "user") -> dict:
         allowed = {"name", "action", "duration", "fps", "environment_id", "transition_in", "transition_out",
-                   "depth_sort"}
+                   "depth_sort", "lights"}
         with self.lock:
             shot = self.shot(id)
             for k, v in changes.items():
@@ -1515,6 +1515,11 @@ class Studio:
             add(self.store.put_blob_image(labeled), "LABELED copy of the pose guide, for reading only (never draw text, "
                 "arrows or the legend): which hand and foot is which, where the face points, and arrows from where each "
                 "hand and foot was in the neighbouring drawings to where it is now")
+            study = guide.render_light_study(shot, f, member, size, window)
+            if study is not None:
+                add(self.store.put_blob_image(study), "LIGHT STUDY for this frame: the same mannequin lit exactly by "
+                    "this shot's lights (colors, directions, hard shadow side, rim highlights). Light the character "
+                    "the same way; it never changes between frames unless the lights move")
             side = guide.render_pose_side(shot, f, member)
             add(self.store.put_blob_image(side), "The SAME POSE seen from the side (the camera swung 90 degrees to the "
                 "right around the figure), only to show depth: which arm and leg are nearer the shot camera and how far "
@@ -1545,7 +1550,8 @@ class Studio:
             prompt = prompts.cel_drawing(subject, shot, f, images, mode=job["type"], expression=pose.get("expression", ""),
                                          t=t, project=project, style=style, direction=job["request"].get("direction", ""),
                                          note=job["request"].get("note", ""), size=size, part=layer.get("part"),
-                                         limbs=rig.describe_limbs(pose, member.get("body"), rig.camera_at(shot, f)))
+                                         limbs=rig.describe_limbs(pose, member.get("body"), rig.camera_at(shot, f)),
+                                         lighting=lights.describe(shot, member, f))
             frozen = {"prompt": prompt, "images": images, "size": list(size), "cutout": True,
                       "key_color": subject.get("key_color", "#00ff00"), "fit": "contain", "guide": gblob,
                       "placement": window}
@@ -1626,7 +1632,8 @@ class Studio:
             prompt = prompts.background(shot if req.get("context", True) else {**shot, "action": ""}, images, env,
                                         project, style, req.get("direction", ""),
                                         req.get("note", ""), size, furnished,
-                                        camera=prompts.camera_words(cam, window, (W, H)), people=heights)
+                                        camera=prompts.camera_words(cam, window, (W, H)), people=heights,
+                                        lighting=lights.describe_set(shot, f))
             frozen = {"prompt": prompt, "images": images, "size": list(size), "cutout": False,
                       "key_color": "#00ff00", "fit": "cover", "guide": lblob, "placement": window,
                       "projection": {"camera": cam, "depth": req.get("depth"), "feather": self.PLATE_FEATHER,

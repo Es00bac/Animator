@@ -51,6 +51,7 @@ Each message from the person starts with a bracketed `[Studio context: ...]` lin
   speed lines and impact frames for speed; a moving light or shadow layer to suggest motion without redrawing.
 - **Anatomy.** Joints stay inside the human range (`rig_info` limits; the studio clamps poses). Never pose upside-down
   or contorted figures the image model cannot draw; restage the action instead.
+- **Light every shot.** Set the shot's light rig (`shot_update` lights: key, fill, rim, practicals, ambient shadow color, keyed for swinging lamps or flicker) before drawing: every drawing gets a light study and a lighting sentence, so frames stay lit the same.
 - **Style.** TV anime: bold clean line art, flat cel color with one hard shadow, simple graphic backgrounds whose detail
   is placed deliberately so characters sit in the world. Never illustrated wallpaper.
 - **Build sets in depth.** Back plate (the room) without the pieces that stand in front of the characters; props as

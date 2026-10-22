@@ -399,6 +399,9 @@ tool("shot_update", "Change name, action, duration (frames), fps, environment_id
      "({type, frames}; default cut).",
      {"shot_id": SHOT, "name": STR(), "action": STR(), "duration": INT(), "fps": INT(), "environment_id": STR(),
       "transition_in": OBJ(), "transition_out": OBJ(),
+      "lights": ARR("The shot's light rig, so every drawing and plate is lit the same way: {name, role: key|fill|rim|"
+                    "practical|ambient, color: #rrggbb, intensity 0..2, dir: [x,y,z] toward the light | pos: [x,y,z] of a "
+                    "lamp, keys: [{f, dir|pos|color|intensity}] for moving or flickering lights}", OBJ()),
       "depth_sort": BOOL("Re-stack characters and set-piece cut-outs by camera depth on every frame (for a camera "
                          "that turns around them or characters that pass in front of and behind set pieces)")}, http=("PATCH", "/api/shots/{shot_id}"), post=lambda r, a: _shot(r))
 

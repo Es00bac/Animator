@@ -542,6 +542,23 @@ def render_pose_labeled(shot: dict, f: float, member: dict, size, window=None, m
     return img
 
 
+def render_light_study(shot: dict, f: float, member: dict, size, window=None) -> Image.Image:
+    """The character's mannequin from the shot camera in a neutral material, cel-lit by the shot's lights at frame f
+    (shot["lights"], see lights.py) on a dark backdrop: where the light falls, what color it is, where the shadow
+    side and the rim highlights are. None when the shot has no lights."""
+    from . import lights as L
+
+    ls = L.evaluate(shot, member, f)
+    if not any(x.get("dir") for x in ls):
+        return None
+    cam = _camera(shot, f, size, window)
+    fig = guide_mesh.Figure(member, f, cam, lights=ls)
+    out = _render(shot, f, size, [fig], floor=False, blocks=False, transparent=True, cam=cam)
+    bg = Image.new("RGBA", out.size, (34, 36, 42, 255))
+    bg.alpha_composite(out)
+    return bg.convert("RGB")
+
+
 def render_overlay(shot: dict, member: dict, frame: int, drawing_img, size, window=None) -> Image.Image:
     """A neighbouring drawing (already placed on this canvas) with its own frame's mannequin over it at 45%: shows the
     image model exactly how the mannequin's parts map onto the character's body."""

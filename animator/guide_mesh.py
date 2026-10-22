@@ -95,6 +95,7 @@ SEGMENTS = {
     "toe": ((0.030, 0.026), (0.028, 0.018)),        # foot
 }
 FRONT = (236, 226, 204)   # the torso's front panel and the pelvis buckle
+STUDY_ALBEDO = 225.0      # light-study material (neutral, lit only by the shot's lights)
 # Body-style limb colors: each limb its own hue (arms blue / red as in the interface, legs green / orange), the upper
 # segment darkest and the hand or foot lightest, so crossing limbs and bent elbows and knees read without doubt.
 LIMB = {("left", "arm"): (40, 100, 215), ("right", "arm"): (215, 55, 45),
@@ -188,9 +189,10 @@ class _Head:
 class Figure:
     """One cast member posed at one frame and seen from `cam` (a guide._Cam): bone triangles and a head ellipsoid."""
 
-    def __init__(self, member, f, cam, ghost=None, style="body", part=None):
+    def __init__(self, member, f, cam, ghost=None, style="body", part=None, lights=None):
         body = member.get("body") or {}
         self.style = style
+        self.study = lights  # a light study: neutral material lit by the shot's lights (lights.evaluate)
         self.markers = member.get("markers") or []
         self.ghost = ghost  # None | "onion" | "gray"
         self.height = float(body.get("height_m", 1.7))
@@ -213,7 +215,7 @@ class Figure:
                     for tris, normals, facet, colors in self._ears(item):
                         verts.append(tris); nrms.append(normals)
                         first = np.unique(facet, return_index=True)[1]
-                        face_col.append(colors * _lit(normals[first], light)[:, None])
+                        face_col.append(self._shade(colors, normals[first], light))
                         tri_face.append(nface + facet); nface += len(first)
                 continue
             prot = world[rig.JOINT_INDEX[item["joint"]][1]]["rot"]
@@ -231,14 +233,14 @@ class Figure:
                 nrms.append(normals)
                 # one face per facet: light per facet from its first triangle's normal
                 first = np.unique(facet, return_index=True)[1]
-                face_col.append(colors * _lit(normals[first], light)[:, None])
+                face_col.append(self._shade(colors, normals[first], light))
                 tri_face.append(nface + facet)
                 nface += len(first)
         if style == "body" and self.markers and (part in (None, "head", "body")):
             for tris, normals, facet, colors in self._markers(world, body):
                 verts.append(tris); nrms.append(normals)
                 first = np.unique(facet, return_index=True)[1]
-                face_col.append(colors * _lit(normals[first], light)[:, None])
+                face_col.append(self._shade(colors, normals[first], light))
                 tri_face.append(nface + facet); nface += len(first)
         self.nose_face, self.head_face = nface, nface + 1  # faces after the bones' faces
         self.nfaces = self.head_face + 1
@@ -254,6 +256,8 @@ class Figure:
         self.normals = np.concatenate(nrms) if nrms else np.zeros((0, 3))
         self.tri_face = np.concatenate(tri_face) if tri_face else np.zeros(0, int)
         self._camera_space(cam)
+        if self.study:
+            self.zinv = 0.0  # no depth shading: the light alone
 
     def _body_parts(self, item, world, body, prot):
         """The body-style meshes for one rig bone: [(tris, normals, facet, facet colors)]."""
@@ -393,6 +397,26 @@ class Figure:
                 out.append((t, n, fc, np.repeat(np.asarray(self._tone("center"), np.float32)[None] * 1.05, SIDES + 2,
                                                   axis=0)))
         return out
+
+    def _shade(self, colors, normals, light):
+        """Face colors: the guide's colors with its soft studio light, or for a light study a neutral material cel-lit
+        by the shot's lights (one hard step per light: lit or not)."""
+        if not self.study:
+            return colors * _lit(normals, light)[:, None]
+        return self._study_rgb(normals)
+
+    def _study_rgb(self, normals):
+        normals = np.asarray(normals, float)
+        acc = np.zeros((len(normals), 3), np.float32)
+        amb = [L for L in self.study if L["role"] == "ambient"]
+        acc += np.asarray(amb[0]["rgb"] if amb else (0.16, 0.17, 0.22), np.float32) * (amb[0]["intensity"] if amb else 1.0)
+        for L in self.study:
+            if not L.get("dir"):
+                continue
+            ndl = normals @ np.asarray(L["dir"], float)
+            step = (ndl > 0.08).astype(np.float32)  # a hard cel terminator
+            acc += step[:, None] * np.asarray(L["rgb"], np.float32) * float(L["intensity"])
+        return np.clip(STUDY_ALBEDO * acc / 1.18, 0, 255).astype(np.float32)
 
     def _tone(self, side):
         base = np.array(GHOST_GRAY if self.ghost == "gray" else COLORS[side], np.float32)
@@ -644,6 +668,18 @@ def _shade_head(fg, h, cam, light, ss, cols, rows, z, edge):
     lit = f(0.55) + f(0.45) * np.maximum(ndl, f(0))
     depth = depth_factor(z, f(fg.zmin), f(fg.zinv))
     col = fg.base * (lit * depth)[:, None]
+    if fg.study:  # light study: the head's surface normals lit like the body (normal ~ s / r, in world space)
+        nl = np.stack([s[0] * ir[0], s[1] * ir[1], s[2] * ir[2]], axis=1)
+        nl = nl @ h.R.T.astype(f)
+        nl /= np.maximum(np.linalg.norm(nl, axis=1, keepdims=True), f(1e-9))
+        col = fg._study_rgb(nl) * f(1.18)
+        col[edge] *= f(EDGE)
+        disc = np.flatnonzero(s[2] >= DISC)
+        d = [x[disc] for x in s]
+        for e in EYES:
+            dark = disc[(d[0] - e[0]) ** 2 + (d[1] - e[1]) ** 2 + (d[2] - e[2]) ** 2 < EYE_R2]
+            col[dark] *= f(0.35)
+        return col
     if fg.style == "body":  # hair over the back and the crown: the head's facing reads even from behind
         hair = np.flatnonzero((s[2] < -0.15) | ((s[1] > 0.55) & (s[2] < 0.35)))
         col[hair] = np.array(HAIR, np.float32) * (lit[hair] * depth[hair])[:, None]
