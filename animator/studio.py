@@ -401,6 +401,21 @@ class Studio:
             self._save_shot(shot, by, f"Removed pose key at frame {f} for “{member['name']}”", cast_id=cast_id)
         return {"removed": f}
 
+    @staticmethod
+    def _continuous_yaw(before: float, new: list) -> list:
+        """Generated keys face their direction of travel (atan2, -180..180): shift each by whole turns so it is within
+        half a turn of the key before it, or 179 and -179 would spin the character all the way round in between.
+        Intended turns (a jump's twist) are kept because they are spread over several keys."""
+        prev = before
+        for k in new:
+            r = k.get("root") or {}
+            if "yaw" in r:
+                y = r["yaw"]
+                y += 360 * round((prev - y) / 360)
+                r["yaw"] = y
+                prev = y
+        return new
+
     def walk(self, shot_id: str, cast_id: str, start: int, end: int, to, frm=None, run: bool = False,
              stride: float | None = None, by: str = "user") -> dict:
         with self.lock:
@@ -411,6 +426,7 @@ class Studio:
                 frm = [p[0], p[2]]
             pitch0 = rig.evaluate(member["keys"], start)["root"].get("pitch", 0.0)
             new = rig.walk_keys(int(start), int(end), frm, to, member["body"].get("height_m", 1.7), stride, run, pitch0)
+            new = self._continuous_yaw(rig.evaluate(member["keys"], start)["root"].get("yaw", 0.0), new)
             keys = [k for k in member["keys"] if not (start <= k["f"] <= end)]
             for k in new:
                 keys = timing.upsert_key(keys, k)
@@ -436,6 +452,8 @@ class Studio:
             pitch0 = before.get("pitch", 0.0)
             new = rig.jump_keys(int(start), int(end), frm, to, float(height), float(flips),
                                 member["body"].get("height_m", 1.7), land=land, twist=float(twist), pitch0=pitch0)
+            if not twist:
+                new = self._continuous_yaw(before.get("yaw", 0.0), new)
             keys = [k for k in member["keys"] if not (start <= k["f"] <= end)]
             for k in keys:
                 if k["f"] > end:

@@ -539,3 +539,18 @@ class DepthOrderTest(unittest.TestCase):
             out = s.depth_order(shot["id"], 0)
             self.assertEqual(out["order"], ["Cook", "Counter", "Guest"])
             s.engine.stop()
+
+
+
+class ContinuousYawTest(unittest.TestCase):
+    def test_a_jump_facing_back_does_not_spin_round(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = server.build(tmp, start_engine=False)
+            bob = s.create_asset("character", "Bob", "courier")
+            shot = _shot(s, seconds=2)
+            cast = s.add_cast(shot["id"], bob["id"], pos=[0, 0, 0], yaw=-179)
+            s.jump(shot["id"], cast["id"], 10, 30, [0.0, -2.0], height=0.5, land="crouch")  # straight away (180)
+            m = s.shot(shot["id"])["cast"][0]
+            yaws = [rig.evaluate(m["keys"], f)["root"]["yaw"] for f in range(0, 40)]
+            self.assertLess(max(abs(b - a) for a, b in zip(yaws, yaws[1:])), 20)
+            s.engine.stop()
