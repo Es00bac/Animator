@@ -509,10 +509,12 @@ tool("layer_key_delete", "Delete a layer property key.",
 
 # Tools: drawing -----------------------------------------------------------------------------------------------------
 tool("draw_key", "Queue ONE key drawing for a cast member's cel layer at `frame` (the extreme poses of the action). The image "
-     "worker gets the character's approved sheet, the pose guide for that frame and camera, the nearest approved drawing "
-     "and the background plate. Costs one image; waits until the character's reference sheet is approved. render_guide the "
-     "frame first and fix the pose if it does not read: drawings are expensive to redo.",
-     {"shot_id": SHOT, "layer_id": LAYER, "frame": FRAME, "direction": DIRECTION}, ["frame"],
+     "worker gets the character's approved sheet, the pose guide for that frame and camera (and the pose from the side), "
+     "the nearest approved drawings before and after it and the background plate. Waits until the character's reference "
+     "sheet is approved. Draw keys in order: give `after` the frame of the previous key so this one is drawn from it "
+     "(never several keys guessed in parallel). render_guide the frame first and fix the pose if it does not read.",
+     {"shot_id": SHOT, "layer_id": LAYER, "frame": FRAME, "direction": DIRECTION,
+      "after": ARR("Frames of drawings on this layer to wait for and draw from", INT())}, ["frame"],
      http=("POST", "/api/shots/{shot_id}/layers/{layer_id}/key-drawing"), ren={"frame": "f"}, post=lambda r, a: _job(r))
 tool("plan_inbetweens", "Plan in-betweens between two key drawings (`start`, `end`, both already requested with draw_key) "
      "midpoint-first on the layer's cadence (step 1 ones, 2 twos, 3 threes; default the layer's): the middle slot is drawn "

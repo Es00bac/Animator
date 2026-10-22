@@ -299,7 +299,7 @@ def _drawings(s, a, q, b, by):
 
 @route("POST", "/api/shots/{id}/layers/{lid}/key-drawing")
 def _key_drawing(s, a, q, b, by):
-    return s.request_key(a["id"], a["lid"], int(b.get("f", 0)), b.get("direction", ""), by)
+    return s.request_key(a["id"], a["lid"], int(b.get("f", 0)), b.get("direction", ""), by, b.get("after") or ())
 
 
 @route("POST", "/api/shots/{id}/layers/{lid}/inbetweens")
