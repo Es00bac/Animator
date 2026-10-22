@@ -115,9 +115,20 @@ class JobEngine:
                                   size=frozen.get("size"), fit=frozen.get("fit", "contain"))
             extra = {}
             if frozen.get("register"):
-                raw = img
-                img, info = imaging.register(img, frozen["register"].get("target"), frozen["register"].get("k", 1.0))
+                raw, reg = img, frozen["register"]
+                mask = None
+                if reg.get("mask") and self.store.has_blob(reg["mask"]):
+                    from PIL import Image
+
+                    with Image.open(self.store.blob_path(reg["mask"])) as m:
+                        mask = m.convert("L")
+                img, info = imaging.register(img, reg.get("target"), reg.get("k", 1.0), mask=mask)
                 extra = {"raw_blob": self.store.put_blob_image(raw), "registration": info}
+                if info and info.get("pad") and frozen.get("placement"):  # the canvas grew: so does the window
+                    l, t, r, b = info["pad"]
+                    x, y, w, h = frozen["placement"]
+                    sx, sy = w / raw.width, h / raw.height
+                    extra["placement"] = [x - l * sx, y - t * sy, w + (l + r) * sx, h + (t + b) * sy]
             blob = self.store.put_blob_image(img)
             job = self.store.get("jobs", job_id)
             if job["status"] == "cancelled":

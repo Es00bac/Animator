@@ -10,6 +10,10 @@ vector shapes) is expressed in the shot's width x height and scaled when a diffe
 
 mode "animatic" fills gaps so a shot can be judged early: a background without a picture shows the
 layout guide and a cel without an approved drawing shows the mannequin. mode "final" skips them.
+
+Camera-mapped plates (layer.projection) are re-projected through the staging camera at every frame, so a plate
+stays put in the 3D world while the camera pans, tilts and rolls across it. Cel layers with `carry` move a held
+drawing along with the rig until the next drawing is exposed.
 """
 
 import hashlib
@@ -84,6 +88,217 @@ def _blob_image(store, digest: str):
     return _IMAGES.get(("blob", str(store.root), digest), load)
 
 
+# Camera-mapped plates and carry (docs/design.md "Camera-mapped plates", "Carry") --------------------------
+def _axes(cam: dict) -> np.ndarray:
+    """Rows right, up, fwd of a staging camera: world directions -> camera coordinates."""
+    return np.array(rig.camera_basis(cam), float)
+
+
+def _intrinsics(cam: dict, W: float, H: float) -> np.ndarray:
+    """Camera coordinates -> homogeneous shot-frame pixels (vertical fov over the frame height, y down)."""
+    F = (H / 2) / math.tan(math.radians(cam.get("fov", 35)) / 2)
+    return np.array([[F, 0, W / 2], [0, -F, H / 2], [0, 0, 1]], float)
+
+
+def plate_homography(projection: dict, placement, iw: float, ih: float, cam: dict, W: float, H: float):
+    """3x3 H taking homogeneous shot-frame pixels seen through the staging camera `cam` to pixels of a plate (iw x ih)
+    painted through projection["camera"] for the window `placement`. A frame pixel p sees the plate only where
+    (H·p)[2] > 0. depth (meters) puts the plate on a card that far in front of its camera; without it the plate is at
+    infinity, which is exact for a camera that only turns. None when the camera has passed through the card."""
+    pc = projection["camera"]
+    Rp, Rf = _axes(pc), _axes(cam)
+    depth = projection.get("depth")
+    if depth:
+        D = float(depth)
+        d = np.subtract(cam["pos"], pc["pos"]).astype(float)
+        e = float(d @ Rp[2])
+        if D - e <= 1e-6:
+            return None
+        M = Rp @ (np.outer(d, Rp[2]) / D + (1 - e / D) * np.eye(3)) @ Rf.T
+    else:
+        M = Rp @ Rf.T
+    x, y, w, h = placement
+    A = np.array([[iw / w, 0, -x * iw / w], [0, ih / h, -y * ih / h], [0, 0, 1]], float)
+    return A @ _intrinsics(pc, W, H) @ M @ np.linalg.inv(_intrinsics(cam, W, H))
+
+
+def _sees_plate(Hm: np.ndarray, iw: int, ih: int, ow: int, oh: int, n: int = 17) -> bool:
+    """Whether any of an n x n grid of output pixels lands on the plate."""
+    xs, ys = np.meshgrid(np.linspace(0, ow, n), np.linspace(0, oh, n))
+    q = Hm @ np.stack([xs.ravel(), ys.ravel(), np.ones(n * n)])
+    ok = q[2] > 1e-9
+    u, v = q[0][ok] / q[2][ok], q[1][ok] / q[2][ok]
+    return bool(((u >= 0) & (u <= iw) & (v >= 0) & (v <= ih)).any())
+
+
+def _perspective(img: Image.Image, Hm: np.ndarray, ow: int, oh: int):
+    """Sample a premultiplied image through Hm (output pixels -> image pixels) as a float array (oh, ow, 4), blank where
+    the output pixel looks away from the plate ((Hm·p)[2] <= 0). None when nothing lands on the plate."""
+    if not _sees_plate(Hm, img.width, img.height, ow, oh):
+        return None
+    Hm = Hm / np.abs(Hm).max()
+    if abs(Hm[2, 2]) < 1e-12:
+        Hm[2, 2] = 1e-12
+    c = (Hm / Hm[2, 2]).ravel()
+    out = np.asarray(img.transform((ow, oh), Image.PERSPECTIVE, tuple(c[:8]), Image.BICUBIC), np.float32)
+    corners = [c[6] * x + c[7] * y + 1 for x in (0.5, ow - 0.5) for y in (0.5, oh - 0.5)]
+    if Hm[2, 2] < 0 or min(corners) <= 0:  # part of the output looks away from the plate: blank it
+        w = (c[6] * (np.arange(ow, dtype=np.float32) + 0.5))[None, :] + \
+            (c[7] * (np.arange(oh, dtype=np.float32) + 0.5))[:, None] + 1
+        out *= ((w * np.sign(Hm[2, 2])) > 0)[..., None]
+    return out
+
+
+def _blur_times(shot, projection, rect, iw, ih, f, shutter, W, H):
+    """Sample times for a mapped plate's motion blur: enough that the plate moves at most ~4 px between samples."""
+    a, b = f - shutter / 2, f + shutter / 2
+    Ha = plate_homography(projection, rect, iw, ih, rig.camera_at(shot, a), W, H)
+    Hb = plate_homography(projection, rect, iw, ih, rig.camera_at(shot, b), W, H)
+    n = 16
+    if Ha is not None and Hb is not None:
+        try:
+            G = np.linalg.inv(Hb) @ Ha  # frame pixel at time a -> frame pixel showing the same plate point at time b
+            pts = np.array([[0, W, W, 0, W / 2], [0, 0, H, H, H / 2], [1, 1, 1, 1, 1]], float)
+            q = G @ pts
+            if (q[2] > 1e-9).all():
+                moved = np.hypot(q[0] / q[2] - pts[0], q[1] / q[2] - pts[1]).max()
+                if moved < 1:
+                    return [f]  # the plate hardly moves: no blur needed
+                n = int(min(16, max(2, math.ceil(moved / 4))))
+        except np.linalg.LinAlgError:
+            pass
+    return [a + (b - a) * i / (n - 1) for i in range(n)]
+
+
+def feather_bands(feather) -> tuple:
+    """[left, top, right, bottom] feather widths (fractions of the plate's shorter side) from a number or a list."""
+    if isinstance(feather, (list, tuple)):
+        return tuple(max(0.0, float(x or 0)) for x in (list(feather) + [0, 0, 0, 0])[:4])
+    return (max(0.0, float(feather or 0)),) * 4
+
+
+def feathered(img: Image.Image, feather, key=None) -> Image.Image:
+    """The plate with its alpha faded to 0 toward its edges (smoothstep over `feather` x its shorter side; a number for
+    every edge or [left, top, right, bottom]), so plates that overlap blend instead of meeting at a hard edge.
+    Premultiplied in, premultiplied out."""
+    bands = feather_bands(feather)
+    if not any(bands):
+        return img
+
+    def make():
+        w, h = img.size
+        short = min(w, h)
+
+        def ramp(n, lo, hi):
+            i = np.arange(n, dtype=np.float32) + 0.5
+            d = np.ones(n, np.float32)
+            if lo > 0:
+                d = np.minimum(d, i / max(1.0, lo * short))
+            if hi > 0:
+                d = np.minimum(d, (n - i) / max(1.0, hi * short))
+            d = np.clip(d, 0, 1)
+            return d * d * (3 - 2 * d)
+
+        k = ramp(h, bands[1], bands[3])[:, None] * ramp(w, bands[0], bands[2])[None, :]
+        px = np.asarray(img, np.float32) * k[..., None]
+        return Image.fromarray(np.clip(px + 0.5, 0, 255).astype(np.uint8), "RGBa")
+
+    return _IMAGES.get(("feather", key, bands), make) if key else make()
+
+
+def mapped_image(shot, layer, img: Image.Image, f: float, ow: int, oh: int, window=None, cam=None):
+    """A camera-mapped plate as the staging camera sees it at frame f: premultiplied RGBa of ow x oh covering
+    `window` of the shot frame (default the whole frame), motion-blurred over layer.motion_blur of a frame. cam replaces
+    the staging camera (and the blur): e.g. a new plate's camera, to show what neighboring plates already cover."""
+    W, H = int(shot.get("width", 1920)), int(shot.get("height", 1080))
+    proj = layer["projection"]
+    rect = layer.get("placement") or [0, 0, W, H]
+    win = window or [0, 0, W, H]
+    img = feathered(img, proj.get("feather") or 0, layer.get("blob"))
+    to_frame = np.array([[win[2] / ow, 0, win[0]], [0, win[3] / oh, win[1]], [0, 0, 1]], float)
+    shutter = 0.0 if cam is not None else float(layer.get("motion_blur") or 0)
+    times = _blur_times(shot, proj, rect, img.width, img.height, f, shutter, W, H) if shutter > 0 else [f]
+    acc, n = None, 0
+    for t in times:
+        Hm = plate_homography(proj, rect, img.width, img.height, cam or rig.camera_at(shot, t), W, H)
+        piece = None if Hm is None else _perspective(img, Hm @ to_frame, ow, oh)
+        n += 1
+        if piece is not None:
+            acc = piece if acc is None else acc + piece
+    if acc is None:
+        return None
+    if n > 1:
+        acc *= 1 / n
+    return Image.fromarray(np.clip(acc + 0.5, 0, 255).astype(np.uint8), "RGBa")
+
+
+CARRY_JOINTS = ("pelvis", "neck")
+
+
+def carry_matrix(shot: dict, member: dict, d: float, f: float):
+    """Similarity (3x3, shot-frame pixels) that carries a drawing made for frame d to frame f: it moves the drawing's
+    torso center (midway between pelvis and neck) to where it projects at f, scales it by the change in perspective
+    (focal length over depth of that point), and turns it with the projected spine (pelvis to neck) unless the spine
+    is foreshortened at either frame (shorter than half its unforeshortened length), where its angle means little.
+    None when the torso is behind the camera at d or f."""
+    W, H = int(shot.get("width", 1920)), int(shot.get("height", 1080))
+    keys = member.get("keys") or []
+    out = []
+    for x in (d, f):
+        cam = rig.camera_at(shot, x)
+        world = rig.solve(rig.evaluate(keys, x), member.get("body"))
+        a, b = world["pelvis"]["pos"], world["neck"]["pos"]
+        c = [(a[i] + b[i]) / 2 for i in range(3)]
+        cx, cy, z = rig.project(cam, c, W, H)
+        ax, ay, za = rig.project(cam, a, W, H)
+        bx, by, zb = rig.project(cam, b, W, H)
+        if cx is None:
+            return None
+        ppm = rig.pixels_per_meter(cam, z, H)  # pixels per meter at the torso's depth
+        spine = None
+        if ax is not None and bx is not None:
+            full = math.dist(a, b) * ppm
+            vx, vy = bx - ax, by - ay
+            if full > 1 and math.hypot(vx, vy) >= 0.5 * full:
+                spine = math.atan2(vy, vx)
+        out.append((cx, cy, ppm, spine))
+    (cx0, cy0, p0, s0), (cx1, cy1, p1, s1) = out
+    k = min(4.0, max(0.25, p1 / p0))
+    th = (s1 - s0) if s0 is not None and s1 is not None else 0.0
+    c, s = math.cos(th) * k, math.sin(th) * k
+    return _T(cx1, cy1) @ np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]], float) @ _T(-cx0, -cy0)
+
+
+def render_backdrop(store, shot: dict, f: float, window, size, cam=None, skip=()):
+    """The shot's visible background layers at frame f, as seen through `window` of the shot frame on a canvas of
+    `size` (RGB): what a character drawn for that window stands in front of. Layer transforms and the 2D camera move
+    are ignored. cam: look through this camera instead of the staging camera (camera-mapped plates only). skip: layer
+    ids to leave out. None when no background layer has a picture."""
+    from . import framing
+
+    W, H = int(shot.get("width", 1920)), int(shot.get("height", 1080))
+    out, any_ = np.zeros((int(size[1]), int(size[0]), 3), np.float32), False
+    for layer in shot.get("layers") or []:
+        if layer.get("kind") != "background" or not layer.get("visible", True) or layer["id"] in skip:
+            continue
+        blob = layer.get("blob")
+        img = _blob_image(store, blob) if blob and store.has_blob(blob) else None
+        if img is None or (cam is not None and not layer.get("projection")):
+            continue
+        if layer.get("projection"):
+            piece = mapped_image(shot, layer, img, f, int(size[0]), int(size[1]), window, cam)
+        else:
+            rect = layer.get("placement") or framing.cover_placement(W, H, img.width, img.height)
+            piece = framing.place_into(img, rect, window, size).convert("RGBa")
+        if piece is None:
+            continue
+        any_ = True
+        _blend(out, np.asarray(piece), float(layer.get("opacity", 1.0)), "normal", [])
+    if not any_:
+        return None
+    return Image.fromarray(np.clip(out + 0.5, 0, 255).astype(np.uint8), "RGB")
+
+
 # Layer sources -------------------------------------------------------------------------------------
 def _drawings(store, shot_id: str, layer_id: str, cache):
     """(sorted frames, {frame: (blob, placement)}) of the layer's drawings that have approved pixels.
@@ -153,7 +368,13 @@ def _source(store, shot, layer, f, mode, scale, cache):
         if shown is not None:
             blob, rect = blobs[shown]
             img = _blob_image(store, blob)
-            return placed(img, rect) if rect else plain(img)
+            src = placed(img, rect) if rect else plain(img)
+            if src and rect and layer.get("carry") and shown != f and layer.get("cast_id"):
+                member = next((c for c in shot.get("cast") or [] if c["id"] == layer["cast_id"]), None)
+                carry = carry_matrix(shot, member, shown, f) if member else None
+                if carry is not None:
+                    src = (*src, carry)
+            return src
         if animatic and layer.get("cast_id"):
             return placed(_stand_in(shot, f, _frame_sized(shot, scale), [layer["cast_id"]]), None)
         return None
@@ -161,10 +382,16 @@ def _source(store, shot, layer, f, mode, scale, cache):
         return None
     blob = layer.get("blob")
     img = _blob_image(store, blob) if blob and store.has_blob(blob) else None
+    if img is not None and layer.get("projection"):
+        ow, oh = _frame_sized(shot, scale)
+        return placed(mapped_image(shot, layer, img, f, ow, oh), None)
     if img is not None:
         return placed(img, layer["placement"]) if layer.get("placement") else plain(img)
     if animatic:
-        if kind == "background":
+        if kind == "background":  # the layout stands in only while no background layer has a picture
+            if any(l.get("kind") == "background" and l.get("blob") and l.get("visible", True)
+                   for l in shot.get("layers") or []):
+                return None
             return placed(_layout_image(shot, f, _frame_sized(shot, scale)), None)
         if kind == "guide":
             return placed(_stand_in(shot, f, _frame_sized(shot, scale), None), None)
@@ -359,10 +586,11 @@ def render_frame(store, shot: dict, f: float, mode: str = "animatic", size=None,
             continue
         img, nw, nh, (ox, oy, sx, sy), *placed = src
         fit = placed[0] if placed else "none" if layer.get("kind") == "vector" else layer.get("fit") or "cover"
+        carry = placed[1] if len(placed) > 1 else np.eye(3)  # a held drawing carried along with the rig
         dx, dy = _shake(layer, f, fps)
         to_view = to_out @ _T(dx, dy) @ _camera_matrix(cam, layer.get("parallax", 1.0), W, H) \
             @ _layer_matrix(layer, props, W, H, nw, nh, fit)  # nominal image pixels -> output pixels
-        m = to_view @ _T(ox, oy) @ _S(sx, sy)  # image pixels -> output pixels
+        m = to_view @ carry @ _T(ox, oy) @ _S(sx, sy)  # image pixels -> output pixels
         if not np.isfinite(m).all() or abs(np.linalg.det(m)) < 1e-12:
             continue  # collapsed or broken placement: nothing to draw
         try:

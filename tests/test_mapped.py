@@ -1,0 +1,344 @@
+"""Camera-mapped plates, carry and recasting (docs/design.md "Carry", "Camera-mapped plates"). Offline: no model turns."""
+
+import math
+import tempfile
+import unittest
+
+import numpy as np
+from PIL import Image
+
+from animator import compose, rig, server
+from animator.studio import StudioError
+
+
+def _shot(s, seconds=2):
+    p = s.create_project("P")
+    return s.create_shot(p["id"], "S", "Bob runs at the lens", seconds=seconds)
+
+
+def _plate(w=1536, h=1024):
+    """A plate with a diagonal gradient and a grid, so any misplacement shows."""
+    y, x = np.mgrid[0:h, 0:w]
+    px = np.zeros((h, w, 4), np.uint8)
+    px[..., 0] = (x * 255 // w).astype(np.uint8)
+    px[..., 1] = (y * 255 // h).astype(np.uint8)
+    px[..., 2] = np.where((x // 64 + y // 64) % 2 == 0, 200, 40).astype(np.uint8)
+    px[..., 3] = 255
+    return Image.fromarray(px, "RGBA")
+
+
+class PlateMathTest(unittest.TestCase):
+    def test_same_camera_maps_the_window(self):
+        cam = {"pos": [0, 0.5, 0], "target": [0.3, 1.2, -6], "fov": 52, "roll": 0.0}
+        win = [-170.0, -224.0, 2363.0, 1575.0]
+        H = compose.plate_homography({"camera": cam}, win, 1536, 1024, cam, 1920, 1080)
+        for x, y in ((0, 0), (1920, 1080), (960, 540), (13.5, 900.25)):
+            q = H @ [x, y, 1]
+            self.assertAlmostEqual(q[0] / q[2], (x - win[0]) * 1536 / win[2], places=6)
+            self.assertAlmostEqual(q[1] / q[2], (y - win[1]) * 1024 / win[3], places=6)
+
+    def test_world_points_stay_put_while_the_camera_turns(self):
+        plate_cam = {"pos": [0, 0.5, 0], "target": [0, 1.0, -6], "fov": 50, "roll": 0.0}
+        win = [-300.0, -400.0, 2520.0, 1680.0]
+        proj = {"camera": plate_cam}
+        for target, roll, fov in (([1, 2.5, -6], 8, 60), ([-2, 4, -5], -12, 35), ([0.5, 9, -1], 30, 70)):
+            cam = {"pos": [0, 0.5, 0], "target": target, "fov": fov, "roll": roll}
+            H = compose.plate_homography(proj, win, 1536, 1024, cam, 1920, 1080)
+            for P in ([3, 4, -20], [-1, 0.2, -9], [0.4, 6, -7]):
+                sx, sy, z = rig.project(cam, P, 1920, 1080)
+                px, py, pz = rig.project(plate_cam, P, 1920, 1080)
+                if sx is None or px is None:
+                    continue
+                q = H @ [sx, sy, 1]
+                self.assertGreater(q[2], 0)
+                self.assertAlmostEqual(q[0] / q[2], (px - win[0]) * 1536 / win[2], places=5)
+                self.assertAlmostEqual(q[1] / q[2], (py - win[1]) * 1024 / win[3], places=5)
+
+    def test_card_at_a_depth_gives_parallax(self):
+        """A plate on a card D meters away: points on the card stay put while the camera travels."""
+        plate_cam = {"pos": [0, 1, 0], "target": [0, 1, -10], "fov": 40, "roll": 0.0}
+        proj, win, D = {"camera": plate_cam, "depth": 10.0}, [0.0, 0.0, 1920.0, 1080.0], 10.0
+        cam = {"pos": [1.5, 1.4, -2], "target": [0.5, 1.2, -10], "fov": 45, "roll": 4}
+        H = compose.plate_homography(proj, win, 1920, 1080, cam, 1920, 1080)
+        for P in ([2, 3, -10], [-3, 0.5, -10], [0, 1, -10]):  # on the card plane z = -10
+            sx, sy, _ = rig.project(cam, P, 1920, 1080)
+            px, py, _ = rig.project(plate_cam, P, 1920, 1080)
+            q = H @ [sx, sy, 1]
+            self.assertAlmostEqual(q[0] / q[2], px, places=4)
+            self.assertAlmostEqual(q[1] / q[2], py, places=4)
+        # A camera that has passed through the card sees nothing of it.
+        behind = {"pos": [0, 1, -12], "target": [0, 1, -20], "fov": 45}
+        self.assertIsNone(compose.plate_homography(proj, win, 1920, 1080, behind, 1920, 1080))
+
+    def test_looking_away_shows_nothing(self):
+        plate_cam = {"pos": [0, 0.5, 0], "target": [0, 0.5, -5], "fov": 50}
+        img = compose._premultiplied(_plate(256, 128))
+        cam = {"pos": [0, 0.5, 0], "target": [0, 0.5, 5], "fov": 50}  # turned around
+        H = compose.plate_homography({"camera": plate_cam}, [0, 0, 1920, 1080], 256, 128, cam, 1920, 1080)
+        self.assertIsNone(compose._perspective(img, H @ np.diag([1920 / 320, 1080 / 180, 1]), 320, 180))
+        # Turned 60 degrees: part of the frame still sees the plate, the rest (looking past its edge) is clear.
+        cam = {"pos": [0, 0.5, 0], "target": [math.sin(1.05) * 5, 0.5, -math.cos(1.05) * 5], "fov": 50}
+        H = compose.plate_homography({"camera": plate_cam}, [-1000, 0, 3920, 1080], 256, 128, cam, 1920, 1080)
+        px = compose._perspective(img, H @ np.diag([1920 / 320, 1080 / 180, 1]), 320, 180)
+        self.assertIsNotNone(px)
+        self.assertGreater(px[90, 5, 3], 200)    # left edge still on the plate
+        self.assertEqual(px[90, 315, 3], 0)      # right edge looks past it
+
+    def test_feather_fades_the_border(self):
+        img = compose._premultiplied(_plate(200, 100))
+        f = np.asarray(compose.feathered(img, 0.1))
+        self.assertLess(f[0, 100, 3], 10)
+        self.assertLess(f[50, 0, 3], 10)
+        self.assertEqual(f[50, 100, 3], 255)
+
+
+class MappedStudioTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.s = server.build(self.tmp.name, start_engine=False)
+
+    def tearDown(self):
+        self.s.engine.stop()
+        self.tmp.cleanup()
+
+    def _tracking_shot(self):
+        s = self.s
+        bob = s.create_asset("character", "Bob", "courier")
+        shot = _shot(s)
+        cast = s.add_cast(shot["id"], bob["id"], pos=[0.3, 0, -12])
+        s.walk(shot["id"], cast["id"], 0, 40, [0.3, -3], run=True)
+        s.set_camera3d_key(shot["id"], 0, pos=[0, 0.5, 0], fov=52, look_at={"cast_id": cast["id"], "joint": "chest"})
+        s.set_camera3d_key(shot["id"], 40, pos=[0, 0.5, 0], fov=60, roll=-6,
+                           look_at={"cast_id": cast["id"], "joint": "chest"})
+        return s.shot(shot["id"]), cast
+
+    def test_mapped_plate_request_freeze_and_approve(self):
+        s = self.s
+        shot, cast = self._tracking_shot()
+        with self.assertRaises(StudioError):
+            s.request_background(shot["id"], cover=[0, 30])  # cover needs mapped
+        with self.assertRaises(StudioError):  # a sweep that turns right around cannot be one plate
+            s.set_camera3d_key(shot["id"], 47, pos=[0, 0.5, 0], target=[0, 0.5, 6], look_at=False)
+            s.request_background(shot["id"], mapped=True, frame=10, cover=[0, 47])
+        s.delete_camera_key(shot["id"], "3d", 47)
+        job = s.request_background(shot["id"], mapped=True, frame=20, cover=[0, 40], name="BG ahead")
+        frozen = s.freeze(s._get("jobs", job["id"]))
+        self.assertEqual(frozen["projection"]["camera"]["roll"], 0.0)  # painted level; the mapping re-applies roll
+        self.assertIn("Camera: a low camera", frozen["prompt"])
+        shot = s.shot(shot["id"])
+        W, H = shot["width"], shot["height"]
+        win = frozen["placement"]
+        cam_p = frozen["projection"]["camera"]
+        for f in (0, 20, 40):  # every covered frame lies inside the plate's window
+            Hm = compose.plate_homography({"camera": cam_p}, [0, 0, W, H], W, H, rig.camera_at(shot, f), W, H)
+            q = Hm @ np.array([[0, W, W, 0], [0, 0, H, H], [1, 1, 1, 1]], float)
+            xs, ys = q[0] / q[2], q[1] / q[2]
+            self.assertTrue((xs >= win[0]).all() and (xs <= win[0] + win[2]).all())
+            self.assertTrue((ys >= win[1]).all() and (ys <= win[1] + win[3]).all())
+        # Approving pins the plate in the world; renders through the moving camera are covered edge to edge.
+        size = frozen["size"]
+        blob = s.store.put_blob_image(_plate(*size))
+        j = s._get("jobs", job["id"])
+        s.set_job(j, "review", frozen=frozen, result={"blob": blob})
+        s.approve(job["id"])
+        layer = next(l for l in s.shot(shot["id"])["layers"] if l["name"] == "BG ahead")
+        self.assertEqual(layer["projection"]["camera"], cam_p)
+        shot = s.shot(shot["id"])
+        for f in (0, 20, 40):
+            px = np.asarray(compose.render_frame(s.store, shot, f, "final", (192, 108)))
+            self.assertGreater(px.min(axis=2).max(), 0)
+            self.assertTrue((px.max(axis=2) > 0).all(), f"frame {f} has holes")
+        # At the painting frame (with its roll removed) the plate lands exactly on its window.
+        flat = {**shot, "camera3d": {"keys": [{"f": 0, **cam_p}]}}
+        a = np.asarray(compose.render_frame(s.store, flat, 0, "final", (480, 270)), np.float32)
+        ref = _plate(*size).convert("RGB").transform(
+            (480, 270), Image.AFFINE, (size[0] / win[2] * W / 480, 0, -win[0] * size[0] / win[2],
+                                       0, size[1] / win[3] * H / 270, -win[1] * size[1] / win[3]), Image.BICUBIC)
+        diff = np.abs(a - np.asarray(ref, np.float32))[8:-8, 8:-8]
+        self.assertLess(diff.mean(), 3.0)
+
+    def test_new_plates_continue_the_approved_ones(self):
+        s = self.s
+        shot, cast = self._tracking_shot()
+        job = s.request_background(shot["id"], mapped=True, frame=10, cover=[0, 20], name="A")
+        frozen = s.freeze(s._get("jobs", job["id"]))
+        s.set_job(s._get("jobs", job["id"]), "review", frozen=frozen,
+                  result={"blob": s.store.put_blob_image(_plate(*frozen["size"]))})
+        s.approve(job["id"])
+        nxt = s.request_background(shot["id"], mapped=True, frame=30, cover=[21, 40], name="B")
+        labels = [i["label"] for i in s.freeze(s._get("jobs", nxt["id"]))["images"]]
+        self.assertTrue(any(l.startswith("ALREADY PAINTED") for l in labels))
+
+    def test_layout_stands_in_only_without_pictures(self):
+        s = self.s
+        shot, cast = self._tracking_shot()
+        s.add_layer(shot["id"], "background", "Empty plate")
+        shot = s.shot(shot["id"])
+        bg = [l for l in shot["layers"] if l["kind"] == "background"]
+        self.assertIsNotNone(compose._source(s.store, shot, bg[1], 0, "animatic", 0.1, {}))
+        bg[0]["blob"] = s.store.put_blob_image(_plate(64, 36))
+        self.assertIsNone(compose._source(s.store, shot, bg[1], 0, "animatic", 0.1, {}))
+
+
+class CarryTest(unittest.TestCase):
+    def test_carry_follows_pelvis_and_neck(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = server.build(tmp, start_engine=False)
+            bob = s.create_asset("character", "Bob", "courier")
+            shot = _shot(s)
+            cast = s.add_cast(shot["id"], bob["id"], pos=[-1, 0, 0])
+            s.walk(shot["id"], cast["id"], 0, 24, [1.5, 0])
+            shot = s.shot(shot["id"])
+            member = shot["cast"][0]
+            self.assertTrue(np.allclose(compose.carry_matrix(shot, member, 6, 6), np.eye(3)))
+            C = compose.carry_matrix(shot, member, 6, 9)
+            W, H = shot["width"], shot["height"]
+
+            def torso(f):
+                w = rig.solve(rig.evaluate(member["keys"], f), member["body"])
+                c = [(w["pelvis"]["pos"][i] + w["neck"]["pos"][i]) / 2 for i in range(3)]
+                cam = rig.camera_at(shot, f)
+                x, y, z = rig.project(cam, c, W, H)
+                return x, y, rig.pixels_per_meter(cam, z, H)
+
+            (x0, y0, p0), (x1, y1, p1) = torso(6), torso(9)
+            q = C @ [x0, y0, 1]  # the torso center lands where the rig's is
+            self.assertAlmostEqual(q[0], x1, places=6)
+            self.assertAlmostEqual(q[1], y1, places=6)
+            self.assertAlmostEqual(math.sqrt(abs(np.linalg.det(C[:2, :2]))), p1 / p0, places=6)  # scale = perspective
+            # A held drawing on a carry layer moves with the rig; without carry it stays at its window.
+            layer = next(l for l in shot["layers"] if l["kind"] == "cel")
+            blob = s.store.put_blob_image(Image.new("RGBA", (64, 128), (255, 0, 0, 255)))
+            box = rig.screen_bounds(shot, member, 6, W, H)
+            d = s._new_drawing(shot, layer, 6, "key")
+            d.update({"blob": blob, "status": "approved", "placement": [box[0], box[1], box[2] - box[0], box[3] - box[1]]})
+            s.store.put("drawings", d)
+
+            def red_center(sh, f):
+                px = np.asarray(compose.render_frame(s.store, sh, f, "final", (480, 270)), np.int32)
+                ys, xs = np.nonzero((px[..., 0] > 128) & (px[..., 1] < 60))
+                return xs.mean() * W / 480
+
+            still = red_center(shot, 6)
+            self.assertAlmostEqual(red_center(shot, 11), still, delta=1)
+            s.update_layer(shot["id"], layer["id"], {"carry": True})
+            shot = s.shot(shot["id"])
+            moved = red_center(shot, 11) - still
+            self.assertAlmostEqual(moved, torso(11)[0] - torso(6)[0], delta=6)
+            s.engine.stop()
+
+
+class RegistrationTest(unittest.TestCase):
+    def _figure(self, size, box):
+        img = Image.new("RGBA", size, (0, 0, 0, 0))
+        from PIL import ImageDraw
+        ImageDraw.Draw(img).rectangle(box, fill=(200, 60, 40, 255))
+        return img
+
+    def test_overlap_places_and_canvas_grows_instead_of_clipping(self):
+        from animator import imaging
+        rig_mask = self._figure((400, 600), (300, 100, 390, 500)).getchannel("A")  # the rig stands at the right
+        drawn = self._figure((400, 600), (40, 120, 130, 520))                      # drawn too far left
+        target = imaging.silhouette(rig_mask)
+        target["grounded"] = True
+        out, info = imaging.register(drawn, target, mask=rig_mask)
+        self.assertTrue(info["by"].startswith("overlap"))
+        self.assertAlmostEqual(info["dx"], 260, delta=6)
+        self.assertNotIn("pad", info)
+        # The same body with an arm flung out to the right would leave the canvas: the canvas grows instead.
+        drawn = self._figure((400, 600), (40, 120, 130, 520))
+        from PIL import ImageDraw
+        ImageDraw.Draw(drawn).rectangle((130, 200, 260, 240), fill=(200, 60, 40, 255))
+        out, info = imaging.register(drawn, target, mask=rig_mask)
+        self.assertAlmostEqual(info["dx"], 260, delta=6)
+        self.assertIn("pad", info)
+        self.assertGreater(out.width, 400)
+        a = np.asarray(out.getchannel("A"))
+        self.assertEqual(int(a[:, -1].max()), 0)
+        self.assertEqual(int(a[:, 0].max()), 0)
+
+    def test_grounded_keeps_the_feet_on_the_floor(self):
+        from animator import imaging
+        rig_mask = self._figure((400, 600), (150, 100, 250, 500)).getchannel("A")
+        drawn = self._figure((400, 600), (150, 60, 250, 420))  # floats 80 px above the floor
+        target = imaging.silhouette(rig_mask)
+        for grounded in (True, False):
+            out, info = imaging.register(drawn, {**target, "grounded": grounded}, mask=rig_mask)
+            bottom = imaging.silhouette(out.getchannel("A"))["bottom"]
+            self.assertAlmostEqual(bottom, target["bottom"], delta=6)
+
+    def test_reregister_conforms_approved_drawings_again(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = server.build(tmp, start_engine=False)
+            bob = s.create_asset("character", "Bob", "courier")
+            shot = _shot(s)
+            cast = s.add_cast(shot["id"], bob["id"])
+            shot = s.shot(shot["id"])
+            member, layer = shot["cast"][0], next(l for l in shot["layers"] if l["kind"] == "cel")
+            window, size = s.cel_window(shot, member, 0)
+            raw = Image.new("RGBA", tuple(size), (0, 0, 0, 0))
+            from PIL import ImageDraw
+            ImageDraw.Draw(raw).rectangle((80, 300, 380, 1300), fill=(30, 60, 200, 255))
+            raw_blob = s.store.put_blob_image(raw)
+            job = s._new_job("key", "user", shot_id=shot["id"], layer_id=layer["id"], frame=0, title="k0")
+            job.update({"status": "approved", "frozen": {"placement": window, "size": list(size)},
+                        "result": {"blob": raw_blob, "raw_blob": raw_blob}})
+            s.store.put("jobs", job)
+            d = s._new_drawing(shot, layer, 0, "key")
+            d.update({"blob": raw_blob, "status": "approved", "approved_job": job["id"], "placement": window})
+            s.store.put("drawings", d)
+            r = s.reregister(shot["id"], layer["id"])
+            self.assertEqual([x["frame"] for x in r["drawings"]], [0])
+            d = s._get("drawings", d["id"])
+            self.assertNotEqual(d["blob"], raw_blob)
+            self.assertEqual(d["history"][-1]["blob"], raw_blob)
+            self.assertIn("scale", d["registration"])
+            s.engine.stop()
+
+
+class RigAndKeysTest(unittest.TestCase):
+    def test_runs_plant_a_foot(self):
+        for run in (True, False):
+            for k in rig.walk_keys(0, 24, [0, -8], [0.5, 0], 1.75, run=run):
+                self.assertAlmostEqual(rig.lowest_point(k, {"height_m": 1.75}), 0.0, places=6)
+
+    def test_whole_transform_tracks_in_one_update(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = server.build(tmp, start_engine=False)
+            shot = _shot(s)
+            l = s.add_layer(shot["id"], "image", "Dust")
+            keys = {"x": [{"f": 10, "v": 5}, {"f": 2, "v": 1, "ease": "linear"}], "opacity": [{"f": 0, "v": 0}]}
+            l = s.update_layer(shot["id"], l["id"], {"transform": {"base": {"y": 3}, "keys": keys}})
+            self.assertEqual([k["f"] for k in l["transform"]["keys"]["x"]], [2, 10])
+            self.assertEqual(l["transform"]["base"]["y"], 3.0)
+            with self.assertRaises(StudioError):
+                s.update_layer(shot["id"], l["id"], {"transform": {"keys": {"wobble": []}}})
+            s.engine.stop()
+
+
+class RecastTest(unittest.TestCase):
+    def test_recast_keeps_the_animation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = server.build(tmp, start_engine=False)
+            bob = s.create_asset("character", "Bob", "courier")
+            uni = s.create_asset("outfit", "Uniform", "navy")
+            comp = s.create_composite("Bob in Uniform", bob["id"], [uni["id"]], request_sheet=False)
+            shot = _shot(s)
+            cast = s.add_cast(shot["id"], bob["id"])
+            s.apply_preset(shot["id"], cast["id"], 12, "wave_right")
+            before = s.shot(shot["id"])["cast"][0]
+            m = s.update_cast(shot["id"], cast["id"], {"asset_id": comp["id"], "name": "Bob (dressed)"})
+            self.assertEqual(m["asset_id"], comp["id"])
+            self.assertEqual(m["keys"], before["keys"])
+            self.assertEqual(m["layer_id"], before["layer_id"])
+            layer = next(l for l in s.shot(shot["id"])["layers"] if l["id"] == m["layer_id"])
+            self.assertEqual(layer["name"], "Bob (dressed)")
+            with self.assertRaises(StudioError):
+                s.update_cast(shot["id"], cast["id"], {"asset_id": uni["id"]})
+            with self.assertRaises(StudioError):
+                s.update_cast(shot["id"], cast["id"], {"keys": []})
+            s.engine.stop()
+
+
+if __name__ == "__main__":
+    unittest.main()

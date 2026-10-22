@@ -173,6 +173,11 @@ def _cast_new(s, a, q, b, by):
                       b.get("preset", "stand"))
 
 
+@route("PATCH", "/api/shots/{id}/cast/{cid}")
+def _cast_patch(s, a, q, b, by):
+    return s.update_cast(a["id"], a["cid"], b, by)
+
+
 @route("DELETE", "/api/shots/{id}/cast/{cid}")
 def _cast_del(s, a, q, b, by):
     return s.remove_cast(a["id"], a["cid"], by)
@@ -296,10 +301,16 @@ def _inbetweens(s, a, q, b, by):
                              b.get("direction", ""), by)
 
 
+@route("POST", "/api/shots/{id}/layers/{lid}/reregister")
+def _reregister(s, a, q, b, by):
+    return s.reregister(a["id"], a["lid"], by)
+
+
 @route("POST", "/api/shots/{id}/background")
 def _background(s, a, q, b, by):
     return s.request_background(a["id"], b.get("layer_id"), b.get("environment_id"), b.get("direction", ""), by,
-                                b.get("extend"))
+                                b.get("extend"), b.get("frame"), bool(b.get("mapped")), b.get("cover"), b.get("depth"),
+                                b.get("name"), b.get("view"))
 
 
 @route("GET", "/api/jobs")

@@ -20,8 +20,11 @@ export function timecode(f, fps) {
 
 // How each layer's picture is sourced: [chip style, label, tooltip].
 const SOURCE_LABEL = {
-  drawing: (l) => ['ok', `drawing f${l.frame}`, `Approved drawing from frame ${l.frame}, held until the next one.`],
+  drawing: (l) => ['ok', `drawing f${l.frame}${l.carried ? ' · carried' : ''}`, l.carried
+    ? `Approved drawing from frame ${l.frame}, carried along with the rig until the next one.` : `Approved drawing from frame ${l.frame}, held until the next one.`],
   image: () => ['ok', 'image', 'An approved or uploaded picture.'],
+  mapped: () => ['ok', 'mapped plate', 'A picture pinned in the 3D world, re-projected through the staging camera on every frame.'],
+  offview: () => ['muted', 'out of view', 'A camera-mapped plate the staging camera is not looking at on this frame.'],
   shapes: () => ['ok', 'shapes', 'Vector shapes and effects drawn live.'],
   standin: () => ['standin', 'mannequin stand-in', 'No approved drawing yet, so the posed mannequin shows where the character will be. Final mode leaves it out.'],
   layout: () => ['standin', 'layout stand-in', 'No painted background yet, so the layout guide stands in. Final mode leaves it out.'],
@@ -157,7 +160,7 @@ export async function mount(container, ctx) {
     g.setTransform(dpr * V.scale, 0, 0, dpr * V.scale, dpr * frame.x, dpr * frame.y);
     const cel = selectedCel(shot);
     const rep = comp.render(g, shot, f, {
-      W: frame.W, H: frame.H, mode: S.mode, drawings: ctx.state.drawings, rig,
+      W: frame.W, H: frame.H, mode: S.mode, drawings: ctx.state.drawings, rig, playing: ctx.state.playing,
       genSize: ctx.state.overview?.settings?.gen_size || GEN_SIZE,
       onion: S.onion && cel ? { layerId: cel.id, opacity: 0.25 } : null,
       selectedLayerId: S.outline ? ctx.state.selection.layerId : null,
@@ -253,6 +256,7 @@ export async function mount(container, ctx) {
   comp.onLoad(invalidate);
   loadRig(ctx.api).then((r) => { rig = r; invalidate(); }).catch((e) => console.error('rig', e));
   ctx.on('frame', () => { draw(); notes.sync(); });
+  ctx.on('playing', () => invalidate());   // a still frame is drawn at full density
   ctx.on('shot', (shot) => {
     if ((shot?.id || null) !== lastShotId) { lastShotId = shot?.id || null; V.fit = true; notes.close(); hudSig = ''; comp.clear(); }
     comp.preload(shot, ctx.state.drawings);

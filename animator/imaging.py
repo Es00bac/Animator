@@ -1,5 +1,7 @@
 """Post-processing of generated images: transparency, chroma keying and canvas fitting."""
 
+import math
+
 import numpy as np
 from PIL import Image
 
@@ -81,24 +83,72 @@ def silhouette(alpha, threshold: int = 128):
             "edge": top <= 1 or bottom >= H - 2}
 
 
-def register(img: Image.Image, target: dict | None, k: float = 1.0, max_change: float = 0.35):
-    """Scale and move a drawing so its silhouette has the rig's height (times k) and stands where the rig's feet are.
+def _best_shift(target_mask, drawn_mask, s: float, f: int = 4, reach: float = 0.3):
+    """Translation (full-resolution pixels) that best overlaps the drawn silhouette, scaled by s about the origin, with
+    the rig's silhouette: cross-correlation of the two masks at 1/f resolution. Returns (dx, dy, overlap ratio)."""
+    t = np.asarray(target_mask.reduce(f), np.float32) / 255
+    d = drawn_mask.resize((max(1, round(drawn_mask.width * s / f)), max(1, round(drawn_mask.height * s / f))),
+                          Image.BILINEAR)
+    d = np.asarray(d, np.float32) / 255
+    H, W = t.shape[0] + d.shape[0], t.shape[1] + d.shape[1]
+    corr = np.fft.irfft2(np.fft.rfft2(t, (H, W)) * np.conj(np.fft.rfft2(d, (H, W))), (H, W))
+    # corr[y, x] = overlap with the drawing moved by (x, y), wrapping negative moves to the far end.
+    ys = np.where(np.arange(H) < t.shape[0], np.arange(H), np.arange(H) - H)
+    xs = np.where(np.arange(W) < t.shape[1], np.arange(W), np.arange(W) - W)
+    ry, rx = reach * t.shape[0], reach * t.shape[1]
+    ok = (np.abs(ys)[:, None] <= ry + d.shape[0]) & (np.abs(xs)[None, :] <= rx + d.shape[1])
+    corr = np.where(ok, corr, -np.inf)
+    iy, ix = np.unravel_index(int(np.argmax(corr)), corr.shape)
+    best = corr[iy, ix]
+    ratio = float(best / max(1e-6, min(t.sum(), d.sum())))
+    return float(xs[ix] * f), float(ys[iy] * f), ratio
+
+
+def register(img: Image.Image, target: dict | None, k: float = 1.0, max_change: float = 0.35, mask=None):
+    """Scale and move a drawing so its silhouette has the rig's height (times k) and sits on the rig.
 
     The image model drifts in size and placement from frame to frame; the pose guide fixes both, so each drawing is
-    conformed to the mannequin it was drawn from. Returns (image, info); info is None or says why it was skipped.
+    conformed to the mannequin it was drawn from: the scale from the silhouettes' heights, the horizontal position from
+    the best overlap of the drawing's silhouette with the rig's `mask` (an alpha image; without one, by the feet), the
+    vertical position from the lowest point while the rig touches the floor (target["grounded"]), else from the
+    overlap too. When the
+    result would spill off the canvas, the canvas grows instead and info["pad"] = [left, top, right, bottom] says by
+    how many pixels, so the caller can widen the drawing's window. Returns (image, info); info is None or says why it
+    was skipped.
     """
     if not target or target.get("edge"):
         return img, {"skipped": "the rig is cut off by the frame edge"} if target else None
-    own = silhouette(img.getchannel("A"))
+    alpha = img.getchannel("A")
+    own = silhouette(alpha)
     if not own:
         return img, {"skipped": "no drawing found"}
     if own["edge"]:
         return img, {"skipped": "the drawing is cut off at the top or bottom of its canvas"}
     s = k * target["height"] / own["height"]
-    if abs(s - 1) > max_change:
+    shift = _best_shift(mask, alpha, s) if mask is not None else None
+    if abs(s - 1) > max_change and not (shift and shift[2] >= 0.6 and 0.4 <= s <= 2.5):
+        # A big correction is trusted only when the corrected drawing then lies squarely on the rig.
         return img, {"skipped": f"a {s:.2f}x correction is too large to trust"}
+    how = "feet"
     dx = target["foot_x"] - s * own["foot_x"]
     dy = target["bottom"] - s * own["bottom"]
-    data = (1 / s, 0, -dx / s, 0, 1 / s, -dy / s)
-    out = img.convert("RGBa").transform(img.size, Image.AFFINE, data, resample=Image.BICUBIC).convert("RGBA")
-    return out, {"scale": round(s, 4), "dx": round(dx, 1), "dy": round(dy, 1)}
+    if shift:
+        mx, my, ratio = shift
+        if ratio >= 0.35:  # a convincing overlap; otherwise keep the feet
+            dx, how = mx, f"overlap {ratio:.2f}"
+            if not target.get("grounded", True):  # airborne: nothing to stand on, so the overlap places it vertically
+                dy = my
+    # Grow the canvas where the moved drawing would leave it.
+    w, h = img.size
+    x0, y0, x1, y1 = own["left"] * s + dx, own["top"] * s + dy, (own["right"] + 1) * s + dx, (own["bottom"] + 1) * s + dy
+    pad = [max(0, math.ceil(-x0) + 2), max(0, math.ceil(-y0) + 2), max(0, math.ceil(x1 - w) + 2),
+           max(0, math.ceil(y1 - h) + 2)]
+    pad = [p if p > 2 else 0 for p in pad]
+    size = (w + pad[0] + pad[2], h + pad[1] + pad[3])
+    ox, oy = dx + pad[0], dy + pad[1]
+    data = (1 / s, 0, -ox / s, 0, 1 / s, -oy / s)
+    out = img.convert("RGBa").transform(size, Image.AFFINE, data, resample=Image.BICUBIC).convert("RGBA")
+    info = {"scale": round(s, 4), "dx": round(dx, 1), "dy": round(dy, 1), "by": how}
+    if any(pad):
+        info["pad"] = pad
+    return out, info

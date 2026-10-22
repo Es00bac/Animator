@@ -122,6 +122,58 @@ A cel layer shows the latest drawing with approved pixels at or before frame f (
 `cycle {start, end, until}` re-exposes frames `[start, end)` repeatedly from `end` until `until`.
 Opacity = `layer.opacity × keyed opacity`. Blend modes: normal, multiply, screen, add.
 
+### Carry (`layer.carry`, cel layers)
+When frame f shows a drawing made for frame d ≠ f (a hold on twos/threes, or a cycle), the drawing
+is moved by a similarity `C` built from the cast member's torso at d and at f (staging camera at
+each frame, `rig.project` with the shot's W×H):
+```
+c      = projection of the torso center (midpoint of pelvis and neck, world)        frame pixels
+p      = pixels_per_meter(cam, depth of the torso center) = (H/2)/tan(fov/2)/depth
+spine  = atan2 of the projected neck − pelvis, only if its length ≥ ½ · |neck − pelvis| · p
+         (else unknown: the spine points at the lens and its angle means little)
+k      = clamp(p_f / p_d, 0.25, 4) ;  θ = spine_f − spine_d if both are known, else 0
+C      = T(c_f) · [[k·cos θ, −k·sin θ], [k·sin θ, k·cos θ]] · T(−c_d)
+final  = T(shake) · M_cam · M_layer · C · (placed piece)
+```
+No carry (C = identity) when the torso center is behind the camera at d or f, or the drawing has
+no placement. So a held drawing travels, zooms with distance and lens, and turns with the spine
+until the next drawing is exposed; the next drawing then replaces it with the true pose.
+
+### Camera-mapped plates (`layer.projection`, background and image layers)
+`projection = {camera: {pos, target, fov, roll}, depth, feather}` pins an approved plate in the 3D
+world: it was painted through `camera` for the window `layer.placement = [x, y, w, h]` (frame
+pixels of that camera, image `iw × ih`). At frame f it is re-projected through the staging camera
+`cam = camera_at(shot, f)`. With `B(c)` = rows `(right, up, fwd)` of `camera_basis(c)` and
+`K(c) = [[F, 0, W/2], [0, −F, H/2], [0, 0, 1]]`, `F = (H/2)/tan(fov/2)`:
+```
+M   = B(p) · B(f)ᵀ                                           depth null: plate at infinity
+M   = B(p) · [ d·fwd_pᵀ / D + (1 − e/D)·I ] · B(f)ᵀ          depth D; d = pos_f − pos_p, e = d·fwd_p
+                                                            (nothing is seen when D − e ≤ 0)
+A   = [[iw/w, 0, −x·iw/w], [0, ih/h, −y·ih/h], [0, 0, 1]]
+H_f = A · K(p) · M · K(f)⁻¹          homogeneous frame pixel (x, y, 1) -> plate pixel
+```
+A frame pixel q shows the plate at `(H_f q)₀,₁ / (H_f q)₂` only where `(H_f q)₂ > 0` (else
+transparent), sampled at pixel centers (q = pixel + 0.5) with bilinear/bicubic filtering, outside the
+plate transparent. The result is a full-frame picture (fit `none`) that then goes through the layer
+transform, 2D camera move, shake, flash and blend like any full-frame layer.
+- **feather** `φ` (a number for every edge, or `[left, top, right, bottom]`): before mapping, the plate's
+  alpha (premultiplied, so all four channels) is multiplied by `s_x(u)·s_y(v)`, where for each axis
+  `s = smoothstep(clamp(min(d_lo/(φ_lo·min(iw, ih)), d_hi/(φ_hi·min(iw, ih))), 0, 1))`, `d_lo`/`d_hi`
+  are the distances from the pixel center to the low/high edge, and an edge with `φ = 0` does not fade.
+  Overlapping plates then blend; stack the sharpest, longest-held plates on top and feather only the
+  edges that overlap other plates, so no frame sees through to black.
+- **motion_blur** `σ` (layer field, fraction of a frame): average `H` over n evenly spaced times in
+  `[f − σ/2, f + σ/2]` (inclusive). n: map the frame corners and center from time a = f − σ/2 to the
+  pixel showing the same plate point at b = f + σ/2 (`H_b⁻¹ · H_a`); with the largest move m in frame
+  pixels, n = 1 if m < 1, else clamp(⌈m/4⌉, 2, 16); n = 16 if any mapped point has w ≤ 0. The
+  browser may cap n lower for speed.
+- Plates are painted with roll 0 (level horizon); the mapping re-applies the staging camera's roll.
+  `paint_background(mapped, frame, cover=[a, b], view)` sizes the window so every frame in [a, b]
+  is inside it with a 6 % margin (the feather band stays outside the covered frames); a sweep wider
+  than 4 frames' width or height, or one that turns more than 90° from the plate's camera, is refused.
+  Each new mapped plate is painted as a continuation of the already approved ones (they are
+  rendered through its camera and attached as a reference).
+
 ### Vector shapes (layer.shapes)
 Each shape: `{type, …geometry, fill, stroke, stroke_width, opacity, from, to, keys}` in frame
 pixel coordinates. Types: `rect {x,y,w,h,radius}`, `ellipse {cx,cy,rx,ry}`, `line {points}`,

@@ -1,0 +1,146 @@
+// Camera-mapped plates and carry for the browser compositor: the math of docs/design.md ("Camera-mapped plates",
+// "Carry") exactly as animator/compose.py has it (plate_homography, _sees_plate, _blur_times, feather_bands,
+// carry_matrix). 3x3 matrices are row-major arrays of 9; the carry matrix is a canvas affine [a, b, c, d, e, f].
+import { cameraAt, cameraBasis, project, evaluatePose, solve, focalPx } from './rig3d.js';
+
+const mul3 = (a, b) => {
+  const o = new Array(9);
+  for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) o[r * 3 + c] = a[r * 3] * b[c] + a[r * 3 + 1] * b[3 + c] + a[r * 3 + 2] * b[6 + c];
+  return o;
+};
+const transpose3 = (m) => [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]];
+// Inverse by cofactors; null only when the matrix is exactly singular (where numpy raises LinAlgError).
+export function inv3(m) {
+  const [a, b, c, d, e, f, g, h, i] = m;
+  const A = e * i - f * h, B = f * g - d * i, C = d * h - e * g;
+  const det = a * A + b * B + c * C;
+  if (!det || !Number.isFinite(det)) return null;
+  return [A, c * h - b * i, b * f - c * e, B, a * i - c * g, c * d - a * f, C, b * g - a * h, a * e - b * d].map((v) => v / det);
+}
+
+// Rows right, up, fwd of a camera: world directions -> camera coordinates (rig.camera_basis).
+const axes = (cam) => { const { right, up, fwd } = cameraBasis(cam); return [...right, ...up, ...fwd]; };
+// Camera coordinates -> homogeneous shot-frame pixels, and its inverse (vertical fov over the frame height, y down).
+const intrinsics = (cam, W, H) => { const F = focalPx(cam, H); return [F, 0, W / 2, 0, -F, H / 2, 0, 0, 1]; };
+const intrinsicsInv = (cam, W, H) => { const F = focalPx(cam, H); return [1 / F, 0, -W / (2 * F), 0, -1 / F, H / (2 * F), 0, 0, 1]; };
+
+// H taking homogeneous shot-frame pixels seen through the staging camera `cam` to pixels of a plate (iw x ih) that was
+// painted through projection.camera for the window `rect` [x, y, w, h]. A frame pixel p sees the plate only where
+// (H p).z > 0. depth (meters) puts the plate on a card that far in front of its camera; without it the plate is at
+// infinity. null when the camera has passed through the card.
+export function plateHomography(projection, rect, iw, ih, cam, W, H) {
+  const pc = projection.camera, Rp = axes(pc), Rf = axes(cam);
+  const D = Number(projection.depth) || 0;
+  let M;
+  if (D) {
+    const d = [cam.pos[0] - pc.pos[0], cam.pos[1] - pc.pos[1], cam.pos[2] - pc.pos[2]];
+    const fp = Rp.slice(6, 9);
+    const e = d[0] * fp[0] + d[1] * fp[1] + d[2] * fp[2];
+    if (D - e <= 1e-6) return null;
+    const k = 1 - e / D;
+    const inner = [d[0] * fp[0] / D + k, d[0] * fp[1] / D, d[0] * fp[2] / D,
+      d[1] * fp[0] / D, d[1] * fp[1] / D + k, d[1] * fp[2] / D,
+      d[2] * fp[0] / D, d[2] * fp[1] / D, d[2] * fp[2] / D + k];
+    M = mul3(mul3(Rp, inner), transpose3(Rf));
+  } else M = mul3(Rp, transpose3(Rf));
+  const [x, y, w, h] = rect;
+  const A = [iw / w, 0, -x * iw / w, 0, ih / h, -y * ih / h, 0, 0, 1];
+  return mul3(mul3(mul3(A, intrinsics(pc, W, H)), M), intrinsicsInv(cam, W, H));
+}
+
+// Whether any of an n x n grid of frame pixels lands on the plate (compose._sees_plate).
+export function seesPlate(Hm, iw, ih, W, H, n = 17) {
+  for (let j = 0; j < n; j++) {
+    for (let i = 0; i < n; i++) {
+      const x = (W * i) / (n - 1), y = (H * j) / (n - 1);
+      const z = Hm[6] * x + Hm[7] * y + Hm[8];
+      if (!(z > 1e-9)) continue;
+      const u = (Hm[0] * x + Hm[1] * y + Hm[2]) / z, v = (Hm[3] * x + Hm[4] * y + Hm[5]) / z;
+      if (u >= 0 && u <= iw && v >= 0 && v <= ih) return true;
+    }
+  }
+  return false;
+}
+
+// Sample times for a mapped plate's motion blur: enough that the plate moves at most ~4 px between samples
+// (compose._blur_times). The browser caps n at `cap` (the spec allows 16) to keep playback smooth.
+export function blurTimes(camAt, projection, rect, iw, ih, f, shutter, W, H, cap = 8) {
+  const a = f - shutter / 2, b = f + shutter / 2;
+  const Ha = plateHomography(projection, rect, iw, ih, camAt(a), W, H);
+  const Hb = plateHomography(projection, rect, iw, ih, camAt(b), W, H);
+  let n = 16;
+  const Hbi = Ha && Hb ? inv3(Hb) : null;
+  if (Hbi) {
+    const G = mul3(Hbi, Ha); // frame pixel at time a -> frame pixel showing the same plate point at time b
+    let moved = 0, ok = true;
+    for (const [x, y] of [[0, 0], [W, 0], [W, H], [0, H], [W / 2, H / 2]]) {
+      const z = G[6] * x + G[7] * y + G[8];
+      if (!(z > 1e-9)) { ok = false; break; }
+      moved = Math.max(moved, Math.hypot((G[0] * x + G[1] * y + G[2]) / z - x, (G[3] * x + G[4] * y + G[5]) / z - y));
+    }
+    if (ok) {
+      if (moved < 1) return [f]; // the plate hardly moves: no blur needed
+      n = Math.min(16, Math.max(2, Math.ceil(moved / 4)));
+    }
+  }
+  n = Math.min(n, cap);
+  return Array.from({ length: n }, (_, i) => a + ((b - a) * i) / (n - 1));
+}
+
+// [left, top, right, bottom] feather widths (fractions of the plate's shorter side) from a number or a list
+// (compose.feather_bands).
+export function featherBands(feather) {
+  const v = (x) => Math.max(0, Number(x) || 0);
+  if (Array.isArray(feather)) return [...feather, 0, 0, 0, 0].slice(0, 4).map(v);
+  return [v(feather), v(feather), v(feather), v(feather)];
+}
+
+// What to draw for a mapped plate at frame f: one homography per blur sample (null where that instant shows nothing of the
+// plate; those samples still count in the average), the feather bands in plate pixels (0 = that edge does not fade) and
+// `live`, whether any sample shows the plate at all. camAt(t) = the staging camera at frame t (cached by the caller).
+export function platePlan(camAt, layer, iw, ih, f, W, H, cap = 8) {
+  const proj = layer.projection, rect = layer.placement || [0, 0, W, H];
+  const shutter = Math.max(0, Number(layer.motion_blur) || 0);
+  const times = shutter > 0 ? blurTimes(camAt, proj, rect, iw, ih, f, shutter, W, H, cap) : [f];
+  const homs = times.map((t) => {
+    const Hm = plateHomography(proj, rect, iw, ih, camAt(t), W, H);
+    return Hm && seesPlate(Hm, iw, ih, W, H) ? Hm : null;
+  });
+  const short = Math.min(iw, ih);
+  const band = featherBands(proj.feather).map((p) => (p > 0 ? Math.max(1, p * short) : 0));
+  return { homs, band, live: homs.some(Boolean) };
+}
+
+// The torso of a cast member (the midpoint of its pelvis and neck) as the staging camera sees it at d and at f -> the
+// similarity that carries a drawing made for frame d to frame f (compose.carry_matrix): the torso center moves to where it
+// projects at f, the drawing scales with the change in pixels per meter at the torso's depth (focal length over depth) and
+// turns with the projected spine, unless the spine is foreshortened at either frame (shorter than half its unforeshortened
+// length), where its angle means little. Returns a canvas affine [a, b, c, d, e, f] or null (the torso is behind the camera).
+export function carryMatrix(rig, shot, member, d, f, W, H) {
+  if (!rig || !member) return null;
+  const out = [];
+  for (const t of [d, f]) {
+    const cam = cameraAt(shot, t), basis = cameraBasis(cam);
+    const world = solve(rig, evaluatePose(member.keys || [], t), member.body || {});
+    if (!world.pelvis || !world.neck) return null;
+    const a = world.pelvis.pos, b = world.neck.pos;
+    const c = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
+    const pc = project(cam, c, W, H, basis);
+    if (!pc) return null;
+    const pa = project(cam, a, W, H, basis), pb = project(cam, b, W, H, basis);
+    const ppm = focalPx(cam, H) / Math.max(pc[2], 1e-4);   // pixels per meter at the torso's depth
+    let spine = null;
+    if (pa && pb) {
+      const full = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) * ppm;
+      const vx = pb[0] - pa[0], vy = pb[1] - pa[1];
+      if (full > 1 && Math.hypot(vx, vy) >= 0.5 * full) spine = Math.atan2(vy, vx);
+    }
+    out.push([pc[0], pc[1], ppm, spine]);
+  }
+  const [[cx0, cy0, p0, s0], [cx1, cy1, p1, s1]] = out;
+  const k = Math.min(4, Math.max(0.25, p1 / p0));
+  const th = s0 !== null && s1 !== null ? s1 - s0 : 0;
+  const c = Math.cos(th) * k, s = Math.sin(th) * k;
+  // C = T(c_f) . [[c, -s], [s, c]] . T(-c_d)
+  return [c, s, -s, c, cx1 - (c * cx0 - s * cy0), cy1 - (s * cx0 + c * cy0)];
+}

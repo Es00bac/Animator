@@ -93,6 +93,7 @@ function onEvent(ev) {
   if (t.startsWith('job.') || t === 'plan.inbetweens') { schedule('jobs'); schedule('overview'); if (ev.data.shot_id === shotId) schedule('drawings'); }
   if (t.startsWith('job.approved') || t === 'asset.view_approved') schedule('assets');
   if (t === 'shot.updated' && ev.data.shot_id === shotId) schedule('shot');
+  if (t === 'drawings.registered' && ev.data.shot_id === shotId) schedule('drawings');
   if (t.startsWith('shot.') || t.startsWith('project.')) schedule('project');
   if (t.startsWith('project.') || t.startsWith('shot.created') || t.startsWith('shot.deleted')) { schedule('overview'); renderProjects(); }
   if (t.startsWith('note.')) { schedule('notes'); schedule('overview'); }
@@ -214,10 +215,17 @@ async function boot() {
   }));
   await ctx.refresh('all');
   await renderProjects();
-  const last = localStorage.getItem('animator.project');
+  // A link like /#shot=sht_123 opens that shot (and its project); /#shot=sht_123&f=36 opens it at frame 36.
+  const hash = new URLSearchParams(location.hash.slice(1));
+  const linked = hash.get('shot');
   const projects = ctx.state.overview?.projects || [];
+  const owner = linked && projects.find((p) => p.shots.includes(linked));
+  if (owner) localStorage.setItem('animator.shot', linked);
+  const last = owner?.id || localStorage.getItem('animator.project');
   const pick = projects.find((p) => p.id === last) || projects[0];
   if (pick) await ctx.openProject(pick.id);
+  const at = parseInt(hash.get('f'), 10);
+  if (owner && Number.isFinite(at) && ctx.state.shot?.id === linked) ctx.setFrame(at);
   listen(onEvent);
   // Playback clock shared by all modules.
   // Frames fall on a fixed beat (lastT advances by one frame length), not on the display's refresh ticks: restarting the

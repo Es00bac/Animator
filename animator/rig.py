@@ -313,6 +313,13 @@ def evaluate(keys: list, f: float) -> dict:
     return {"root": root, "joints": joints, "expression": expression}
 
 
+def lowest_point(pose: dict, body: dict | None = None) -> float:
+    """Height (m) of the lowest point of the mannequin's surface for a pose (bones and head), e.g. to plant feet."""
+    world = solve(pose, body)
+    return min((min(b["a"][1], b["b"][1]) - b["radius"]) if b["kind"] == "bone" else b["center"][1] - max(b["radii"])
+               for b in bones(world, body))
+
+
 def walk_keys(start: int, end: int, a, b, height_m: float = 1.7, stride: float | None = None,
               run: bool = False, pitch0: float = 0.0) -> list:
     """Pose keys for walking (or running) along the floor from a=[x,z] to b=[x,z]."""
@@ -334,9 +341,11 @@ def walk_keys(start: int, end: int, a, b, height_m: float = 1.7, stride: float |
             name = contact if half == 0 or run else "walk_passing"
             p = preset(name, mirror=mirror)
             pos = [a[0] + dx * u, p["root_dy"] * height_m, a[1] + dz * u]
-            keys = timing.upsert_key(keys, {"f": f, "root": {"pos": pos, "yaw": yaw, "pitch": pitch0, "roll": 0.0},
-                                            "joints": p["joints"],
-                                            "expression": "", "ease": "linear"})
+            key = {"f": f, "root": {"pos": pos, "yaw": yaw, "pitch": pitch0, "roll": 0.0}, "joints": p["joints"],
+                   "expression": "", "ease": "linear"}
+            # Plant the lowest foot on the floor (presets only approximate it), so steps and strides make contact.
+            pos[1] -= lowest_point(key, {"height_m": height_m})
+            keys = timing.upsert_key(keys, key)
     return keys
 
 

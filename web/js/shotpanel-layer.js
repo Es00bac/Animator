@@ -98,6 +98,10 @@ function look(kit, layer) {
   const shot = kit.shot();
   const fps = shot.fps || 24;
   const out = [row('Name', '', textInput({ key: 'l-name', value: layer.name, onCommit: (v) => { if (v.trim()) patch({ name: v.trim() }); } }))];
+  if (layer.projection) {
+    const depth = Number(layer.projection.depth);
+    out.push(note(`Camera-mapped plate: pinned in the 3D world and re-projected through the staging camera on every frame. ${depth > 0 ? `It hangs on a card ${fmt(depth)} m in front of the camera it was painted from.` : 'It is far away, so it turns with the camera but does not shift when the camera moves.'}`));
+  }
   if (layer.kind === 'cel') {
     const ds = (kit.ctx.state.drawings || []).filter((d) => d.layer_id === layer.id);
     const ok = ds.filter((d) => d.blob).map((d) => d.frame).sort((a, b) => a - b);
@@ -110,11 +114,20 @@ function look(kit, layer) {
     selectInput({ key: 'l-blend', value: layer.blend || 'normal', options: BLENDS, onCommit: (v) => patch({ blend: v }) })));
   const [pr, prn] = sliderNum({ key: 'l-parallax', value: layer.parallax ?? 1, min: 0, max: 2, step: 0.05, onCommit: (v) => patch({ parallax: v }), title: 'Parallax' });
   out.push(row('Parallax', 'How much camera moves affect this layer: 0 = pinned to the screen, 1 = moves with the stage, less than 1 = far away', pr, prn));
+  if (layer.projection) {
+    const [mb, mbn] = sliderNum({ key: 'l-blur', value: layer.motion_blur ?? 0, min: 0, max: 1, step: 0.05, onCommit: (v) => patch({ motion_blur: Math.max(0, Math.min(1, v)) }), title: 'Motion blur' });
+    out.push(row('Motion blur', 'Smears the plate while the camera sweeps across it — the shutter as a fraction of a frame (0 = none, 1 = a whole frame)', mb, mbn));
+  }
   if (layer.kind === 'cel' || layer.kind === 'vector') {
     const step = layer.step || 2;
     out.push(row('Cadence', 'How often drawings change. “On twos” = a new drawing every 2 frames.',
       selectInput({ key: 'l-step', value: step, options: CADENCE, onCommit: (v) => patch({ step: Number(v) }) })));
     out.push(note(`On ${['', 'ones', 'twos', 'threes'][step] || `${step}s`} = a new drawing every ${step} frame${step > 1 ? 's' : ''} — ${Math.round((fps / step) * 10) / 10} drawings a second at ${fps} fps.`));
+  }
+  if (layer.kind === 'cel') {
+    const carry = el('input', { type: 'checkbox', checked: !!layer.carry, disabled: !layer.cast_id, 'aria-label': 'Carry with the rig', dataset: { k: 'l-carry' }, onchange: (e) => patch({ carry: e.target.checked }) });
+    out.push(row('Carry with the rig', 'A held (twos, threes) or looped drawing travels with the character’s torso, grows and shrinks with distance and turns with the spine until the next drawing shows',
+      el('label', { class: 'sp-check', title: layer.cast_id ? '' : 'Only a character’s own drawing layer can follow its rig' }, carry, ' Held drawings follow the rig')));
   }
   if (layer.kind !== 'vector') {
     out.push(row('Fit', 'How the picture is sized to the frame',

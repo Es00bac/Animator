@@ -363,9 +363,9 @@ def _clip_box(box, x0, y0, x1, y1):
 
 
 # Rendering -----------------------------------------------------------------------------------------
-def _camera(shot, f, size, window=None):
+def _camera(shot, f, size, window=None, camera=None):
     frame = (int(shot.get("width", 1920)), int(shot.get("height", 1080)))
-    return _Cam(rig.camera_at(shot, f), int(size[0]), int(size[1]), frame, window)
+    return _Cam(camera or rig.camera_at(shot, f), int(size[0]), int(size[1]), frame, window)
 
 
 def _figure_box(figs, cam, pad, x0, y0, x1, y1):
@@ -442,9 +442,10 @@ def render_pose_guide(shot: dict, f: float, size=(1536, 1024), cast_ids=None, on
     return _render(shot, f, size, figures, floor=True, blocks=True, cam=cam)
 
 
-def render_layout(shot: dict, f: float, size=(1536, 1024), window=None) -> Image.Image:
-    """Floor grid and layout blocks only, from the staging camera (RGB): the guide for background art."""
-    return _render(shot, f, size, [], floor=True, blocks=True, cam=_camera(shot, f, size, window))
+def render_layout(shot: dict, f: float, size=(1536, 1024), window=None, camera=None) -> Image.Image:
+    """Floor grid and layout blocks only, from the staging camera (RGB): the guide for background art. camera
+    overrides the staging camera at f (e.g. a plate painted with a level horizon)."""
+    return _render(shot, f, size, [], floor=True, blocks=True, cam=_camera(shot, f, size, window, camera))
 
 
 def render_mannequins(shot: dict, f: float, size=(1536, 1024), cast_ids=None, window=None) -> Image.Image:

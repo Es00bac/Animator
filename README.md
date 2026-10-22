@@ -35,7 +35,12 @@ live in the browser.
 4. **Layers and cheap motion.** Background, character cels, vector effects and stills each have
    their own frame rate, keyframed position/scale/rotation/skew/opacity, blend mode, shake and
    flash effects, and cycles (blinks, walk loops). A 2D camera pans, zooms and rolls over them
-   with parallax (multiplane). The director uses these before asking for more drawings.
+   with parallax (multiplane). When the 3D staging camera itself turns (tracking a leap, whip
+   pans), backgrounds are **camera-mapped plates**: painted once per direction the camera faces,
+   each continuing the ones already approved, pinned in the 3D world and re-projected on every
+   frame with feathered seams and motion blur. A cel layer can **carry** its held drawings with
+   the rig, so drawings on twos still travel, scale and spin smoothly. The director uses these
+   before asking for more drawings.
 5. **Review and notes.** New pictures wait in **Review** next to everything the model was given
    (references, guide, end frames), with an A/B flip against the pose guide. Pin notes on the
    frame (*good*, *fix*, *idea*, *question*); the director reads them and redraws.

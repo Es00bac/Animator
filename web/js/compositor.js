@@ -7,6 +7,10 @@
 // so the rig moves on every frame even where drawings are held on twos/threes or missing. It is a preview aid only
 // (never part of an export) and is not part of the spec in docs/design.md.
 //
+// Camera-mapped plates (layer.projection) are re-projected through the staging camera at every frame and become a full-frame
+// picture (compositor-plate.js has the math, compositor-gl.js draws it with WebGL2, or on the CPU without). Cel layers with
+// `carry` move a held drawing along with the rig (docs/design.md "Carry"); render() reports which layers did.
+//
 // Choices the spec leaves open (compose.py should match):
 //  * base canvas is opaque black; fades (transition in/out) blend that black over the finished frame:
 //    in: a = 1 - f/n for f < n; out: a = 1 - (D-1-f)/n for D-1-f < n; the larger of the two applies.
@@ -14,9 +18,11 @@
 //  * a flash tints the layer's own pixels (alpha kept) before the layer is composited; several flashes stack.
 //  * vector layers are flattened as a group, then composited with opacity and blend like any layer.
 //  * shake with no start/end runs for the whole shot.
-import { track, keyed, exposure, drawMannequins } from './rig3d.js';
+import { track, keyed, exposure, drawMannequins, cameraAt } from './rig3d.js';
 import { drawShapes } from './stage-vector.js';
 import { layoutUrl, drawGridFallback } from './stage-layout.js';
+import { platePlan, carryMatrix } from './compositor-plate.js';
+import { createPlateRenderer, MAX_SAMPLES } from './compositor-gl.js';
 
 const TAU = Math.PI * 2;
 const rad = (d) => (d * Math.PI) / 180;
@@ -139,16 +145,26 @@ export function cycledFrame(f, cycle) {
   return f;
 }
 
+const DRAFT_PIXELS = 600000;   // size of a camera-mapped plate while playing, at most
 const sizeOf = (src) => [src.naturalWidth || src.width || 0, src.naturalHeight || src.height || 0];
 const ONION_TINT = { prev: '#ff3b30', next: '#34c759' };
 
+// The staging camera at a frame, remembered for the length of one render (several plates and blur samples ask for the same ones).
+function staging(shot) {
+  const memo = new Map();
+  return (t) => { let c = memo.get(t); if (!c) memo.set(t, (c = cameraAt(shot, t))); return c; };
+}
+
 // ---- The compositor -------------------------------------------------------------------------------------
-export function createCompositor() {
+// options.webgl = false draws camera-mapped plates on the CPU (what happens without WebGL), for testing.
+export function createCompositor(options = {}) {
+  const plates = createPlateRenderer({ webgl: options.webgl !== false });
   const cache = new Map();    // url -> {img, state: loading|ready|error}
   const subs = new Set();
   const canvases = {};        // reusable offscreen canvases by slot
   const grids = new Map();    // fallback layout canvases
   const lastLayout = new Map(); // shot id -> last layout image that loaded (kept while the next one loads)
+  const badPlates = new Set();  // mapped layers whose projection failed (reported once)
 
   const notify = () => subs.forEach((fn) => { try { fn(); } catch (e) { console.error(e); } });
   function load(url) {
@@ -158,7 +174,7 @@ export function createCompositor() {
       e = { img, state: 'loading' };
       cache.set(url, e);
       img.decoding = 'async';
-      img.onload = () => { e.state = 'ready'; notify(); };
+      img.onload = () => { e.state = 'ready'; if (e.onReady) e.onReady(); notify(); };
       img.onerror = () => { e.state = 'error'; notify(); };
       img.src = url;
     }
@@ -244,6 +260,32 @@ export function createCompositor() {
     return frameDrawn(env, 'standin', (c) => drawMannequins(c, env.rig, shot, f, castIds, W, H));
   }
 
+  // A camera-mapped plate: what the staging camera sees of a picture pinned in the 3D world (docs/design.md "Camera-mapped
+  // plates"), as a full-frame picture. Drawn at the display density but never above the frame's own size, like an export;
+  // while playing (opts.playing) a picture over DRAFT_PIXELS is drawn smaller and stretched, because getting the pixels
+  // back from the GPU costs about 20 ns each; the stage redraws at full density when playback stops. The picture is made
+  // only when the layer is painted.
+  function mappedSource(env, layer, img) {
+    const { W, H } = env, iw = img.naturalWidth, ih = img.naturalHeight;
+    if (!iw || !ih) return null;
+    let plan;
+    try { plan = platePlan(env.camAt, layer, iw, ih, env.f, W, H, MAX_SAMPLES); } catch (e) {   // a projection that cannot be evaluated
+      if (!badPlates.has(layer.id)) { badPlates.add(layer.id); console.warn('camera-mapped plate', layer.id, e); }
+      return null;
+    }
+    const k = Math.min(env.sc, 1, env.opts.playing ? Math.sqrt(DRAFT_PIXELS / (W * H)) : 1);
+    const ow = Math.max(8, Math.round(W * k)), oh = Math.max(8, Math.round(H * k));
+    const src = frameDrawn(env, plan.live ? 'mapped' : 'offview', (c) => {
+      const r = plates.render(layer.blob, img, plan, W, H, ow, oh);
+      if (!r) return;
+      env.report.plates = r.backend;
+      c.drawImage(r.canvas, 0, 0, W, H);
+    });
+    src.blank = !plan.live;   // no sample of the blur shows the plate: nothing to draw
+    src.plate = { key: layer.blob, img, plan, ow, oh };   // what flushPlates() needs to draw it together with its neighbors
+    return src;
+  }
+
   // A drawing's source: placed at its window when it has one; legacy full-frame cels use the layer's fit.
   function drawingSource(env, layer, d, tag = 'drawing') {
     const e = load(blobUrl(d.blob));
@@ -254,7 +296,17 @@ export function createCompositor() {
   function celSource(env, layer) {
     const entry = env.index.get(layer.id);
     const ef = entry ? exposure(entry.frames, env.f, layer.cycle) : null;
-    if (ef != null) return drawingSource(env, layer, entry.byFrame.get(ef));
+    if (ef != null) {
+      const src = drawingSource(env, layer, entry.byFrame.get(ef));
+      // A drawing held (or looped) from another frame rides along with the rig until the next one is exposed.
+      if (layer.carry && layer.cast_id && ef !== env.f && src.ready && src.box) {
+        const member = (env.shot.cast || []).find((c) => c.id === layer.cast_id);
+        let C = null;
+        try { C = member && carryMatrix(env.rig, env.shot, member, ef, env.f, env.W, env.H); } catch (e) { console.warn('carry', layer.id, e); }
+        if (C) src.carry = C;
+      }
+      return src;
+    }
     return env.mode === 'animatic' && env.rig && layer.cast_id ? standIn(env, [layer.cast_id]) : null;
   }
 
@@ -268,10 +320,14 @@ export function createCompositor() {
         if (layer.blob) {
           const e = load(blobUrl(layer.blob));
           if (e.state !== 'ready') return waiting(e);
+          if (layer.projection && layer.projection.camera) return mappedSource(env, layer, e.img);
           return layer.placement ? placed(env, e.img, layer.placement, 'image') : fromImage(env, layer, e.img, 'image');
         }
         if (env.mode !== 'animatic') return null;
-        if (layer.kind === 'background') return layoutSource(env);
+        if (layer.kind === 'background') {   // the layout stands in only while no background layer has a picture
+          const painted = (env.shot.layers || []).some((l) => l.kind === 'background' && l.blob && l.visible !== false);
+          return painted ? null : layoutSource(env);
+        }
         return layer.kind === 'guide' && env.rig ? standIn(env, null) : null; // guide: every mannequin
       }
       default: return null;
@@ -298,26 +354,9 @@ export function createCompositor() {
     }
   }
 
-  function drawLayer(env, layer) {
-    const { g, W, H, f, fps, cam, report } = env;
-    const v = layerValues(layer, f);
-    const shake = shakeOffset(layer, f, fps);
-    const alpha = clamp01((layer.opacity ?? 1) * v.opacity);
-    if (env.opts.onion && env.opts.onion.layerId === layer.id && layer.kind === 'cel' && alpha > 0) drawOnion(env, layer, v, shake);
-    const src = resolve(env, layer);
-    report.layers.push({ id: layer.id, name: layer.name, kind: layer.kind, source: src ? src.tag : 'none', frame: src?.frame ?? null });
-    if (!src) return;
-    if (src.pending) report.pending++;
-    if (!src.ready) return;
-    const M = finalMatrix(W, H, cam, layer, v, src.w, src.h, src.fit, shake);
-    if (env.opts.selectedLayerId === layer.id) {
-      const [bx, by, bw, bh] = src.box || [0, 0, src.w, src.h];
-      report.outline = [[bx, by], [bx + bw, by], [bx + bw, by + bh], [bx, by + bh]].map(([x, y]) => apply(M, x, y));
-    }
-    if (alpha <= 0) return;
-    if (src.tag === 'standin') env.standCast.add(layer.kind === 'guide' ? '*' : layer.cast_id);   // the rig overlay can skip it
-    const op = BLEND[layer.blend] || 'source-over';
-    const flashes = flashOverlays(layer, f);
+  // Paint a layer's picture through M (picture pixels -> composition pixels) at `alpha`, with the layer's blend and flashes.
+  function paintSource(env, layer, src, M, alpha, op, flashes) {
+    const { g } = env;
     if (!flashes.length && !(src.vector && (alpha < 1 || op !== 'source-over'))) {
       g.save();
       g.globalAlpha = alpha; g.globalCompositeOperation = op;
@@ -329,6 +368,60 @@ export function createCompositor() {
     const grp = group(env, 'layer', M, src.paint);
     for (const fl of flashes) tint(grp, fl.color, fl.a);
     blit(env, grp, alpha, op);
+  }
+
+  // Camera-mapped plates that follow each other in the stack with the same placement, normal blend and no flash are drawn
+  // over each other on the GPU and handed to the 2D canvas once: what costs is getting the pixels back, not drawing them.
+  // gatherPlate() collects them; the first thing drawn after them, or the end of the stack, flushes them first, so the order holds.
+  const sameMatrix = (a, b) => a.every((v, i) => Math.abs(v - b[i]) < 1e-9);
+  function gatherPlate(env, layer, src, M, alpha) {
+    let b = env.batch;
+    if (b && !sameMatrix(b.M, M)) { flushPlates(env); b = null; }
+    if (!b) b = env.batch = { M, items: [] };
+    b.items.push({ layer, src, M, alpha });
+  }
+  function flushPlates(env) {
+    const b = env.batch;
+    if (!b) return;
+    env.batch = null;
+    const { g, W, H } = env, { ow, oh } = b.items[0].src.plate;
+    const r = plates.renderStack(b.items.map(({ src, alpha }) => ({ ...src.plate, opacity: alpha })), W, H, ow, oh);
+    if (!r) {   // no WebGL: one by one
+      for (const { layer, src, M, alpha } of b.items) paintSource(env, layer, src, M, alpha, 'source-over', []);
+      return;
+    }
+    env.report.plates = r.backend;
+    g.save();
+    g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
+    g.transform(b.M[0], b.M[1], b.M[2], b.M[3], b.M[4], b.M[5]);
+    g.drawImage(r.canvas, 0, 0, W, H);
+    g.restore();
+  }
+
+  function drawLayer(env, layer) {
+    const { W, H, f, fps, cam, report } = env;
+    const v = layerValues(layer, f);
+    const shake = shakeOffset(layer, f, fps);
+    const alpha = clamp01((layer.opacity ?? 1) * v.opacity);
+    if (env.opts.onion && env.opts.onion.layerId === layer.id && layer.kind === 'cel' && alpha > 0) { flushPlates(env); drawOnion(env, layer, v, shake); }
+    const src = resolve(env, layer);
+    report.layers.push({ id: layer.id, name: layer.name, kind: layer.kind, source: src ? src.tag : 'none', frame: src?.frame ?? null, carried: !!src?.carry });
+    if (!src) return;
+    if (src.pending) report.pending++;
+    if (!src.ready) return;
+    let M = finalMatrix(W, H, cam, layer, v, src.w, src.h, src.fit, shake);
+    if (src.carry) M = mul(M, src.carry);   // M_layer . C . (the piece at its window)
+    if (env.opts.selectedLayerId === layer.id) {
+      const [bx, by, bw, bh] = src.box || [0, 0, src.w, src.h];
+      report.outline = [[bx, by], [bx + bw, by], [bx + bw, by + bh], [bx, by + bh]].map(([x, y]) => apply(M, x, y));
+    }
+    if (alpha <= 0 || src.blank) return;
+    if (src.tag === 'standin') env.standCast.add(layer.kind === 'guide' ? '*' : layer.cast_id);   // the rig overlay can skip it
+    const op = BLEND[layer.blend] || 'source-over';
+    const flashes = flashOverlays(layer, f);
+    if (src.plate && op === 'source-over' && !flashes.length) { gatherPlate(env, layer, src, M, alpha); return; }
+    flushPlates(env);
+    paintSource(env, layer, src, M, alpha, op, flashes);
   }
 
   // Paint figures into the 'rig' offscreen canvas (the same size and transform as the visible canvas, so the blit is exactly
@@ -397,7 +490,7 @@ export function createCompositor() {
 
   function render(g, shot, f, opts = {}) {
     const W = opts.W || shot.width || 1920, H = opts.H || shot.height || 1080;
-    const report = { layers: [], pending: 0, outline: null, rig: 0 };
+    const report = { layers: [], pending: 0, outline: null, rig: 0, plates: null };
     g.save();
     const base = g.getTransform();
     const sc = Math.min(opts.pixelScale || Math.hypot(base.a, base.b) || 1, 4096 / Math.max(W, H));
@@ -408,12 +501,13 @@ export function createCompositor() {
     const env = {
       g, W, H, f, shot, fps: shot.fps || 24, sc, base, report, opts, rig: opts.rig,
       mode: opts.mode === 'final' ? 'final' : 'animatic', cam: cameraValues(shot, f), index: drawingIndex(opts.drawings),
-      smoothing: opts.smoothing || 'high', standCast: new Set(),
+      smoothing: opts.smoothing || 'high', standCast: new Set(), camAt: staging(shot),
     };
     for (const layer of shot.layers || []) {
       if (layer.visible === false) continue;
       try { drawLayer(env, layer); } catch (e) { console.error('layer', layer.id, e); }
     }
+    try { flushPlates(env); } catch (e) { console.error('plates', e); }
     if (opts.rigOverlay && env.rig) {
       try { report.rig = drawRigOverlay(env); } catch (e) { console.error('rig overlay', e); }
     }
@@ -425,13 +519,20 @@ export function createCompositor() {
 
   // Start loading every image the shot can show so playback does not stutter.
   function preload(shot, drawings) {
-    for (const l of shot?.layers || []) if (l.blob) load(blobUrl(l.blob));
+    for (const l of shot?.layers || []) {
+      if (!l.blob) continue;
+      const e = load(blobUrl(l.blob));
+      if (l.projection && l.projection.camera) {   // a plate's texture is made now, not when it first comes into view
+        const warm = () => plates.warm(l.blob, e.img);
+        if (e.state === 'ready') warm(); else e.onReady = warm;
+      }
+    }
     for (const d of drawings || []) if (d.blob) load(blobUrl(d.blob));
   }
 
   return {
     render, preload, load,
     onLoad(fn) { subs.add(fn); return () => subs.delete(fn); },
-    clear() { cache.clear(); grids.clear(); lastLayout.clear(); },
+    clear() { cache.clear(); grids.clear(); lastLayout.clear(); plates.clear(); },
   };
 }

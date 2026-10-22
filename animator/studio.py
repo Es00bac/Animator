@@ -7,6 +7,7 @@ naming who did it, so the interface can show agents at work in real time.
 import math
 import threading
 
+import numpy as np
 from PIL import Image
 
 from . import model, prompts, rig, timing
@@ -306,6 +307,32 @@ class Studio:
             self._save_shot(shot, by, f"Cast “{member['name']}” in “{shot['name']}”", cast_id=member["id"])
         return member
 
+    def update_cast(self, shot_id: str, cast_id: str, changes: dict, by: str = "user") -> dict:
+        """Recast or rename a cast member, keeping their animation, layer and drawings: e.g. swap Bob for the
+        composite “Bob in Uniform A” once the staging is approved. The rig keeps the member's body proportions."""
+        with self.lock:
+            shot = self.shot(shot_id)
+            member = self._cast(shot, cast_id)
+            for k, v in changes.items():
+                if k == "asset_id":
+                    asset = self.asset(v)
+                    if asset["kind"] not in ("character", "composite"):
+                        raise StudioError("only characters and composites can be cast")
+                    member["asset_id"] = asset["id"]
+                elif k == "name":
+                    member["name"] = str(v).strip() or member["name"]
+                    layer = next((l for l in shot["layers"] if l["id"] == member.get("layer_id")), None)
+                    if layer:
+                        layer["name"] = member["name"]
+                elif k == "body":
+                    member["body"] = {**member["body"], **{b: float(x) for b, x in v.items()
+                                                            if b in ("height_m", "head_scale", "build")}}
+                else:
+                    raise StudioError(f"cannot change {k}; use asset_id, name or body")
+            names = self.asset(member["asset_id"])["name"]
+            self._save_shot(shot, by, f"“{member['name']}” is now played by “{names}”", cast_id=cast_id)
+        return member
+
     def remove_cast(self, shot_id: str, cast_id: str, by: str = "user") -> dict:
         with self.lock:
             shot = self.shot(shot_id)
@@ -530,7 +557,8 @@ class Studio:
         return layer
 
     LAYER_FIELDS = {"name", "visible", "opacity", "blend", "parallax", "step", "fit", "anchor", "effects",
-                    "cycle", "blob", "shapes", "transform", "register", "register_k", "placement"}
+                    "cycle", "blob", "shapes", "transform", "register", "register_k", "placement", "carry",
+                    "projection", "motion_blur"}
 
     def _apply_layer_props(self, layer: dict, props: dict):
         for k, v in props.items():
@@ -540,9 +568,24 @@ class Studio:
                 raise StudioError(f"blend must be one of {', '.join(model.BLENDS)}")
             if k == "blob" and v and not self.store.has_blob(v):
                 raise StudioError("unknown image blob")
+            if k == "motion_blur" and not 0 <= float(v or 0) <= 2:
+                raise StudioError("motion_blur is the shutter as a fraction of a frame, 0 to 2")
+            if k == "projection" and v and not (isinstance(v, dict) and isinstance(v.get("camera"), dict)
+                                                and {"pos", "target", "fov"} <= set(v["camera"])):
+                raise StudioError("projection is {camera: {pos, target, fov, roll}, depth} or null")
             if k == "transform":
                 base = layer["transform"]["base"]
                 base.update({p: float(x) for p, x in (v.get("base") or {}).items() if p in model.LAYER_PROPS})
+                for prop, keys in (v.get("keys") or {}).items():  # whole tracks at once, e.g. computed from the rig
+                    if prop not in model.LAYER_PROPS:
+                        raise StudioError(f"animatable layer properties: {', '.join(model.LAYER_PROPS)}")
+                    track = []
+                    for key in keys or []:
+                        ease = key.get("ease", "ease_in_out")
+                        if ease not in model.EASES:
+                            raise StudioError(f"ease must be one of {', '.join(model.EASES)}")
+                        track = timing.upsert_key(track, {"f": int(key["f"]), "v": float(key["v"]), "ease": ease})
+                    layer["transform"]["keys"][prop] = track
                 continue
             layer[k] = v
 
@@ -685,14 +728,51 @@ class Studio:
                 "order": [{"frame": p[0], "between": [p[1], p[2]], "level": p[3]} for p in planned]}
 
     def request_background(self, shot_id: str, layer_id: str | None = None, environment_id: str | None = None,
-                           direction: str = "", by: str = "user", extend=None) -> dict:
-        """Paint a background plate. extend = [left, top, right, bottom] fractions of the frame to paint beyond it,
-        so a camera move can pan across the plate (e.g. [0, 0, 0.6, 0] for a pan to the right)."""
+                           direction: str = "", by: str = "user", extend=None, frame: int | None = None,
+                           mapped: bool = False, cover=None, depth: float | None = None, name: str | None = None,
+                           view: dict | None = None) -> dict:
+        """Paint a background plate through the staging camera at `frame` (default 0).
+
+        extend = [left, top, right, bottom] fractions of the frame to paint beyond it, so a 2D camera move can pan
+        across the plate (e.g. [0, 0, 0.6, 0] for a pan to the right). mapped=True pins the approved plate in the 3D
+        world (a camera-mapped plate): every frame re-projects it through the staging camera, so the camera can pan,
+        tilt, roll and whip across it. cover = [first, last] frames a mapped plate must cover; its canvas grows to
+        everything the camera sees over those frames. depth (meters) places a mapped plate on a card that far from
+        its camera (parallax for a camera that travels); without it the plate is at infinity. view = {pos, target,
+        fov} paints a mapped plate through that camera instead (e.g. straight up for a sky). name: paint onto a new
+        background layer with this name (stacked above the other backgrounds) instead of the first one."""
         if extend is not None and (len(extend) != 4 or any(float(x) < 0 or float(x) > 3 for x in extend)):
             raise StudioError("extend is [left, top, right, bottom], each between 0 and 3 frame widths/heights")
+        if cover is not None:
+            if not mapped:
+                raise StudioError("cover is for mapped plates (mapped=true)")
+            if len(cover) != 2 or int(cover[0]) > int(cover[1]):
+                raise StudioError("cover is [first, last] frames")
+            if extend is not None:
+                raise StudioError("use either cover or extend")
+        if depth is not None and float(depth) <= 0:
+            raise StudioError("depth is a distance in meters, above 0")
+        if view is not None:
+            if not mapped:
+                raise StudioError("view is for mapped plates (mapped=true)")
+            try:
+                view = {"pos": [float(c) for c in view["pos"]][:3], "target": [float(c) for c in view["target"]][:3],
+                        "fov": float(view.get("fov", 50)), "roll": 0.0}
+            except (KeyError, TypeError, ValueError):
+                raise StudioError("view is {pos: [x, y, z], target: [x, y, z], fov}")
+            if not 5 <= view["fov"] <= 150:
+                raise StudioError("view fov must be between 5 and 150 degrees")
         shot = self.shot(shot_id)
+        f = int(frame or 0)
+        if not 0 <= f <= shot["duration"]:
+            raise StudioError(f"frame must be within 0..{shot['duration']}")
+        if cover is not None:  # fail early when the frames sweep too far for one plate
+            self.plate_window(shot, view or {**rig.camera_at(shot, f), "roll": 0.0}, [int(cover[0]), int(cover[1])])
         if layer_id:
             layer = self._layer(shot, layer_id)
+        elif name:
+            at = max((i + 1 for i, l in enumerate(shot["layers"]) if l["kind"] == "background"), default=0)
+            layer = self.add_layer(shot_id, "background", name, index=at, by=by, step=0)
         else:
             layer = next((l for l in shot["layers"] if l["kind"] == "background"), None)
             if not layer:
@@ -702,11 +782,36 @@ class Studio:
         if env_id:
             env = self.asset(env_id)
             deps = [{"view": [env_id, v]} for v in model.view_keys(env["kind"]) if not env["views"][v].get("approved")]
-        return self._new_job("background", by, shot_id=shot_id, layer_id=layer["id"], frame=0, deps=deps,
+        return self._new_job("background", by, shot_id=shot_id, layer_id=layer["id"], frame=f, deps=deps,
                              request={"direction": direction, "environment_id": env_id,
-                                      "extend": [float(x) for x in extend] if extend else None},
+                                      "extend": [float(x) for x in extend] if extend else None,
+                                      "mapped": bool(mapped), "cover": [int(c) for c in cover] if cover else None,
+                                      "depth": float(depth) if depth else None, "view": view},
                              review_class="background",
-                             title=f"{shot['name']} · background")
+                             title=f"{shot['name']} · {layer['name']}" + (f" (mapped, f{f})" if mapped else ""))
+
+    PLATE_FEATHER = 0.04  # mapped plates fade out over this fraction of their shorter side
+
+    def plate_window(self, shot: dict, cam: dict, cover) -> tuple:
+        """(window, canvas) of a mapped plate painted through `cam` that covers what the staging camera sees on
+        every frame of cover = [first, last]."""
+        from . import compose, framing
+
+        W, H = shot["width"], shot["height"]
+        pts = np.array([[0, W / 2, W, W, W, W / 2, 0, 0], [0, 0, 0, H / 2, H, H, H, H / 2], [1] * 8], float)
+        xs, ys = [], []
+        for g in range(int(cover[0]), int(cover[1]) + 1):
+            Hm = compose.plate_homography({"camera": cam}, [0, 0, W, H], W, H, rig.camera_at(shot, g), W, H)
+            q = Hm @ pts if Hm is not None else None
+            if q is None or (q[2] <= 1e-6).any():
+                raise StudioError(f"at frame {g} the camera looks too far from the plate's view for one plate; "
+                                  "cover fewer frames and paint another plate for the rest")
+            xs += list(q[0] / q[2])
+            ys += list(q[1] / q[2])
+        box = [min(xs), min(ys), max(xs), max(ys)]
+        if box[2] - box[0] > 4 * W or box[3] - box[1] > 4 * H:
+            raise StudioError("those frames sweep too wide for one plate; cover fewer frames and paint another plate")
+        return framing.fit_window(box, margin=0.06)  # the feathered border (PLATE_FEATHER) stays outside the cover
 
     def request_prop(self, shot_id: str, object_id: str, direction: str = "", front: bool = True,
                      by: str = "user") -> dict:
@@ -821,7 +926,8 @@ class Studio:
                 if d.get("blob"):
                     d["history"].append({"blob": d["blob"], "job": d.get("approved_job")})
                 frozen = job.get("frozen") or {}
-                placement = frozen.get("placement")
+                # Registration may have grown the canvas (and so the window) rather than clip the drawing.
+                placement = (job.get("result") or {}).get("placement") or frozen.get("placement")
                 if not placement and frozen.get("size"):  # requested before cut-out windows existed
                     from . import framing
 
@@ -837,6 +943,7 @@ class Studio:
                     layer.setdefault("history", []).append(layer["blob"])
                 layer["blob"] = blob
                 layer["placement"] = (job.get("frozen") or {}).get("placement")
+                layer["projection"] = (job.get("frozen") or {}).get("projection")
                 self._save_shot(shot, by, f"New background on “{layer['name']}”", layer_id=layer["id"])
             elif job["type"] == "prop":
                 shot = self.shot(job["shot_id"])
@@ -956,11 +1063,13 @@ class Studio:
                     aligned = self.store.put_blob_image(framing.place_into(src, rect, window, size))
                     add(aligned, f"{word} drawing (frame {x}) — same character, {when} in the motion, already "
                                  "positioned exactly where it belongs on this canvas")
-            if not ends:
-                prev = [d for d in self.drawings(shot["id"], layer["id"]) if d["frame"] < f and d.get("blob")]
-                if prev:
-                    add(prev[-1]["blob"], f"Previous approved drawing of this character (frame {prev[-1]['frame']}) "
-                                          "for continuity of design and lighting")
+            if not ends:  # a key: the nearest approved drawing on the layer keeps design, line and color continuous
+                near = sorted((d for d in self.drawings(shot["id"], layer["id"]) if d.get("blob") and d["frame"] != f),
+                              key=lambda d: (abs(d["frame"] - f), d["frame"] > f))
+                if near:
+                    add(near[0]["blob"], f"Approved drawing of this character from frame {near[0]['frame']} of this shot, "
+                                         "for continuity of design, line and color (its pose and framing differ: "
+                                         "follow the pose guide)")
             for v in model.view_keys(subject["kind"]):
                 add((subject["views"][v].get("approved") or {}).get("blob"),
                     f"Model sheet of {subject['name']}, {v.replace('_', ' ')} view — exact design to follow")
@@ -968,11 +1077,11 @@ class Studio:
             gblob = self.store.put_blob_image(guide_img)
             add(gblob, "POSE GUIDE for this exact frame, camera and canvas" +
                 (" (faint ghosts show the start and end poses)" if onion else ""))
-            bg = next((l for l in shot["layers"] if l["kind"] == "background" and l.get("blob") and l.get("visible")), None)
-            if bg:
-                src = Image.open(self.store.blob_path(bg["blob"]))
-                rect = bg.get("placement") or framing.cover_placement(W, H, src.width, src.height)
-                behind = self.store.put_blob_image(framing.place_into(src, rect, window, size))
+            from . import compose
+
+            backdrop = compose.render_backdrop(self.store, shot, f, window, size)
+            if backdrop is not None:
+                behind = self.store.put_blob_image(backdrop)
                 add(behind, "The background behind the character on this canvas, for scale, perspective and lighting "
                             "only — do not draw it")
             pose = rig.evaluate(member["keys"], f)
@@ -985,8 +1094,8 @@ class Studio:
                       "key_color": subject.get("key_color", "#00ff00"), "fit": "contain", "guide": gblob,
                       "placement": window}
             if layer.get("register", True):
-                rig_alpha = guide.render_mannequins(shot, f, size, [member["id"]], window=window).getchannel("A")
-                frozen["register"] = {"target": imaging.silhouette(rig_alpha), "k": float(layer.get("register_k", 1.0))}
+                frozen["register"] = {**self.register_target(shot, member, f, window, size),
+                                      "k": float(layer.get("register_k", 1.0))}
         elif job["type"] == "background":
             from . import guide
 
@@ -997,15 +1106,32 @@ class Studio:
             from . import framing
 
             W, H = shot["width"], shot["height"]
+            f = job.get("frame") or 0
+            cam = rig.camera_at(shot, f)
+            req = job["request"]
+            if req.get("mapped"):  # the plate keeps a level horizon; the mapping re-applies the camera's roll
+                cam = dict(req.get("view") or {**cam, "roll": 0.0})
             window = framing.frame_window(W, H, size)
-            ext = job["request"].get("extend")  # [left, top, right, bottom] as fractions of the frame, for pans
-            if ext:
+            ext = req.get("extend")  # [left, top, right, bottom] as fractions of the frame, for pans
+            if req.get("cover"):
+                window, size = self.plate_window(shot, cam, req["cover"])
+            elif ext:
                 box = framing.union(framing.rect_box(window),
                                     [-ext[0] * W, -ext[1] * H, W + ext[2] * W, H + ext[3] * H])
                 window, size = framing.fit_window(box, margin=0.0)
-            layout = guide.render_layout(shot, job.get("frame") or 0, size=size, window=window)
+            layout = guide.render_layout(shot, f, size=size, window=window, camera=cam)
             lblob = self.store.put_blob_image(layout)
             add(lblob, "LAYOUT GUIDE: the exact camera, horizon and block placement")
+            if req.get("mapped"):  # neighboring mapped plates seen through this plate's camera: paint a continuation
+                from . import compose
+
+                seen = compose.render_backdrop(self.store, shot, f, window, size, cam=cam, skip=(job["layer_id"],))
+                if seen is not None and seen.getbbox():
+                    add(self.store.put_blob_image(seen),
+                        "ALREADY PAINTED: the neighboring background plates, seen through this exact camera and canvas "
+                        "(black where nothing is painted yet). Continue them seamlessly: where this picture shows "
+                        "scenery, paint the same scenery in the same place (horizon, skyline, clouds, sun, light and "
+                        "colors), and extend it naturally into the black areas")
             if env:
                 for v, vv in env["views"].items():
                     add((vv.get("approved") or {}).get("blob"), f"Location reference “{env['name']}”, {v} view")
@@ -1023,10 +1149,13 @@ class Studio:
                     furnished.append(obj["name"])
             if style:
                 add((style["views"]["sample"].get("approved") or {}).get("blob"), "Art style reference (style only)")
-            prompt = prompts.background(shot, images, env, project, style, job["request"].get("direction", ""),
-                                        job["request"].get("note", ""), size, furnished)
+            prompt = prompts.background(shot, images, env, project, style, req.get("direction", ""),
+                                        req.get("note", ""), size, furnished,
+                                        camera=prompts.camera_words(cam, window, (W, H)))
             frozen = {"prompt": prompt, "images": images, "size": list(size), "cutout": False,
-                      "key_color": "#00ff00", "fit": "cover", "guide": lblob, "placement": window}
+                      "key_color": "#00ff00", "fit": "cover", "guide": lblob, "placement": window,
+                      "projection": {"camera": cam, "depth": req.get("depth"), "feather": self.PLATE_FEATHER}
+                      if req.get("mapped") else None}
         elif job["type"] == "prop":
             from . import framing, guide
 
@@ -1055,6 +1184,56 @@ class Studio:
         else:
             raise StudioError(f"unknown job type {job['type']}")
         return frozen
+
+    def register_target(self, shot: dict, member: dict, f: int, window, size) -> dict:
+        """What a drawing of `member` at frame f is conformed to: the mannequin's silhouette on the drawing's canvas
+        (its extent, plus whether the rig touches the floor) and its alpha mask as a blob."""
+        from . import guide, imaging
+
+        rig_alpha = guide.render_mannequins(shot, f, size, [member["id"]], window=window).getchannel("A")
+        target = imaging.silhouette(rig_alpha)
+        if target:
+            world = rig.solve(rig.evaluate(member["keys"], f), member["body"])
+            low = min(min(b["a"][1], b["b"][1]) - b["radius"] if b["kind"] == "bone" else b["center"][1] - max(b["radii"])
+                      for b in rig.bones(world, member["body"]))
+            target["grounded"] = low <= 0.08
+        return {"target": target, "mask": self.store.put_blob_image(rig_alpha)}
+
+    def reregister(self, shot_id: str, layer_id: str, by: str = "user") -> dict:
+        """Conform every approved drawing on a cel layer to the rig again, from its raw (unregistered) image: after
+        the registration method or the rig changed. The previous pixels stay in the drawing's history."""
+        from . import imaging
+
+        shot = self.shot(shot_id)
+        layer = self._layer(shot, layer_id)
+        member = self._cast(shot, layer["cast_id"])
+        done = []
+        for d in self.drawings(shot_id, layer_id):
+            job = self.store.get("jobs", d.get("approved_job") or "") if d.get("blob") else None
+            raw = ((job or {}).get("result") or {}).get("raw_blob")
+            frozen = (job or {}).get("frozen") or {}
+            if not raw or not self.store.has_blob(raw) or not frozen.get("placement"):
+                continue
+            reg = self.register_target(shot, member, d["frame"], frozen["placement"], frozen["size"])
+            with Image.open(self.store.blob_path(reg["mask"])) as m:
+                mask = m.convert("L")
+            with Image.open(self.store.blob_path(raw)) as r:
+                img = r.convert("RGBA")
+            out, info = imaging.register(img, reg["target"], float(layer.get("register_k", 1.0)), mask=mask)
+            x, y, w, h = frozen["placement"]
+            if info and info.get("pad"):
+                l, t, r_, b = info["pad"]
+                sx, sy = w / img.width, h / img.height
+                x, y, w, h = x - l * sx, y - t * sy, w + (l + r_) * sx, h + (t + b) * sy
+            with self.lock:
+                d = self._get("drawings", d["id"])
+                d["history"].append({"blob": d["blob"], "job": d.get("approved_job"), "placement": d.get("placement")})
+                d.update({"blob": self.store.put_blob_image(out), "placement": [x, y, w, h], "registration": info})
+                self.store.put("drawings", d)
+            done.append({"frame": d["frame"], "registration": info})
+        self.bus.publish("drawings.registered", f"Re-registered {len(done)} drawings on “{layer['name']}” to the rig",
+                         by, shot_id=shot_id, layer_id=layer_id)
+        return {"drawings": done}
 
     def cel_window(self, shot: dict, member: dict, f: int, onion=(), ends=()) -> tuple:
         """(window, canvas size) a drawing of `member` at frame f is generated on: a cut-out fitted around the

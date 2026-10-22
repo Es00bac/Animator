@@ -277,6 +277,7 @@ nav.tabs button.active { color: var(--text); border-bottom-color: var(--accent);
 .sp-refbody p { margin: 6px 0 0; }
 .sp-exportbox { display: grid; gap: 8px; }
 .sp-export-opts { display: flex; gap: 8px; flex-wrap: wrap; }
+.sp-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; }
 .sp-exports { display: grid; gap: 6px; }
 .sp-export { border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; display: grid; gap: 4px; background: var(--panel-2); font-size: 12px; }
 .sp-export-h { display: flex; justify-content: space-between; gap: 8px; }

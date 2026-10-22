@@ -140,8 +140,35 @@ def cel_drawing(subject: dict, shot: dict, frame: int, images: list, *, mode: st
     return "\n\n".join(lines)
 
 
+def camera_words(cam: dict, window, frame) -> str:
+    """Plain words for where a plate's camera points and how much of the world its canvas spans."""
+    import math
+
+    from . import rig
+
+    _r, _u, fwd = rig.camera_basis(cam)
+    pitch = math.degrees(math.asin(max(-1.0, min(1.0, fwd[1]))))
+    if pitch > 70:
+        look = "looks almost straight up into the sky"
+    elif pitch > 25:
+        look = f"is tilted steeply upward, {pitch:.0f}° above level"
+    elif pitch > 6:
+        look = f"is tilted slightly upward, {pitch:.0f}° above level"
+    elif pitch >= -6:
+        look = "is level with the ground"
+    else:
+        look = f"is tilted downward, {-pitch:.0f}° below level"
+    half = math.tan(math.radians(cam.get("fov", 35)) / 2)
+    W, H = frame
+    vfov = 2 * math.degrees(math.atan(half * window[3] / H))
+    hfov = 2 * math.degrees(math.atan(half * window[2] / H))
+    low = "a low camera close to the ground, " if cam["pos"][1] < 0.8 else ""
+    return (f"Camera: {low}{cam['pos'][1]:.1f} m above the ground; it {look}. The canvas spans about {hfov:.0f}° "
+            f"across and {vfov:.0f}° from top to bottom (rectilinear perspective, straight lines stay straight).")
+
+
 def background(shot: dict, images: list, env: dict | None, project=None, style=None, direction: str = "",
-               note: str = "", size=(1536, 1024), furnished=()) -> str:
+               note: str = "", size=(1536, 1024), furnished=(), camera: str = "") -> str:
     lines = [f"Paint the background plate for the shot \"{shot['name']}\"."]
     if env:
         lines.append(f"Location: {env['name']}. {env.get('description', '')}")
@@ -153,6 +180,8 @@ def background(shot: dict, images: list, env: dict | None, project=None, style=N
         "placement exactly, but paint finished scenery instead of the blocks and never draw the grid. Leave the "
         "space where characters will stand clear and believable. No people or animals."
     )
+    if camera:
+        lines.append(camera)
     if furnished:
         lines.append("These layout blocks stand for specific library designs shown in the attached images: "
                      + ", ".join(furnished) + ". Paint each one as its design, at that block's position, size and angle.")

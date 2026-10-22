@@ -22,6 +22,13 @@ Each message from the person starts with a bracketed `[Studio context: ...]` lin
   look_at to track a character, follow for a chase camera, roll for dutch angles that swing with the action. Keys blend, so a fixed
   key, a tracking key and a chase key can make one continuous move. Check the move by scrubbing `render_frame`
   (animatic shows the rig on every frame) before drawing anything.
+- When the staging camera itself turns far (tracking a leap overhead, whip pans), paint camera-mapped plates with
+  `paint_background` (mapped=true, cover=[first, last]) so the background stays put in the 3D world: one plate per
+  direction the camera faces (ahead, sky, behind...), each painted as a continuation of the approved ones. Stack the
+  sharpest, longest-held plates on top, feather only edges that overlap other plates, and set motion_blur 0.5.
+- Turn on carry for a cast member's cel layer (`layer_update`) so a held drawing travels, scales and spins with the rig
+  until the next drawing: slides, glides and drawings on twos then track the camera smoothly.
+- Stage with the base character, then `cast_update` the member to the composite (character in costume) before drawing.
 - Anime action is drawn on ones for the fastest moments (the flip, the impact) and on twos or threes elsewhere; smears,
   speed lines and impact frames (vector layers, flashes, shakes) sell speed more cheaply than extra drawings.
 

@@ -160,8 +160,9 @@ LAYER_FIELDS = {
     "parallax": NUM("How much the 2D camera moves this layer: 1 = with the stage, <1 far away, 0 = fixed to the screen"),
     "step": INT("Cel cadence: 1 ones, 2 twos, 3 threes", minimum=1, maximum=4),
     "fit": STR(enum=["cover", "contain", "none"]), "anchor": VEC("Pivot as fractions of the image [ax, ay]", 2),
-    "transform": OBJ("{base: {x, y, scale_x, scale_y, rotation, skew_x, skew_y, opacity}}: the resting transform (x, y are "
-                     "pixel offsets from the frame center); animate with layer_key"),
+    "transform": OBJ("{base: {x, y, scale_x, scale_y, rotation, skew_x, skew_y, opacity}, keys: {prop: [{f, v, ease}]}}: "
+                     "the resting transform (x, y are pixel offsets from the frame center) and, optionally, whole key "
+                     "tracks that replace those properties' keys (layer_key edits one key)"),
     "effects": ARR("{type:'shake', amplitude, frequency, start, end} (px, Hz, frames) or {type:'flash', f, frames, color}",
                    OBJ()),
     "cycle": OBJ("{start, end, until}: re-expose the drawings in [start, end) repeatedly from `end` until `until` "
@@ -172,6 +173,10 @@ LAYER_FIELDS = {
                   "font_size,align}, speedlines{cx,cy,count,inner,outer,width,color,seed}. keys animates numeric fields "
                   "{field:[{f,v,ease}]}; from/to limit visible frames; colors '#rrggbb' or null", OBJ()),
     "blob": STR("Still/background layers: blob id of a stored image"),
+    "carry": BOOL("Cel layers: move a held drawing along with the rig (pelvis and neck) until the next drawing, so a "
+                  "character on twos or threes still tracks the camera and travels smoothly (slides, glides, spins)"),
+    "motion_blur": NUM("Camera-mapped background layers: shutter as a fraction of a frame (0.5 is filmic) that smears "
+                       "the plate while the staging camera turns fast", minimum=0, maximum=2),
 }
 LAYER_BARE = {k: {a: b for a, b in v.items() if a != "description"} for k, v in LAYER_FIELDS.items()}  # no repeated prose
 OBJ_FIELDS = {"name": STR(), "shape": STR(enum=["box", "cylinder", "sphere"]), "pos": VEC("Base center, meters"),
@@ -379,6 +384,11 @@ tool("cast_add", "Put a character or composite in a shot; creates its mannequin 
      "floor point in meters (+X screen right, +Z toward the default camera), preset = starting pose (see pose_preset).",
      {"shot_id": SHOT, "asset_id": ASSET, "name": STR(), "pos": VEC(), "yaw": NUM(), "preset": STR(default="stand")},
      ["asset_id"], http=("POST", "/api/shots/{shot_id}/cast"))
+tool("cast_update", "Recast or rename a cast member, keeping all of its animation, its cel layer and drawings: e.g. stage "
+     "with the base character, then swap in the composite (character + outfit) before drawing. body {height_m, "
+     "head_scale, build} adjusts the mannequin.",
+     {"shot_id": SHOT, "cast_id": CAST, "asset_id": ASSET, "name": STR(), "body": OBJ()},
+     http=("PATCH", "/api/shots/{shot_id}/cast/{cast_id}"))
 tool("cast_remove", "Remove a cast member and its cel layer from a shot.", {"shot_id": SHOT, "cast_id": CAST},
      http=("DELETE", "/api/shots/{shot_id}/cast/{cast_id}"))
 tool("pose_set", "Create or edit the pose key at `frame`. Keys persist; between keys angles interpolate per component, shaped "
@@ -472,7 +482,7 @@ tool("layer_key_delete", "Delete a layer property key.",
 
 # Tools: drawing -----------------------------------------------------------------------------------------------------
 tool("draw_key", "Queue ONE key drawing for a cast member's cel layer at `frame` (the extreme poses of the action). The image "
-     "worker gets the character's approved sheet, the pose guide for that frame and camera, the previous approved drawing "
+     "worker gets the character's approved sheet, the pose guide for that frame and camera, the nearest approved drawing "
      "and the background plate. Costs one image; waits until the character's reference sheet is approved. render_guide the "
      "frame first and fix the pose if it does not read: drawings are expensive to redo.",
      {"shot_id": SHOT, "layer_id": LAYER, "frame": FRAME, "direction": DIRECTION}, ["frame"],
@@ -485,13 +495,24 @@ tool("plan_inbetweens", "Plan in-betweens between two key drawings (`start`, `en
      {"shot_id": SHOT, "layer_id": LAYER, "start": FRAME, "end": FRAME, "step": INT(minimum=1, maximum=4),
       "direction": DIRECTION}, ["start", "end"],
      http=("POST", "/api/shots/{shot_id}/layers/{layer_id}/inbetweens"))
-tool("paint_background", "Queue the background plate of a shot from the layout guide (staging camera and blocks) and the "
-     "environment's approved references. One image covering the frame plus a little overscan. For a camera move, "
-     "set extend = [left, top, right, bottom] in frame widths/heights to paint beyond the frame (e.g. [0, 0, 0.6, 0] "
-     "before panning right with camera_key pan_x). Reuse one plate across shots and pan over it.",
+tool("paint_background", "Queue a background plate from the layout guide (staging camera at `frame`, default 0, and the "
+     "blocks) and the environment's approved references. One image covering the frame plus a little overscan. For a 2D "
+     "camera move, set extend = [left, top, right, bottom] in frame widths/heights to paint beyond the frame (e.g. "
+     "[0, 0, 0.6, 0] before panning right with camera_key pan_x). When the STAGING camera itself turns (tracking, whip "
+     "pans, tilting up past a leaping character), paint camera-mapped plates instead: mapped=true pins the plate in the "
+     "3D world and every frame re-projects it through the staging camera; cover = [first, last] grows its canvas to "
+     "everything the camera sees over those frames. A camera that turns far needs several mapped plates (e.g. ahead, "
+     "sky, behind), each on its own layer via `name`; set layer motion_blur for fast turns. Reuse plates across shots.",
      {"shot_id": SHOT, "layer_id": STR("Background layer; default the first"), "environment_id": STR("Default: the shot's"),
       "direction": DIRECTION, "extend": {"type": "array", "items": {"type": "number"},
-                                         "description": "[left, top, right, bottom] extra coverage, fractions of the frame"}},
+                                         "description": "[left, top, right, bottom] extra coverage, fractions of the frame"},
+      "frame": FRAME, "mapped": BOOL("Pin the plate in the 3D world (camera-mapped)"),
+      "cover": VEC("[first, last] frames a mapped plate must cover", 2),
+      "depth": NUM("Mapped plates: meters from the plate's camera to its card (parallax for a travelling camera); "
+                   "default infinitely far"),
+      "name": STR("Paint onto a new background layer with this name"),
+      "view": OBJ("Mapped plates: {pos, target, fov} to paint through instead of the staging camera at `frame` "
+                  "(e.g. target straight above pos for a sky plate)")},
      http=("POST", "/api/shots/{shot_id}/background"), post=lambda r, a: _job(r))
 
 tool("draw_prop", "Queue a layout block's linked library item (furniture, prop, architecture; set object asset_id) as "

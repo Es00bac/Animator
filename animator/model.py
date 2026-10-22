@@ -176,6 +176,12 @@ def new_layer(kind: str, name: str, **extra) -> dict:
         # Cel layers: conform each new drawing to the rig's size and foot position (times register_k).
         "register": True,
         "register_k": 1.0,
+        # Cel layers: carry a held drawing along with the rig (its pelvis and neck) until the next drawing shows.
+        "carry": False,
+        # Background/image layers: {camera, depth} pins the plate in the 3D world (a camera-mapped plate), and
+        # motion_blur (a fraction of a frame) smears it while the staging camera turns.
+        "projection": None,
+        "motion_blur": 0.0,
         "shapes": [],    # vector layers
     }
     layer.update({k: v for k, v in extra.items() if v is not None})
