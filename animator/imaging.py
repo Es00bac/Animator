@@ -201,7 +201,10 @@ def register_best(img: Image.Image, candidates, k: float = 1.0):
             # of it (what set pieces leave visible) would shrink a whole drawn figure. Leave the drawing as drawn.
             return img, {"skipped": "the rig is cut off by the frame edge"}
         out, info = register(img, target, k, mask=mask)
-        score = info.get("iou", -1.0) if info and "skipped" not in info else -2.0  # the size that fits best, not just covers
+        # The overlap quality, penalized by how far the size correction is from 1:1 (the drawing is asked to match the
+        # guide's size): a whole drawn figure is not matched to a much smaller visible part, nor the reverse.
+        score = (info.get("iou", 0.0) - 0.5 * abs(math.log(max(1e-3, info.get("scale", 1.0))))) \
+            if info and "skipped" not in info else -9.0
         if best is None or score > best[0]:
             best = (score, out, info)
     if best is None:
