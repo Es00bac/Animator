@@ -10,7 +10,7 @@ import threading
 import numpy as np
 from PIL import Image
 
-from . import lights, model, prompts, rig, timing
+from . import lights, model, prompts, rig, scenes, timing
 from .config import DEFAULT_SETTINGS
 from .events import EventBus
 from .store import Store, new_id, now
@@ -85,7 +85,8 @@ class Studio:
         return self._get("assets", id)
 
     def shot(self, id: str) -> dict:
-        return self._get("shots", id)
+        """A shot as the studio works on it: a shot linked to a scene carries the scene's action in shot frames."""
+        return scenes.resolve(self.store, self._get("shots", id))
 
     def project(self, id: str) -> dict:
         return self._get("projects", id)
@@ -95,7 +96,7 @@ class Studio:
         self._why.value = why or ""
 
     def _save_shot(self, shot: dict, by: str, message: str, **data) -> dict:
-        self.store.put("shots", shot)
+        scenes.split(self.store, shot)  # a linked shot's action goes back to its scene
         why = getattr(self._why, "value", "") if by == "user" else ""
         self.bus.publish("shot.updated", message, by, shot_id=shot["id"], **({"why": why} if why else {}), **data)
         if by == "user":  # the person's own change: the director reads these at the start of its next turn
@@ -103,6 +104,141 @@ class Studio:
                                        "project_id": shot.get("project_id"), "message": message, "why": why,
                                        **{k: v for k, v in data.items() if k in ("layer_id", "cast_id", "f")}})
         return shot
+
+    # Scenes (one continuous action, several cameras, a cut list) -----------------------------------------------------
+    def scene(self, id: str) -> dict:
+        return self._get("scenes", id)
+
+    def list_scenes(self, project_id: str | None = None) -> list:
+        return self.store.list("scenes", project_id=project_id)
+
+    def create_scene(self, project_id: str, name: str, duration: int = 120, by: str = "user") -> dict:
+        """A new scene with one camera and one cut covering it all (which makes its first shot)."""
+        with self.lock:
+            p = self.project(project_id)
+            sc = scenes.new_scene(p, name, int(duration))
+            self.store.put("scenes", sc)
+        self.bus.publish("scene.created", f"Created scene “{sc['name']}”", by, scene_id=sc["id"], project_id=project_id)
+        self.set_cuts(sc["id"], sc["cuts"], by)
+        return self.scene(sc["id"])
+
+    def scene_from_shot(self, shot_id: str, by: str = "user") -> dict:
+        """Turn a shot into a scene: its cast, set, lights and environment become the scene's action, its staging camera
+        the scene's first camera; the shot stays (with its layers and drawings) as the scene's first cut."""
+        with self.lock:
+            shot = self._get("shots", shot_id)
+            if shot.get("scene"):
+                raise StudioError("this shot already belongs to a scene")
+            p = self.project(shot["project_id"])
+            sc = scenes.new_scene(p, shot["name"], int(shot["duration"]))
+            cam = sc["cameras"][0]
+            cam["keys"] = [dict(k) for k in shot["camera3d"]["keys"]]
+            sc.update({"cast": [{k: v for k, v in m.items() if k != "layer_id"} for m in shot.get("cast") or []],
+                       "objects": shot.get("objects") or [], "lights": shot.get("lights") or [],
+                       "environment_id": shot.get("environment_id"), "fps": shot.get("fps", 24),
+                       "width": shot.get("width", 1920), "height": shot.get("height", 1080)})
+            self.store.put("scenes", sc)
+            shot["cast_layers"] = {m["id"]: m["layer_id"] for m in shot.get("cast") or [] if m.get("layer_id")}
+            shot["scene"] = {"id": sc["id"], "camera_id": cam["id"], "start": 0}
+            for k in ("cast", "objects", "lights", "environment_id", "camera3d"):
+                shot.pop(k, None)
+            self.store.put("shots", shot)
+        self.bus.publish("scene.created", f"“{shot['name']}” is now a scene with one camera", by, scene_id=sc["id"],
+                         shot_id=shot_id)
+        return self.scene(sc["id"])
+
+    def update_scene(self, scene_id: str, changes: dict, by: str = "user") -> dict:
+        allowed = {"name", "duration"}
+        with self.lock:
+            sc = self.scene(scene_id)
+            for k, v in changes.items():
+                if k not in allowed:
+                    raise StudioError(f"cannot change {k} (cameras and cuts have their own calls)")
+                sc[k] = int(v) if k == "duration" else v
+            self.store.put("scenes", sc)
+        self.bus.publish("scene.updated", f"Updated scene “{sc['name']}”", by, scene_id=scene_id)
+        return sc
+
+    def add_camera(self, scene_id: str, name: str = "", copy_from: str | None = None, by: str = "user") -> dict:
+        """Another camera on the scene (keys copied from `copy_from`, or a default view)."""
+        with self.lock:
+            sc = self.scene(scene_id)
+            src = next((c for c in sc["cameras"] if c["id"] == copy_from), None)
+            letter = chr(ord("A") + len(sc["cameras"])) if len(sc["cameras"]) < 26 else str(len(sc["cameras"]) + 1)
+            cam = {"id": new_id("cam"), "name": name or f"Camera {letter}",
+                   "keys": [dict(k) for k in src["keys"]] if src else
+                   [{"f": 0, "pos": [3.0, 1.5, 5.0], "target": [0, 1.0, 0], "fov": 35, "ease": "ease_in_out"}]}
+            sc["cameras"].append(cam)
+            self.store.put("scenes", sc)
+        self.bus.publish("scene.updated", f"Added {cam['name']} to “{sc['name']}”", by, scene_id=scene_id,
+                         camera_id=cam["id"])
+        return cam
+
+    def set_scene_camera_key(self, scene_id: str, camera_id: str, f: int, pos=None, target=None, fov=None, roll=None,
+                             ease=None, by: str = "user") -> dict:
+        """Key one of the scene's cameras at scene frame f (every shot cut from that camera follows)."""
+        with self.lock:
+            sc = self.scene(scene_id)
+            cam = self._find(sc["cameras"], camera_id, "camera")
+            base = rig.camera_at({"camera3d": {"keys": cam["keys"]}, "cast": sc.get("cast") or []}, f)
+            key = {"f": int(f), "pos": [float(c) for c in (pos or base["pos"])],
+                   "target": [float(c) for c in (target or base["target"])],
+                   "fov": float(fov if fov is not None else base.get("fov", 35)),
+                   "roll": float(roll if roll is not None else base.get("roll", 0)),
+                   "ease": ease or next((k.get("ease") for k in cam["keys"] if k["f"] == int(f)), "ease_in_out")}
+            cam["keys"] = timing.upsert_key(cam["keys"], key)
+            self.store.put("scenes", sc)
+        self.bus.publish("scene.updated", f"Keyed {cam['name']} at scene frame {f}", by, scene_id=scene_id,
+                         camera_id=camera_id, f=int(f))
+        return cam
+
+    def set_cuts(self, scene_id: str, cuts: list, by: str = "user") -> dict:
+        """The scene's edit: [{camera_id, start, end}] in scene frames, in order, covering stretches of the scene. Each
+        cut is a shot (kept when a cut with the same camera and start exists, created otherwise, with a cel layer per
+        cast member); the project's shot order follows the cuts. Shots no longer cut are kept but leave the order."""
+        with self.lock:
+            sc = self.scene(scene_id)
+            cams = {c["id"] for c in sc["cameras"]}
+            norm = []
+            for c in cuts:
+                a, b = int(c["start"]), int(c["end"])
+                if c["camera_id"] not in cams:
+                    raise StudioError(f"no camera {c['camera_id']} in this scene")
+                if not 0 <= a < b <= sc["duration"]:
+                    raise StudioError(f"a cut must lie within the scene's 0..{sc['duration']} frames")
+                norm.append({"camera_id": c["camera_id"], "start": a, "end": b})
+            sc["cuts"] = norm
+            self.store.put("scenes", sc)
+            p = self.project(sc["project_id"])
+            existing = scenes.shots_of(self.store, scene_id)
+            used, order = set(), []
+            for i, c in enumerate(norm):
+                sh = next((x for x in existing if x["id"] not in used and x["scene"]["camera_id"] == c["camera_id"]
+                           and int(x["scene"]["start"]) == c["start"]), None)
+                cam = next(x for x in sc["cameras"] if x["id"] == c["camera_id"])
+                if sh is None:
+                    sh = model.new_shot(p, f"{sc['name']} · {i + 1} ({cam['name']})", "", c["end"] - c["start"])
+                    sh.update({"fps": sc["fps"], "width": sc["width"], "height": sc["height"]})
+                    for k in ("cast", "objects", "camera3d", "environment_id"):
+                        sh.pop(k, None)
+                    sh["layers"] = [model.new_layer("background", "Background", step=0)]
+                    sh["cast_layers"] = {}
+                    sh["scene"] = {"id": scene_id, "camera_id": c["camera_id"], "start": c["start"]}
+                else:
+                    sh["duration"] = c["end"] - c["start"]
+                    sh["scene"]["start"] = c["start"]
+                self.store.put("shots", sh)
+                used.add(sh["id"])
+                order.append(sh["id"])
+            scenes.sync_layers(self.store, sc)
+            old = [s for s in p["shots"] if s in {x["id"] for x in existing} or s in used]
+            at = min((p["shots"].index(s) for s in old if s in p["shots"]), default=len(p["shots"]))
+            rest = [s for s in p["shots"] if s not in old]
+            p["shots"] = rest[:at] + order + rest[at:]
+            self.store.put("projects", p)
+        self.bus.publish("scene.cuts", f"“{sc['name']}” cut into {len(norm)} shots", by, scene_id=scene_id,
+                         project_id=sc["project_id"])
+        return {"scene": self.scene(scene_id), "shots": order}
 
     def set_focus(self, project_id: str, shot_id: str | None, by: str = "user") -> dict:
         """The one shot of a project in production: the image queue only runs that shot's drawings and plates (library
@@ -259,6 +395,19 @@ class Studio:
                     v = self._check_body(v)
                 asset[k] = v
             self.store.put("assets", asset)
+            if "model" in changes or "markers" in changes:  # scenes hold the action of linked shots
+                for sc in self.store.list("scenes"):
+                    hit = False
+                    for o in sc.get("objects") or []:
+                        if "model" in changes and o.get("asset_id") == id:
+                            o["model"] = dict(asset["model"]) if asset.get("model") else None
+                            hit = True
+                    for m in sc.get("cast") or []:
+                        if "markers" in changes and m.get("asset_id") == id:
+                            m["markers"] = list(asset["markers"])
+                            hit = True
+                    if hit:
+                        self.store.put("scenes", sc)
             if "model" in changes:  # every layout block linked to this item shows the model
                 for shot in self.store.list("shots"):
                     hit = False

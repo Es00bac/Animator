@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, parse_qs, urlparse
 
-from . import config, rig
+from . import config, rig, scenes
 from .events import EventBus
 from .jobs import JobEngine
 from .store import Store, new_id
@@ -136,7 +136,7 @@ def _project_new(s, a, q, b, by):
 @route("GET", "/api/projects/{id}")
 def _project(s, a, q, b, by):
     p = s.project(a["id"])
-    p["shot_docs"] = [s.store.get("shots", i) for i in p["shots"]]
+    p["shot_docs"] = [scenes.resolve(s.store, s.store.get("shots", i)) for i in p["shots"]]
     return p
 
 
@@ -395,6 +395,49 @@ def _review(s, a, q, b, by):
 
 
 # Notes and agents -------------------------------------------------------------------------------
+@route("GET", "/api/projects/{id}/scenes")
+def _scenes(s, a, q, b, by):
+    return s.list_scenes(a["id"])
+
+
+@route("POST", "/api/projects/{id}/scenes")
+def _scene_new(s, a, q, b, by):
+    return s.create_scene(a["id"], b.get("name") or "Scene", int(b.get("duration") or 120), by)
+
+
+@route("POST", "/api/shots/{id}/to-scene")
+def _scene_from_shot(s, a, q, b, by):
+    return s.scene_from_shot(a["id"], by)
+
+
+@route("GET", "/api/scenes/{id}")
+def _scene(s, a, q, b, by):
+    sc = s.scene(a["id"])
+    return {**sc, "shots": [{"id": x["id"], "name": x["name"], **x["scene"], "duration": x["duration"]}
+                            for x in scenes.shots_of(s.store, a["id"])]}
+
+
+@route("PATCH", "/api/scenes/{id}")
+def _scene_patch(s, a, q, b, by):
+    return s.update_scene(a["id"], b, by)
+
+
+@route("POST", "/api/scenes/{id}/cameras")
+def _scene_cam(s, a, q, b, by):
+    return s.add_camera(a["id"], b.get("name") or "", b.get("copy_from"), by)
+
+
+@route("PUT", "/api/scenes/{id}/cameras/{cid}/keys")
+def _scene_cam_key(s, a, q, b, by):
+    return s.set_scene_camera_key(a["id"], a["cid"], int(b.get("f", 0)), b.get("pos"), b.get("target"), b.get("fov"),
+                                  b.get("roll"), b.get("ease"), by)
+
+
+@route("PUT", "/api/scenes/{id}/cuts")
+def _scene_cuts(s, a, q, b, by):
+    return s.set_cuts(a["id"], b.get("cuts") or [], by)
+
+
 @route("GET", "/api/actions")
 def _actions(s, a, q, b, by):
     return s.recent_actions(float(q.get("since") or 0), q.get("project"), _int(q, "limit", 60))
@@ -644,6 +687,8 @@ EDIT_SUFFIX = re.compile(r"^/api/shots/[^/]+(/cast(/[^/]+(/keys(/[^/]+)?|/preset
 
 
 def is_edit(method: str, path: str) -> bool:
+    if method in ("PUT", "PATCH") and re.match(r"^/api/scenes/[^/]+(/cuts|/cameras/[^/]+/keys)?$", path):
+        return True
     if method not in ("POST", "PUT", "PATCH", "DELETE") or not path.startswith("/api/shots/"):
         return False
     if method == "POST" and re.match(r"^/api/shots/[^/]+$", path):

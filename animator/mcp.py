@@ -363,18 +363,14 @@ tool("library_create", "Add a library item. Conventions: character = the BASE bo
       "style_id": STR("Style asset whose sample is a style reference"), "request_sheet": BOOL(),
       "base": STR("Characters: 'skivvies' (default) or 'dressed'", enum=["skivvies", "dressed"])}, ["kind", "name"],
      http=("POST", "/api/assets"))
-tool("library_model", "Build a 3D reference model of a library item (prop, furniture, creature) from its approved "
-     "views with Hi3D, in the background (cheapest settings; uses the person's Hi3D credits). Layout blocks linked to "
-     "the item then show the real shape at the block's size in every guide, so drawings match it. yaw turns the model "
-     "so its front faces the block's front.", {"asset_id": ASSET, "yaw": NUM("Degrees")}, ["asset_id"],
+tool("library_model", "Build a cheap 3D reference model of an item from its approved views (Hi3D); linked layout "
+     "blocks then show its shape in the guides.", {"asset_id": ASSET, "yaw": NUM("Degrees")}, ["asset_id"],
      http=("POST", "/api/assets/{asset_id}/model"))
 tool("library_update", "Change name, description, tags, style_id, key_color (chroma key, default #00ff00), body or markers. Approved "
      "images do not change; request_sheet again if the design changed.",
      {"asset_id": ASSET, "name": STR(), "description": STR(), "tags": ARR(items=STR()), "style_id": STR(),
       "key_color": STR(), "body": OBJ("Replaces the whole body (schema: library_create body)"),
-      "markers": ARR("Markers drawn on the guide mannequin so implants, accessories and marks stay in place on every "
-                     "frame: {name, joint, at: [x, y, z] meters in the joint's frame for a 1.7 m body (x = own left, "
-                     "y = along the bone, z = front), size, color}", OBJ())}, http=("PATCH", "/api/assets/{asset_id}"))
+      "markers": ARR("Guide markers {name, joint, at [x,y,z] m in the joint frame, size, color}", OBJ())}, http=("PATCH", "/api/assets/{asset_id}"))
 tool("request_sheet", "Queue reference-sheet views for an asset (all by default). The hero (first) view is drawn first; the "
      "others wait until it is approved and are drawn FROM it, so approve it first. Parents of composites/variants must be "
      "approved before. Approved references are the source of truth for every later drawing. One image per view.",
@@ -414,11 +410,8 @@ tool("shot_update", "Change name, action, duration (frames), fps, environment_id
      "({type, frames}; default cut).",
      {"shot_id": SHOT, "name": STR(), "action": STR(), "duration": INT(), "fps": INT(), "environment_id": STR(),
       "transition_in": OBJ(), "transition_out": OBJ(),
-      "lights": ARR("The shot's light rig, so every drawing and plate is lit the same way: {name, role: key|fill|rim|"
-                    "practical|ambient, color: #rrggbb, intensity 0..2, dir: [x,y,z] toward the light | pos: [x,y,z] of a "
-                    "lamp, keys: [{f, dir|pos|color|intensity}] for moving or flickering lights}", OBJ()),
-      "depth_sort": BOOL("Re-stack characters and set-piece cut-outs by camera depth on every frame (for a camera "
-                         "that turns around them or characters that pass in front of and behind set pieces)")}, http=("PATCH", "/api/shots/{shot_id}"), post=lambda r, a: _shot(r))
+      "lights": ARR("Light rig: {name, role key|fill|rim|practical|ambient, color, intensity, dir|pos, keys}", OBJ()),
+      "depth_sort": BOOL("Re-stack cast and set pieces by camera depth each frame")}, http=("PATCH", "/api/shots/{shot_id}"), post=lambda r, a: _shot(r))
 
 # Tools: cast and rig ------------------------------------------------------------------------------------------------
 tool("cast_add", "Put a character or composite in a shot; creates its mannequin pose track and cel layer. pos = [x, y, z] "
@@ -442,8 +435,7 @@ tool("pose_set", "Create or edit the pose key at `frame`. Keys persist; between 
       "root": OBJ("{pos: [x, y, z], yaw, pitch, roll}"), "expression": STR("Face for the drawing prompt (the mannequin has none), e.g. "
                                                             "'smiling', 'shouting'"),
       "ease": EASE, "replace": BOOL("Drop the evaluated pose; keep only the joints you give"),
-      "hands": OBJ("Finger poses: {l|r: shape} with shape one of " + ", ".join(rig.HAND_SHAPES) +
-                   ", or {shape, curl: [thumb, index, middle, ring, pinky] 0..1, spread 0..1}")},
+      "hands": OBJ("{l|r: shape or {shape, curl[5] 0..1, spread}}; shapes: " + ", ".join(rig.HAND_SHAPES))},
      ["frame"], http=("PUT", "/api/shots/{shot_id}/cast/{cast_id}/keys"), ren={"frame": "f"})
 tool("pose_preset", "Set the pose key at `frame` from a preset (replaces that key's joints, keeps root x/z, adjusts height). "
      "mirror swaps left/right (wave_right -> wave_left). Presets: " + PRESETS,
@@ -540,11 +532,9 @@ tool("layer_key_delete", "Delete a layer property key.",
      http=("DELETE", "/api/shots/{shot_id}/layers/{layer_id}/keys/{prop}/{frame}"), post=_layer_keys)
 
 # Tools: drawing -----------------------------------------------------------------------------------------------------
-tool("draw_key", "Queue ONE key drawing for a cast member's cel layer at `frame` (the extreme poses of the action). The image "
-     "worker gets the character's approved sheet, the pose guide for that frame and camera (and the pose from the side), "
-     "the nearest approved drawings before and after it and the background plate. Waits until the character's reference "
-     "sheet is approved. Draw keys in order: give `after` the frame of the previous key so this one is drawn from it "
-     "(never several keys guessed in parallel). render_guide the frame first and fix the pose if it does not read.",
+tool("draw_key", "Queue ONE key drawing on a cast member's cel layer at `frame`. The worker gets the sheet, pose guide "
+     "(plus side view, labeled copy, light study), neighbouring drawings and the plate. Give `after` the previous key's "
+     "frame so keys are drawn in order from each other. render_guide first.",
      {"shot_id": SHOT, "layer_id": LAYER, "frame": FRAME, "direction": DIRECTION,
       "after": ARR("Frames of drawings on this layer to wait for and draw from", INT())}, ["frame"],
      http=("POST", "/api/shots/{shot_id}/layers/{layer_id}/key-drawing"), ren={"frame": "f"}, post=lambda r, a: _job(r))
@@ -556,27 +546,35 @@ tool("plan_inbetweens", "Plan in-betweens between two key drawings (`start`, `en
      {"shot_id": SHOT, "layer_id": LAYER, "start": FRAME, "end": FRAME, "step": INT(minimum=1, maximum=4),
       "direction": DIRECTION, "frames": ARR("Explicit frames to draw instead of a cadence", INT())}, ["start", "end"],
      http=("POST", "/api/shots/{shot_id}/layers/{layer_id}/inbetweens"))
-tool("fill_motion", "Time a cast member's cel layer from its rig, the way an animator times a sheet: wherever the "
-     "shown drawing would stray more than `bound` (fraction of the figure height, default 0.03) from the rig's pose, "
-     "a drawing is planned (in-betweens between the drawings around it, midpoint first; before the first or after the "
-     "last drawing, one key at the run's end drawn from the neighbouring drawing, then in-betweens). Fast motion gets ones, slow motion twos or "
-     "threes, stillness holds; `every` (default 2) keeps all motion at least on twos. Run it after the keys are "
-     "approved, then shot_qa to confirm.",
+tool("fill_motion", "Time a cel layer from its rig: plan drawings wherever the shown drawing strays more than `bound` "
+     "(default 0.03 of figure height) from the rig; in-betweens midpoint first, keys at run ends drawn from neighbours. "
+     "`every` (default 2) keeps motion at least on twos. Then shot_qa.",
      {"shot_id": SHOT, "layer_id": LAYER, "bound": NUM(), "direction": DIRECTION,
       "every": INT("Longest hold while the rig moves (default 2)"), "key_every": INT("Extra keys this often in a run (default 0: only the run's end, drawn from its neighbour)")},
      ["shot_id", "layer_id"], http=("POST", "/api/shots/{shot_id}/layers/{layer_id}/fill"))
-tool("depth_order", "Stack the cast's cel layers and set-piece cut-outs by their distance from the staging camera at "
-     "`frame` (farthest first), as they stand in the 3D scene: the person behind the counter, the counter, the stools, "
-     "the person on a stool. Backgrounds stay below, effects above.",
+tool("scene_create", "Create a scene: one continuous action filmed by several cameras (starts with Camera A, one cut).",
+     {"project_id": STR("Project id"), "name": STR(), "duration": INT("Frames")}, ["project_id", "name"],
+     http=("POST", "/api/projects/{project_id}/scenes"))
+tool("scene_from_shot", "Turn a shot into a scene (its action and camera become the scene's; the shot is cut 1).",
+     {"shot_id": SHOT}, ["shot_id"], http=("POST", "/api/shots/{shot_id}/to-scene"))
+tool("scene_get", "A scene: action, cameras, cuts, shots.", {"scene_id": STR("Scene id")},
+     ["scene_id"], http=("GET", "/api/scenes/{scene_id}"))
+tool("camera_add", "Add a camera to a scene (optionally copying another's keys).",
+     {"scene_id": STR("Scene id"), "name": STR(), "copy_from": STR("Camera id to copy")}, ["scene_id"],
+     http=("POST", "/api/scenes/{scene_id}/cameras"))
+tool("scene_camera_key", "Key a scene camera at a scene frame.",
+     {"scene_id": STR("Scene id"), "camera_id": STR("Camera id"), "f": INT("Scene frame"),
+      "pos": ARR("[x, y, z]", NUM()), "target": ARR("[x, y, z]", NUM()), "fov": NUM(), "roll": NUM(), "ease": EASE},
+     ["scene_id", "camera_id", "f"], http=("PUT", "/api/scenes/{scene_id}/cameras/{camera_id}/keys"))
+tool("scene_cuts", "Set a scene's edit: [{camera_id, start, end}] scene frames in order; each cut is a shot.",
+     {"scene_id": STR("Scene id"), "cuts": ARR("Cuts", OBJ())}, ["scene_id", "cuts"],
+     http=("PUT", "/api/scenes/{scene_id}/cuts"))
+tool("depth_order", "Stack cast and set-piece layers by camera depth at `frame` (farthest first).",
      {"shot_id": SHOT, "frame": FRAME}, ["shot_id"], http=("POST", "/api/shots/{shot_id}/depth-order"))
-tool("part_layer", "Split a cast member into cels: a separately animated head layer (head, hair, face, neck) above "
-     "their layer, which becomes the body. Animate hair in the wind, blinks, glances and talking with small head "
-     "drawings over a held body drawing (fill_motion times each layer by its own part).",
+tool("part_layer", "Split a cast member: a separately animated head layer over their (body) layer.",
      {"shot_id": SHOT, "cast_id": STR("Cast member id"), "part": STR("head", enum=["head"])}, ["shot_id", "cast_id"],
      http=("POST", "/api/shots/{shot_id}/cast/{cast_id}/part-layer"))
-tool("clear_drawings", "Take drawings off a cast member's cel layer (all, or `frames`, except `keep`) after "
-     "re-animating it, so old poses do not show; pending jobs for them are cancelled and approved pictures stay on "
-     "their jobs.",
+tool("clear_drawings", "Remove drawings from a cel layer (all, `frames`, except `keep`) after re-animating it.",
      {"shot_id": SHOT, "layer_id": LAYER, "frames": ARR("Frames to remove (default all)", INT()),
       "keep": ARR("Frames to keep", INT())}, ["shot_id", "layer_id"],
      http=("POST", "/api/shots/{shot_id}/layers/{layer_id}/clear"))

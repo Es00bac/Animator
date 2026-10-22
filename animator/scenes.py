@@ -1,0 +1,140 @@
+"""Scenes: one continuous piece of action filmed by several cameras (docs/design.md "Scenes and cameras").
+
+A scene holds the action in scene frames: cast (with their pose keys), layout blocks, lights, environment and a list
+of cameras (each with staging-camera keys); a cut list picks which camera is live over which frames. A shot linked to a
+scene ({"scene": {"id", "camera_id", "start"}}) is the stretch [start, start + duration) of that scene through one
+camera: it keeps its own layers and drawings (they depend on the camera), and borrows everything else from the scene.
+
+`resolve` returns the shot as every other part of the studio expects it (cast keys, light keys and camera keys shifted
+into shot frames, each cast member's cel layer from the shot's cast_layers); `split` writes such a view back: the action
+to the scene (shifted back into scene frames), the shot's own fields to the shot. Unlinked shots pass through untouched.
+"""
+
+import copy
+
+from . import model
+from .store import new_id
+
+SCENE_FIELDS = ("cast", "objects", "lights", "environment_id")
+
+
+def new_scene(project: dict, name: str, duration: int) -> dict:
+    cam = {"id": new_id("cam"), "name": "Camera A",
+           "keys": [{"f": 0, "pos": [0, 1.4, 6.0], "target": [0, 1.0, 0], "fov": 35, "ease": "ease_in_out"}]}
+    return {"id": new_id("scn"), "project_id": project["id"], "name": name.strip() or "Scene",
+            "duration": int(duration), "fps": project.get("fps", 24), "width": project.get("width", 1920),
+            "height": project.get("height", 1080), "environment_id": None, "cast": [], "objects": [], "lights": [],
+            "cameras": [cam], "cuts": [{"camera_id": cam["id"], "start": 0, "end": int(duration)}]}
+
+
+def _shift_keys(keys, d):
+    out = []
+    for k in keys or []:
+        k = dict(k)
+        k["f"] = k["f"] + d
+        out.append(k)
+    return out
+
+
+def _shift_lights(lights, d):
+    out = []
+    for L in lights or []:
+        L = dict(L)
+        if L.get("keys"):
+            L["keys"] = _shift_keys(L["keys"], d)
+        out.append(L)
+    return out
+
+
+def link(shot: dict) -> dict | None:
+    return shot.get("scene") if shot else None
+
+
+def resolve(store, shot: dict | None) -> dict | None:
+    """The shot with its scene's action, in shot frames (a deep copy for linked shots; the shot itself otherwise)."""
+    ln = link(shot)
+    if not ln:
+        return shot
+    sc = store.get("scenes", ln["id"])
+    if not sc:
+        return shot
+    start = int(ln.get("start") or 0)
+    out = copy.deepcopy(shot)
+    layers = shot.get("cast_layers") or {}
+    out["cast"] = []
+    for m in sc.get("cast") or []:
+        m = copy.deepcopy(m)
+        m["keys"] = _shift_keys(m.get("keys"), -start)
+        m["layer_id"] = layers.get(m["id"])
+        out["cast"].append(m)
+    out["objects"] = copy.deepcopy(sc.get("objects") or [])
+    out["lights"] = _shift_lights(copy.deepcopy(sc.get("lights") or []), -start)
+    out["environment_id"] = sc.get("environment_id")
+    cam = next((c for c in sc.get("cameras") or [] if c["id"] == ln.get("camera_id")), None)
+    if cam:
+        out["camera3d"] = {"keys": _shift_keys(copy.deepcopy(cam["keys"]), -start)}
+    return out
+
+
+def split(store, view: dict) -> dict:
+    """Write a resolved view back: the action to its scene, the rest to the shot. Returns the stored shot document.
+    Every other shot of the scene gets a cel layer for any cast member it does not have yet."""
+    ln = link(view)
+    if not ln:
+        store.put("shots", view)
+        return view
+    sc = store.get("scenes", ln["id"])
+    if not sc:
+        store.put("shots", view)
+        return view
+    start = int(ln.get("start") or 0)
+    cast, cast_layers = [], {}
+    for m in view.get("cast") or []:
+        m = copy.deepcopy(m)
+        lid = m.pop("layer_id", None)
+        if lid:
+            cast_layers[m["id"]] = lid
+        m["keys"] = _shift_keys(m.get("keys"), start)
+        cast.append(m)
+    sc["cast"] = cast
+    sc["objects"] = copy.deepcopy(view.get("objects") or [])
+    sc["lights"] = _shift_lights(copy.deepcopy(view.get("lights") or []), start)
+    sc["environment_id"] = view.get("environment_id")
+    if view.get("camera3d"):
+        for c in sc.get("cameras") or []:
+            if c["id"] == ln.get("camera_id"):
+                c["keys"] = _shift_keys(copy.deepcopy(view["camera3d"]["keys"]), start)
+    store.put("scenes", sc)
+    shot = {k: copy.deepcopy(v) for k, v in view.items() if k not in SCENE_FIELDS and k != "camera3d"}
+    shot["cast_layers"] = cast_layers
+    store.put("shots", shot)
+    sync_layers(store, sc, skip=shot["id"])
+    return shot
+
+
+def sync_layers(store, scene: dict, skip: str | None = None):
+    """Each shot of the scene has one cel layer per cast member (created on demand) and none for removed members'
+    bookkeeping."""
+    members = {m["id"] for m in scene.get("cast") or []}
+    for sh in store.list("shots"):
+        ln = link(sh)
+        if not ln or ln.get("id") != scene["id"] or sh["id"] == skip:
+            continue
+        layers = sh.setdefault("cast_layers", {})
+        changed = False
+        for cid in [c for c in layers if c not in members]:  # a member removed from the scene: its layers go too
+            gone = layers.pop(cid)
+            sh["layers"] = [l for l in sh["layers"] if l["id"] != gone and l.get("cast_id") != cid]
+            changed = True
+        for m in scene.get("cast") or []:
+            if m["id"] not in layers:
+                layer = model.new_layer("cel", m["name"], cast_id=m["id"], fit="cover")
+                sh["layers"].append(layer)
+                layers[m["id"]] = layer["id"]
+                changed = True
+        if changed:
+            store.put("shots", sh)
+
+
+def shots_of(store, scene_id: str) -> list:
+    return [s for s in store.list("shots") if (link(s) or {}).get("id") == scene_id]

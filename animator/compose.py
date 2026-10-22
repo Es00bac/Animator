@@ -877,7 +877,9 @@ def export_project(store, project: dict, out_path, mode: str = "final", progress
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise ExportError("ffmpeg was not found; install it to export mp4 video")
-    shots = [s for s in (store.get("shots", i) for i in project.get("shots", [])) if s and int(s.get("duration") or 0) > 0]
+    from . import scenes
+    shots = [s for s in (scenes.resolve(store, store.get("shots", i)) for i in project.get("shots", []))
+             if s and int(s.get("duration") or 0) > 0]
     if not shots:
         raise ExportError("the project has no shots with frames to export")
     W, H = int(project.get("width", 1920)), int(project.get("height", 1080))

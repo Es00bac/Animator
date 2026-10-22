@@ -65,6 +65,8 @@ class Previews:
 
     # Previews -----------------------------------------------------------------------------------------
     def signature(self, shot: dict) -> str:
+        from . import scenes
+        shot = scenes.resolve(self.store, shot)
         drawings = sorted(f"{d['id']}:{d.get('blob')}:{d.get('placement')}"
                           for d in self.store.list("drawings", shot_id=shot["id"]))
         raw = json.dumps(shot, sort_keys=True, default=str) + "|".join(drawings)
@@ -118,7 +120,8 @@ class Previews:
 
     def _render(self, key: str):
         shot_id, _, kind = key.partition("~")
-        shot = self.store.get("shots", shot_id)
+        from . import scenes
+        shot = scenes.resolve(self.store, self.store.get("shots", shot_id))
         if not shot:
             return
         sig = self.signature(shot)

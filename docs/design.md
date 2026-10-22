@@ -57,6 +57,21 @@ references, so characters, clothes, props and places stay consistent across fram
    `inbetween`, `background`): `human`, `agent` or `auto`. Rejected images never become references
    or endpoints. Notes drive redraws.
 
+## Scenes and cameras (`scenes.py`)
+A **scene** is one continuous piece of action: `cast` (pose keys in scene frames), `objects`, `lights`,
+`environment_id`, `duration`, a list of `cameras` ({id, name, keys}: staging-camera keys in scene frames) and `cuts`
+([{camera_id, start, end}] in scene frames). A **shot linked to a scene** carries `scene: {id, camera_id, start}`, its
+own `duration`, `layers` and drawings, and `cast_layers` ({cast id: cel layer id}); it stores no cast, set, lights,
+environment or staging camera of its own.
+- `scenes.resolve(store, shot)` is the shot as everything else sees it: the scene's cast with keys shifted by `-start`
+  (each member's `layer_id` from `cast_layers`), objects, lights (keys shifted), environment, and `camera3d` = the linked
+  camera's keys shifted by `-start`. `Studio.shot()` and every reader of shots use it.
+- `scenes.split(store, view)` writes a resolved view back: the action to the scene (keys shifted by `+start`), the
+  camera keys to the linked camera, the rest to the shot; `sync_layers` gives every other shot of the scene a cel layer
+  for each new cast member and drops layers of removed members.
+- `set_cuts` makes one shot per cut (reusing a shot with the same camera and start), and the project's shot order follows
+  the cuts. Editing the action from any shot of a scene edits it for all of them.
+
 ## Coordinates and math (Python `compose.py` and the browser compositor must match)
 
 ### World and rig
