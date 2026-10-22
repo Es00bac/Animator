@@ -27,7 +27,8 @@ DEFAULT_SETTINGS = {
     # value leaves the choice to the user's own ~/.codex/config.toml.
     "codex_model": "gpt-6.1-sol",
     "codex_effort": "max",
-    "codex_command": "codex",
+    # ANIMATOR_CODEX lets tests and demos point the workers at tests/fake_codex.py.
+    "codex_command": os.environ.get("ANIMATOR_CODEX", "codex"),
     "image_workers": 1,          # parallel Codex image turns (each counts against plan limits)
     "queue_paused": False,
     # Director agents that operate the studio through MCP tools.

@@ -45,9 +45,9 @@ def reference_view(asset: dict, view: str, images: list, parents: list, project=
     lines = [f"Create one reference image for an animation production library: {asset['name']} ({kind})."]
     if kind == "character":
         lines.append(
-            "Draw the character's base body design wearing only plain, neutral, close-fitting gray underwear "
-            "(sports top and briefs or equivalent) so the body, proportions, skin, face and hair can be reused under "
-            "any outfit. No other clothing, shoes or accessories."
+            "Draw the character's base body design in a plain, neutral gray base layer: a fitted crew-neck tank top "
+            "and mid-thigh shorts, presented as a non-sexual model sheet, so the body, proportions, skin, face and "
+            "hair can be reused under any outfit. Bare feet. No other clothing, shoes or accessories."
         )
     if kind == "composite":
         names = ", ".join(f"{p['name']} ({p['kind']})" for p in parents)

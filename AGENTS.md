@@ -13,9 +13,9 @@ a browser interface (`web/`), an MCP server that lets Claude Code or Codex direc
   browser code is vanilla ES modules.
 
 ## Quota and safety
-- Every generated image counts against the person's ChatGPT plan; every director turn counts
-  against their Claude/ChatGPT plan. Tests must never start a model turn: use
-  `tests/fake_codex.py` and `tests/fake_claude.py`.
+- Codex image generation is included in the person's plan; director turns use their Claude or
+  ChatGPT plan. Tests must never start a model turn (speed, determinism): use
+  `tests/fake_codex.py` and `tests/fake_claude.py`. Start inspection servers with `--paused`.
 - Never read, copy or log credentials. Child processes drop `OPENAI_API_KEY`, `CODEX_API_KEY`,
   `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` so subscriptions, never API billing, are used.
 - Codex image workers get no shell, no sub-agents and refuse every approval request.

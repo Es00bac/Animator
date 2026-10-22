@@ -606,6 +606,9 @@ def build(data_dir: Path | None = None, worker_factory=None, start_engine: bool 
     store = Store(root)
     bus = EventBus(root / "events.jsonl")
     studio = Studio(store, bus)
+    if os.environ.get("ANIMATOR_PAUSED") == "1":
+        # Development and inspection runs: nothing queued may reach Codex until the person resumes.
+        studio.update_settings({"queue_paused": True}, "user")
     engine = JobEngine(studio, worker_factory)
     try:
         from .director import DirectorManager

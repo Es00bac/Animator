@@ -77,7 +77,7 @@ export async function mount(container, ctx) {
     const waiting = jobs('waiting');
     const jobRow = (j, detail) => el('div', { class: 'ag-job' }, el('div', { class: 'ag-jobmain' }, el('b', {}, j.title || j.type), detail),
       el('button', { class: 'sm ghost danger', title: 'Stop this drawing and remove it from the queue', onclick: () => cancel(j) }, 'Cancel'));
-    return section('Image queue (Codex draws every picture)', 'Each drawing is one Codex image request on your ChatGPT plan. More workers draw faster but use your image allowance faster.',
+    return section('Image queue (Codex draws every picture)', 'Each drawing is one Codex image request on your ChatGPT plan. More workers draw several pictures at once.',
       el('div', { class: 'ag-ctl' },
         el('button', { class: paused ? 'warn' : '', onclick: () => toggleQueue(paused) }, paused ? 'Resume queue' : 'Pause queue'),
         el('span', { class: 'ag-workers' }, 'Workers',

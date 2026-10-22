@@ -175,7 +175,12 @@ function wireTopbar() {
   }));
 }
 
-ctx.on('project', renderShots);
+ctx.on('project', (p) => {
+  renderShots();
+  const sel = $('#project-select');
+  if (p && ![...sel.options].some((o) => o.value === p.id)) renderProjects();
+  else sel.value = p?.id || '';
+});
 ctx.on('shot', renderShots);
 ctx.on('overview', renderQueue);
 

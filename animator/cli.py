@@ -30,6 +30,8 @@ def table(rows, headers):
 def cmd_serve(a):
     if a.data:
         os.environ["ANIMATOR_HOME"] = str(Path(a.data).expanduser())
+    if a.paused:
+        os.environ["ANIMATOR_PAUSED"] = "1"
     host, port = a.host or config.HOST, a.port or config.PORT
     os.environ["ANIMATOR_URL"] = f"http://{host}:{port}"  # director sessions reach this studio through it
     data = config.data_dir()
@@ -127,6 +129,8 @@ def main(argv=None) -> int:
     s.add_argument("--host")
     s.add_argument("--port", type=int)
     s.add_argument("--data", help="data directory (default $ANIMATOR_HOME or ~/.local/share/animator)")
+    s.add_argument("--paused", action="store_true",
+                   help="start with the image queue paused, so no queued job reaches Codex until you resume it")
     s.set_defaults(run=cmd_serve, local=True)
     sub.add_parser("mcp", help="MCP server on stdio for director agents").set_defaults(run=cmd_mcp, local=True)
     sub.add_parser("status", help="queue, library, agents").set_defaults(run=cmd_status)

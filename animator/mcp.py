@@ -26,9 +26,10 @@ GUIDE = Path(__file__).with_name("director_prompt.md")
 MAX_TEXT = 30_000
 INSTRUCTIONS = (
     "Animator is an agent-run animation studio and you are its director. Start with studio_overview, and read "
-    "studio_guide once if you have not been briefed. Narrate with `say` before each step. Images cost the person's "
-    "plan quota: prefer layer transforms, camera moves, holds and cycles to drawings, check poses with render_guide "
-    "before draw_key, and ask before queuing more than about 24 images. Approved references are the source of truth. "
+    "studio_guide once if you have not been briefed. Narrate with `say` before each step. Images are included in the "
+    "person's plan, but drawings take time, need review and can drift: prefer layer transforms, camera moves, holds and "
+    "cycles where they serve the shot, check poses with render_guide before draw_key, and say how many drawings you "
+    "will queue. Approved references are the source of truth. "
     "If job_approve is refused, the review policy reserves approval for the person: leave a note instead.")
 
 
@@ -288,8 +289,8 @@ tool("studio_overview", "Start here. Settings (review policy per image class, im
 tool("studio_guide", "The director's guide: workflow, cheap-motion rules, consistency, resource discipline, review manners. "
      "Read it once if you were not already briefed.", fn=lambda api, a: GUIDE.read_text("utf-8"), ro=True)
 tool("say", "Tell the person, in one or two plain sentences, what you are doing or just did ('Posing Bob's reach at frame "
-     "12'). They watch the activity feed, not your terminal. Narrate every meaningful step, before anything that costs "
-     "images, and whenever you need a decision from them.", {"message": STR(), "shot_id": SHOT, "frame": FRAME}, ["message"],
+     "12'). They watch the activity feed, not your terminal. Narrate every meaningful step, before you queue "
+     "drawings, and whenever you need a decision from them.", {"message": STR(), "shot_id": SHOT, "frame": FRAME}, ["message"],
      http=("POST", "/api/agents/say"), post=lambda r, a: "ok")
 tool("set_status", "Show your state on your chip in the interface: working, thinking, waiting (for the person) or idle, plus "
      "a short task phrase. Set working when you start and waiting/idle when you stop.",

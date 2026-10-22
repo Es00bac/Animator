@@ -1,0 +1,89 @@
+# Animator
+
+An agent-operated animation studio. You direct by conversation. **Claude** builds the library,
+stages each shot, rigs and animates a 3D mannequin, plans the drawings and reviews them.
+**Codex** (GPT-6.1 Sol through your ChatGPT plan) draws every picture. Approved pictures become
+the source of truth that every later drawing must follow, which keeps characters, clothes and
+places consistent from frame to frame.
+
+```sh
+python3 -m animator serve            # then open http://127.0.0.1:8765
+```
+
+Talk to the director in the **Director** tab, or open Claude Code in this folder (the project
+`.mcp.json` connects it to the studio) and talk to it there. Either way you watch the work happen
+live in the browser.
+
+## How a shot gets made
+
+1. **Library.** Describe a character. Codex draws the front view of their base body in a plain
+   gray base layer. Once you approve it, the side, back and ¾ bust are drawn *from* that approved
+   front. Outfits, accessories, props, furniture, architecture, environments and art styles get
+   their own sheets. **Dress** a character to make a composite such as *Bob in Uniform A*: it is
+   drawn from Bob's sheet plus the uniform's sheet, and becomes a reference itself. Make a
+   **variant** of an environment to return to a place with changes.
+2. **Staging.** Each shot has layout blocks (stand-ins for furniture and buildings), a staging
+   camera and a cast. Claude poses the mannequin at key frames using presets, a walk/run
+   generator and per-joint rotations. The **pose guide**, a render of that mannequin from the
+   shot camera, tells Codex exactly where every limb goes.
+3. **Keys, then in-betweens midpoint first.** Key drawings are made at the extremes. Between two
+   approved drawings the studio draws the middle frame first from both ends, plus the
+   onion-skinned guide, then splits each half again until the layer's cadence is filled (on ones,
+   twos or threes). A drawing never starts before both of its end drawings are approved.
+4. **Layers and cheap motion.** Background, character cels, vector effects and stills each have
+   their own frame rate, keyframed position/scale/rotation/skew/opacity, blend mode, shake and
+   flash effects, and cycles (blinks, walk loops). A 2D camera pans, zooms and rolls over them
+   with parallax (multiplane). The director uses these before asking for more drawings.
+5. **Review and notes.** New pictures wait in **Review** next to everything the model was given
+   (references, guide, end frames), with an A/B flip against the pose guide. Pin notes on the
+   frame (*good*, *fix*, *idea*, *question*); the director reads them and redraws.
+6. **Export** an MP4 or a PNG sequence, either as the finished frames or as an animatic in which
+   mannequins stand in for drawings that don't exist yet.
+
+## The interface
+
+| Area | What it shows |
+|---|---|
+| Top bar | Project and shot, live agent chips, queue summary, pause/resume, settings |
+| Library / Shot (left) | Asset cards with sheet progress and lineage; the shot, cast, layer and camera inspector |
+| Composite (centre) | Live layered playback, animatic/final, onion skin, safe areas, click-to-pin notes |
+| Rig & staging (centre) | The mannequin through the shot camera or an orbit view, onion skin, joint and preset editing, layout blocks |
+| Reference sheet (centre) | Every view of the selected asset, version history and *what was sent to the model* |
+| Director / Activity / Review / Notes / Agents (right) | The conversation; a live feed of every action by every agent; the review queue; notes; agent and queue management |
+| Timeline (bottom) | Transport and a dope sheet: one row per layer, each frame coloured by its drawing's status, pose and transform keys, note markers |
+
+## Who may approve what
+
+**Settings → Review policy** sets, for each class (references, key drawings, in-betweens,
+backgrounds), whether approval needs **you**, can come from an **agent**, or is **automatic**.
+By default only in-betweens may be agent-approved. Agents cannot change limits, models or the
+policy.
+
+## Agents and accounts
+
+- Image workers run `codex app-server` with your ChatGPT sign-in, the model `gpt-6.1-sol` at
+  `max` effort (changeable in Settings) and no shell or sub-agents. API-key variables are removed
+  from every child process, so nothing is ever billed to an API account.
+- Directors run `claude -p` (or `codex exec`) on your subscription. They can use only the studio's
+  MCP tools: no shell, no file access, no web.
+- See [docs/agents.md](docs/agents.md) to direct from Claude Code or Codex in a terminal, and
+  [docs/design.md](docs/design.md) for the production model and the compositing math.
+
+## Data
+
+Everything lives in `~/.local/share/animator/` (or `$ANIMATOR_HOME`): `studio.db` (SQLite
+documents), `blobs/` (immutable, content-addressed PNGs), `exports/`, and `events.jsonl` (the
+activity log). Start with `--paused` to inspect a studio without starting any queued drawings.
+
+## Command line
+
+```sh
+python3 -m animator serve [--port N] [--data DIR] [--paused]
+python3 -m animator status | assets [kind] | jobs [status]
+python3 -m animator approve JOB | reject JOB [note]
+python3 -m animator export SHOT [--format mp4|png] [--mode final|animatic]
+python3 -m unittest discover -s tests -v      # offline: fake Codex and Claude, no model turns
+```
+
+Requirements, all from Portage: Python 3 with numpy and Pillow, ffmpeg, the Codex CLI and Claude
+Code. The browser code is plain ES modules with no external libraries.
