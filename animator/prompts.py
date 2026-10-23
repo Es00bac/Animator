@@ -124,17 +124,23 @@ PART_RULE = {
              "neck must join that body exactly, with the same size, line and color. No shoulders, arms or body."),
     "body": ("SPLIT CEL: draw the character WITHOUT the head: the body, arms, legs, clothes and the neck up to the "
              "collar only. The head (with hair) is drawn on a separate layer and placed on top."),
-    # Face parts (docs/design.md "Face layers"): a small patch laid over the held head drawing; {shape} / {looks} say what it shows.
-    "mouth": ("SPLIT CEL: draw ONLY the mouth of the character, in the shape {shape}, on a small patch of the skin around "
-              "it: the same skin tone, line weight and shading as the head drawing (attached, placed on this canvas), big "
-              "enough to cover the mouth that drawing already has, its edge soft and plain, without an outline. Nothing "
-              "else: no nose, eyes, cheeks, chin outline or hair. The patch sits where the mannequin's mouth is, and the "
-              "studio lays it over the head drawing."),
-    "eyes": ("SPLIT CEL: draw ONLY the eyes and brows of the character, {looks}, on a small patch of the skin around them: "
-             "the same skin tone, line weight and shading as the head drawing (attached, placed on this canvas), big enough "
-             "to cover the eyes and brows that drawing already has, its edge soft and plain, without an outline. Nothing "
-             "else: no nose, mouth, ears, face outline or hair. The patch sits where the mannequin's eyes are, and the "
-             "studio lays it over the head drawing."),
+    # Face parts (docs/design.md "Face layers"): a small patch of the held head drawing, laid back over it; {shape} / {looks} say what
+    # the feature shows. Everything else on the patch is that drawing's own, so that the patch blends in.
+    "mouth": ("SPLIT CEL: draw ONLY the mouth of the character, in the shape {shape}, as a small PATCH OF THE HEAD DRAWING "
+              "(attached, placed on this canvas): around the mouth the patch must reproduce exactly what that drawing shows "
+              "there, the same skin tone and shading, the cheek and chin lines and shadows, and any hair strands that cross "
+              "the lower face, each in the same place, at the same size and in the same color, so that laid over the head "
+              "drawing it blends in without a seam. Only the mouth itself changes: draw it big enough to cover the mouth "
+              "that drawing already has, the patch's edge soft and plain, without an outline. No nose, eyes, ears or any "
+              "other change. The patch sits where the mannequin's mouth is, and the studio lays it over the head drawing."),
+    "eyes": ("SPLIT CEL: draw ONLY the eyes and brows of the character, {looks}, as a small PATCH OF THE HEAD DRAWING "
+             "(attached, placed on this canvas): around the eyes and brows the patch must reproduce exactly what that drawing "
+             "shows there, the same skin tone and shading, the lids', nose bridge's and cheeks' lines and shadows, and any hair "
+             "strands that cross the brows or the cheeks, each in the same place, at the same size and in the same color, so "
+             "that laid over the head drawing it blends in without a seam. Only the eyes and brows themselves change: draw "
+             "them big enough to cover those that drawing already has, the patch's edge soft and plain, without an outline. "
+             "No mouth, ears or any other change. The patch sits where the mannequin's eyes are, and the studio lays it over "
+             "the head drawing."),
 }
 # What a head or whole-figure drawing is told when its eyes and/or mouth are drawn on cels of their own (laid over it).
 LAYERED_FACE = {
@@ -250,8 +256,9 @@ def face_drawing(subject: dict, shot: dict, frame: int, images: list, *, part: s
         looks = "shut in a blink (the lids closed, a curved lash line each, brows as the expression has them)" if shut else \
             "open, looking the way the head faces (the pupils centered)"
     lines = [f"Draw the {name} drawing of {subject['name']} for frame {frame} ({seconds:.2f} s) of the shot \"{shot['name']}\": "
-             "a small cut-out layer that the studio lays over the character's held head drawing, so that this one drawing "
-             f"serves every frame that wants the same {'mouth shape' if part == 'mouth' else 'eyes'}.",
+             f"a small cut-out patch of the character's held head drawing, with only the {name} redrawn, that the studio lays "
+             f"back over it, so that this one drawing serves every frame that wants the same "
+             f"{'mouth shape' if part == 'mouth' else 'eyes'} on that head drawing.",
              part_rule(part, shape=shape, looks=looks)]
     if shot.get("action"):
         lines.append(f"What happens in this shot: {shot['action']}")

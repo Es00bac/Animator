@@ -45,7 +45,7 @@ IMAGE_KINDS = [
     ("style", r"Art style reference", "Art style",
      "A sample of the project's look (line, colour and shading). Only the style is meant to be copied.", False),
     ("part", r"The character's (?P<part>\w+) drawing on its own layer \(frame (?P<f>\d+)\)", "The {part} drawing, frame {f}",
-     "This character is drawn in layers. This is another layer's drawing, placed on this canvas: a new head or body has to join it; a mouth or eyes drawing is laid over it.", False),
+     "This character is drawn in layers. This is another layer's drawing, placed on this canvas: a new head or body has to join it; a mouth or eyes drawing is a patch of it, copied exactly except for the feature that changes.", False),
     ("expressions", r"EXPRESSION SHEET of (?P<who>.+?):", "Expression sheet",
      "The approved faces of {who} in each expression, so the face drawn here has the mood the frame asks for.", False),
     ("mouths", r"MOUTH SHAPES of (?P<who>.+?) \(", "Mouth shapes",

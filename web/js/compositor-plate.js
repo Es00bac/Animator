@@ -1,7 +1,7 @@
 // Camera-mapped plates and carry for the browser compositor: the math of docs/design.md ("Camera-mapped plates",
 // "Carry") exactly as animator/compose.py has it (plate_homography, _sees_plate, _blur_times, feather_bands,
 // carry_matrix). 3x3 matrices are row-major arrays of 9; the carry matrix is a canvas affine [a, b, c, d, e, f].
-import { cameraAt, cameraBasis, project, evaluatePose, solve, focalPx, objectsAt, blockMatrix, faceAt, faceSimilarity } from './rig3d.js';
+import { cameraAt, cameraBasis, project, evaluatePose, solve, focalPx, objectsAt, blockMatrix, faceAt, faceSimilarity, exposure } from './rig3d.js';
 
 const mul3 = (a, b) => {
   const o = new Array(9);
@@ -188,11 +188,52 @@ export function carryMatrix(rig, shot, member, d, f, W, H) {
 }
 
 // compose.face_matrix: the similarity (a canvas affine [a, b, c, d, e, f]) that carries a face part (eyes, mouth) drawn for frame d to
-// frame f: from the part's face frame at d onto its face frame at f (rig3d.js faceSimilarity), so one drawing follows the head as it
-// moves, rolls and nears the lens. Returns null when the part is behind the camera at d or f.
+// frame f by the rig's head alone: from the part's face frame at d onto its face frame at f (rig3d.js faceSimilarity). Returns null
+// when the part is behind the camera at d or f. (A part with a head or whole-figure layer under it is placed by faceGlue.)
 export function faceMatrix(rig, shot, member, part, d, f, W, H) {
   const a = faceAt(rig, shot, member, part, d, W, H), b = faceAt(rig, shot, member, part, f, W, H);
   return a && b ? faceSimilarity(a.frame, b.frame) : null;
+}
+
+// Canvas affines [a, b, c, d, e, f]: the product p . q (q first) and the inverse.
+const IDENT = [1, 0, 0, 1, 0, 0];
+const mulA = (p, q) => [p[0] * q[0] + p[2] * q[1], p[1] * q[0] + p[3] * q[1], p[0] * q[2] + p[2] * q[3], p[1] * q[2] + p[3] * q[3],
+  p[0] * q[4] + p[2] * q[5] + p[4], p[1] * q[4] + p[3] * q[5] + p[5]];
+function invA(m) {
+  const det = m[0] * m[3] - m[1] * m[2], a = m[3] / det, b = -m[1] / det, c = -m[2] / det, d = m[0] / det;
+  return [a, b, c, d, -(a * m[4] + c * m[5]), -(b * m[4] + d * m[5])];
+}
+
+// compose.face_glue: where a face part's drawing goes at frame f, glued to the base drawing (the head layer's, else the whole figure's)
+// that shows, not to the rig's head. h(x) is the frame of the base drawing shown at x (`hf` = h(f); `on` = h(d), the drawing the part was
+// drawn on), C(h -> x) the transform that drawing gets at x (carryMatrix when the base layer carries, else the identity), FS the rig's face
+// similarity between the face frames of two frames:  M(f) = C(h(f) -> f) . FS(face(h(d)) -> face(h(f))) . C(h(d) -> d)^-1.
+// FS is the identity when h(f) = h(d): a head drawing that holds keeps the part where it was drawn on it. With no base drawing (null for
+// `hf`, or for `on`) the rig's head stands in for it. Returns a canvas affine, or null when the part is behind the camera.
+export function faceGlue(rig, shot, member, part, base, on, hf, d, f, W, H) {
+  const ho = on == null ? d : on, hx = hf == null ? f : hf, carries = !!(base && base.carry);
+  const carried = (h, x) => (!carries || h === x ? IDENT : carryMatrix(rig, shot, member, h, x, W, H) || IDENT);
+  let FS = IDENT;
+  if (ho !== hx) {
+    const a = faceAt(rig, shot, member, part, ho, W, H), b = faceAt(rig, shot, member, part, hx, W, H);
+    if (!a || !b) return null;
+    FS = faceSimilarity(a.frame, b.frame);
+  }
+  return mulA(mulA(carried(hx, f), FS), invA(carried(ho, d)));
+}
+
+// compose.face_stand: what a face layer's drawing (made for frame d, on the base drawing of frame `on`, else the one that shows at d) does at frame f: null when the
+// face is turned away from the lens (as the base drawing that shows has it, else as the rig's head); else {hf, matrix, clip}: the frame of the
+// base drawing that shows, the glue, and the base layer the part is cut to (null when no drawing of it shows, it is hidden, or in the animatic
+// where the mannequin stands in for a base drawing that strays from the rig). bframes: the sorted frames of the base layer with pixels.
+export function faceStand(rig, shot, member, layer, base, bframes, d, on, f, W, H, animatic) {
+  let hf = base ? exposure(bframes, f, base.cycle) : null;
+  if (on == null && base) on = exposure(bframes, d, base.cycle);   // a drawing that does not say what it was drawn on: what shows at d
+  if (hf != null && animatic && hf !== f && base.cast_id && isStale(rig, shot, member, base, hf, f, W, H)) hf = null;
+  const v = faceAt(rig, shot, member, layer.part, hf == null ? f : hf, W, H);
+  if (!v || v.seen < rig.face.seen) return null;
+  const matrix = faceGlue(rig, shot, member, layer.part, base, on, hf, d, f, W, H);
+  return matrix ? { hf, matrix, clip: hf != null && base.visible !== false ? base : null } : null;
 }
 
 // compose._stale: a held drawing whose joints (carried to f) stray from the rig's by more than STALE_POSE of the height

@@ -324,9 +324,9 @@ export function project(cam, p, W, H, basis = cameraBasis(cam)) {
 
 export const focalPx = (cam, H) => (H / 2) / Math.tan(rad(cam.fov ?? 35) / 2);
 
-// Face parts (docs/design.md "Face layers"): the eyes (with the brows) and the mouth are small flat drawings that sit on the head
-// drawing and are placed on every frame by the 2D similarity from the part's face frame at the frame it was drawn for to its face
-// frame now. The same steps as animator/rig.py face_geometry / face_view / face_similarity; the constants come from /api/rig
+// Face parts (docs/design.md "Face layers"): the eyes (with the brows) and the mouth are small flat patches of the head drawing,
+// glued to the head drawing that shows (compositor-plate.js faceGlue); the 2D similarity from one face frame to another is the
+// step that takes a part to the face of a new head drawing. The same steps as animator/rig.py face_geometry / face_view / face_similarity; the constants come from /api/rig
 // (rig.face), so there is one copy of them.
 // AGENT-CONTRACT: change this and rig.py together (tests/test_face_layers.py runs both under node).
 export const isFacePart = (part) => part === 'eyes' || part === 'mouth';   // (rig.face.parts)

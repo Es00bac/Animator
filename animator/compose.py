@@ -33,7 +33,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageColor
 
-from . import guide, rig, timing, vector
+from . import faces, guide, rig, timing, vector
 from .model import CAMERA2D_PROPS, LAYER_PROPS
 
 FACE_PARTS = rig.FACE_PARTS   # (render_frame has a parameter that hides the module `rig`)
@@ -271,16 +271,65 @@ def carry_matrix(shot: dict, member: dict, d: float, f: float):
 
 
 def face_matrix(shot: dict, member: dict, part: str, d: float, f: float):
-    """Similarity (3x3, shot-frame pixels) that carries a face part (rig.FACE_PARTS: eyes, mouth) drawn for frame d to frame f:
-    from the part's face frame at d onto its face frame at f (rig.face_similarity: the anchor on the head, the pixels per
-    meter there and the head's roll), so one drawing follows the head as it moves, rolls and nears the lens. None when the
-    part is behind the camera at d or f. The faces of a character that turns past rig.FACE_YAW / FACE_PITCH need a drawing
-    of their own (faces.needed); this does not foreshorten a flat drawing."""
+    """Similarity (3x3, shot-frame pixels) that carries a face part (rig.FACE_PARTS: eyes, mouth) drawn for frame d to frame f
+    by the rig's head alone: from the part's face frame at d onto its face frame at f (rig.face_similarity: the anchor on the
+    head, the pixels per meter there and the head's roll). None when the part is behind the camera at d or f. This is the
+    head layer's absence: with a head (or whole-figure) layer the part is glued to the drawing that shows (face_glue)."""
     W, H = int(shot.get("width", 1920)), int(shot.get("height", 1080))
     a, b = rig.face_at(shot, member, part, d, W, H), rig.face_at(shot, member, part, f, W, H)
     if a is None or b is None:
         return None
     return np.array(rig.face_similarity(a["frame"], b["frame"]), float)
+
+
+def face_glue(shot: dict, member: dict, part: str, base, on, hf, d: float, f: float):
+    """Where a face part's drawing goes at frame f, as a similarity (3x3, shot-frame pixels) from where it was drawn: glued to the
+    base drawing (the head layer's, else the whole figure's) that shows, not to the rig's head. With
+        h(x) the frame of the base drawing shown at x (`hf` is h(f); `on` is h(d), the drawing the part was drawn on),
+        C(h -> x) the transform that drawing gets at x (carry_matrix when the base layer carries, else the identity),
+        FS the rig's face similarity (rig.face_similarity) between the face frames of two frames,
+    M(f) = C(h(f) -> f) . FS(face(h(d)) -> face(h(f))) . C(h(d) -> d)^-1.
+    FS is the identity when h(f) = h(d): a head drawing that holds keeps the part where it was drawn on it (moved only as
+    the layer carries it), whatever the rig's head does; a new head drawing takes the part to its face. With no base drawing
+    (None for `hf`, or for `on`) the rig's head stands in for it: h(f) = f, h(d) = d. None when the part is behind the camera at
+    either of the two head frames."""
+    W, H = int(shot.get("width", 1920)), int(shot.get("height", 1080))
+    ho, hx = d if on is None else on, f if hf is None else hf
+    carries = base is not None and bool(base.get("carry"))
+
+    def carried(h, x):
+        if not carries or h == x:
+            return np.eye(3)
+        C = carry_matrix(shot, member, h, x)
+        return np.eye(3) if C is None else C
+    FS = np.eye(3)
+    if ho != hx:
+        a, b = rig.face_at(shot, member, part, ho, W, H), rig.face_at(shot, member, part, hx, W, H)
+        if a is None or b is None:
+            return None
+        FS = np.array(rig.face_similarity(a["frame"], b["frame"]), float)
+    return carried(hx, f) @ FS @ np.linalg.inv(carried(ho, d))
+
+
+def face_stand(shot: dict, member: dict, layer: dict, base, bframes, d: float, on, f: float, animatic: bool = False, cache=None):
+    """What a face layer's drawing (made for frame d, on the base drawing of frame `on`, else the one that shows at d) does at frame f: None when the face is
+    turned away from the lens (not seen on the base drawing that shows, or on the rig's head where none does); else
+    (hf, matrix, clip): the frame of the base drawing that shows, the face_glue matrix, and the base layer the part is clipped to
+    (None when no drawing of it shows, it is hidden, or in the animatic, where the mannequin stands in for a base drawing that
+    is too far from the rig). bframes: the sorted frames of the base layer that have pixels."""
+    W, H = int(shot.get("width", 1920)), int(shot.get("height", 1080))
+    hf = None if base is None else timing.exposure(bframes, f, base.get("cycle"))
+    if on is None and base is not None:
+        on = timing.exposure(bframes, d, base.get("cycle"))   # a drawing that does not say what it was drawn on: what shows at d
+    if hf is not None and animatic and hf != f and base.get("cast_id") and _stale(shot, base, hf, f, cache):
+        hf = None   # the animatic shows the mannequin there, and the part follows the mannequin
+    v = rig.face_at(shot, member, layer["part"], f if hf is None else hf, W, H)
+    if v is None or v["seen"] < rig.FACE_SEEN:
+        return None
+    M = face_glue(shot, member, layer["part"], base, on, hf, d, f)
+    if M is None:
+        return None
+    return hf, M, (base if hf is not None and base.get("visible", True) else None)
 
 
 def block_grid(shot: dict, objects: list, f: float, ow: int, oh: int, grow: float = 0.0, window=None):
@@ -388,14 +437,17 @@ def _drawings(store, shot_id: str, layer_id: str, cache):
     return result
 
 
-def _made_for(store, shot_id: str, layer_id: str, cache):
-    """{frame: made_for} for the drawings of a face layer that show a picture made for another frame (a mouth shape drawn once
-    and used again): the frame whose face frame the picture is carried from."""
-    key = ("made_for", shot_id, layer_id)
+def _face_notes(store, shot_id: str, layer_id: str, cache):
+    """{frame: (made_for, on)} for the drawings of a face layer: the frame each picture was drawn for (a mouth shape drawn once and
+    used again shows a picture made for another frame) and the frame of the base drawing it was drawn on (None when not said)."""
+    key = ("face_notes", shot_id, layer_id)
     if cache is not None and key in cache:
         return cache[key]
-    out = {int(d["frame"]): int(d["made_for"]) for d in store.list("drawings", shot_id=shot_id, layer_id=layer_id)
-           if d.get("blob") and d.get("made_for") is not None and int(d["made_for"]) != int(d["frame"])}
+    out = {}
+    for d in store.list("drawings", shot_id=shot_id, layer_id=layer_id):
+        if d.get("blob"):
+            on = (d.get("face") or {}).get("on")
+            out[int(d["frame"])] = (int(d["frame"]) if d.get("made_for") is None else int(d["made_for"]), None if on is None else int(on))
     if cache is not None:
         cache[key] = out
     return out
@@ -491,18 +543,21 @@ def _source(store, shot, layer, f, mode, scale, cache):
     if kind == "cel":
         frames, blobs = _drawings(store, shot.get("id"), layer["id"], cache)
         shown = timing.exposure(frames, f, layer.get("cycle"))
-        if layer.get("part") in rig.FACE_PARTS and layer.get("cast_id"):   # eyes or mouth laid on the head (never a stand-in)
+        if layer.get("part") in FACE_PARTS and layer.get("cast_id"):   # eyes or mouth laid on the head (never a stand-in)
             member = next((c for c in shot.get("cast") or [] if c["id"] == layer["cast_id"]), None)
-            v = rig.face_at(shot, member, layer["part"], f, W, H) if member and shown is not None else None
-            if v is None or v["seen"] < rig.FACE_SEEN:
-                return None                      # nothing drawn, or the face is turned away from the lens
+            if member is None or shown is None:
+                return None                      # nothing drawn
+            base = faces.base_layer(shot, layer)
+            bframes = _drawings(store, shot.get("id"), base["id"], cache)[0] if base is not None else []
+            made, on = _face_notes(store, shot.get("id"), layer["id"], cache).get(shown, (shown, None))
+            glued = face_stand(shot, member, layer, base, bframes, made, on, f, animatic, cache)
+            if glued is None:
+                return None                      # the face is turned away from the lens
             blob, rect = blobs[shown]
             img = _blob_image(store, blob)
             src = placed(img, rect) if rect else plain(img)
-            made = _made_for(store, shot.get("id"), layer["id"], cache).get(shown, shown)
-            if src and rect and made != f:       # a drawing made for another frame rides along with the head
-                C = face_matrix(shot, member, layer["part"], made, f)
-                src = (*src, C) if C is not None else None
+            if src and rect:                     # glued to the base drawing that shows, and cut to its outline
+                src = (*src, glued[1], glued[2])
             return src
         if shown is not None and animatic and shown != f and layer.get("cast_id") and \
                 _stale(shot, layer, shown, f, cache):
@@ -658,6 +713,20 @@ def _warp(img: Image.Image, m: np.ndarray, ow: int, oh: int):
     return bx0, by0, img.transform((bx1 - bx0, by1 - by0), Image.AFFINE, coeffs, Image.BICUBIC)
 
 
+def _clipped(px: np.ndarray, x: int, y: int, base) -> np.ndarray:
+    """A premultiplied RGBA piece placed at (x, y), multiplied by the alpha of the piece `base` (x, y, premultiplied image) of the same
+    output, or by nothing where that piece is not: a face part never paints outside the outline of the drawing it is laid on."""
+    h, w = px.shape[:2]
+    a = np.zeros((h, w), np.float32)
+    if base is not None:
+        bx, by, im = base
+        alpha = np.asarray(im)[..., 3]
+        x0, y0, x1, y1 = max(x, bx), max(y, by), min(x + w, bx + alpha.shape[1]), min(y + h, by + alpha.shape[0])
+        if x1 > x0 and y1 > y0:
+            a[y0 - y:y1 - y, x0 - x:x1 - x] = alpha[y0 - by:y1 - by, x0 - bx:x1 - bx]
+    return np.rint(px.astype(np.float32) * (a[..., None] * (1 / 255))).astype(np.uint8)
+
+
 # Blending -----------------------------------------------------------------------------------------
 def _blend(out: np.ndarray, px: np.ndarray, opacity: float, mode: str, flashes):
     """Blend a premultiplied RGBA array (uint8) over the opaque backdrop `out` (float, 0..255), in place."""
@@ -773,6 +842,23 @@ def render_frame(store, shot: dict, f: float, mode: str = "animatic", size=None,
                 if stand is not None:
                     layers.append(({**layer, "blend": "normal", "effects": []},
                                    (stand, W, H, (0, 0, W / stand.width, H / stand.height), "none")))
+
+    def place(layer, src, props):
+        """(image pixels -> output pixels, the warped piece (x, y, image) or None) of a layer's source."""
+        img, nw, nh, (ox, oy, sx, sy), *placed = src
+        fit = placed[0] if placed else "none" if layer.get("kind") == "vector" else layer.get("fit") or "cover"
+        carry = placed[1] if len(placed) > 1 else np.eye(3)  # a held drawing carried along with the rig
+        dx, dy = _shake(layer, f, fps)
+        to_view = to_out @ _T(dx, dy) @ _camera_matrix(cam, layer.get("parallax", 1.0), W, H) \
+            @ _layer_matrix(layer, props, W, H, nw, nh, fit)  # nominal image pixels -> output pixels
+        m = to_view @ carry @ _T(ox, oy) @ _S(sx, sy)  # image pixels -> output pixels
+        if not np.isfinite(m).all() or abs(np.linalg.det(m)) < 1e-12:
+            return m, None  # collapsed or broken placement: nothing to draw
+        try:
+            return m, _warp(img, m, ow, oh)
+        except (ArithmeticError, ValueError):  # a placement too extreme to sample (e.g. numerically singular)
+            return m, None
+
     for layer, given in layers:
         if not layer.get("visible", True):
             continue
@@ -785,28 +871,23 @@ def render_frame(store, shot: dict, f: float, mode: str = "animatic", size=None,
         src = given or _source(store, shot, layer, f, mode, ow / W, cache)
         if src is None:
             continue
-        img, nw, nh, (ox, oy, sx, sy), *placed = src
-        fit = placed[0] if placed else "none" if layer.get("kind") == "vector" else layer.get("fit") or "cover"
-        carry = placed[1] if len(placed) > 1 else np.eye(3)  # a held drawing carried along with the rig
-        dx, dy = _shake(layer, f, fps)
-        to_view = to_out @ _T(dx, dy) @ _camera_matrix(cam, layer.get("parallax", 1.0), W, H) \
-            @ _layer_matrix(layer, props, W, H, nw, nh, fit)  # nominal image pixels -> output pixels
-        m = to_view @ carry @ _T(ox, oy) @ _S(sx, sy)  # image pixels -> output pixels
-        if not np.isfinite(m).all() or abs(np.linalg.det(m)) < 1e-12:
-            continue  # collapsed or broken placement: nothing to draw
-        try:
-            piece = _warp(img, m, ow, oh)
-        except (ArithmeticError, ValueError):  # a placement too extreme to sample (e.g. numerically singular)
-            continue
+        img = src[0]
+        m, piece = place(layer, src, props)
         if piece is None:
             continue
         x, y, im = piece
+        clip = src[6] if len(src) > 6 else None   # a face part: the base layer whose outline it is cut to
+        pixels = np.asarray(im)
+        if clip is not None:
+            bsrc = _source(store, shot, clip, f, mode, ow / W, cache)
+            if bsrc is not None:
+                pixels = _clipped(pixels, x, y, place(clip, bsrc, _props(clip, f))[1])
         if trace is not None and given is None:  # where each layer landed: the corners of its picture and its pixels
             corners = [m @ np.array([cx, cy, 1.0]) for cx, cy in ((0, 0), (img.width, 0), (img.width, img.height),
                                                                     (0, img.height))]
             trace.append({"layer": layer, "quad": [(c[0] / c[2], c[1] / c[2]) for c in corners],
-                          "box": (x, y, x + im.width, y + im.height), "opacity": opacity})
-        _blend(out[y:y + im.height, x:x + im.width], np.asarray(im), opacity, layer.get("blend") or "normal",
+                          "box": (x, y, x + im.width, y + im.height), "opacity": opacity, "clip": (clip or {}).get("id")})
+        _blend(out[y:y + im.height, x:x + im.width], pixels, opacity, layer.get("blend") or "normal",
                _flashes(layer, f))
     k = _fade(shot, f)
     if k < 1:

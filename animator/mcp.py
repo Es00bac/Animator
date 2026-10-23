@@ -337,9 +337,9 @@ def _export(api, a):
 
 
 # Tools: studio ------------------------------------------------------------------------------------------------------
-tool("studio_overview", "Start here: settings (review policy, workers, paused), projects (shot ids, script version), "
-     "library and job counts, open notes, agents, `throughput` (a line: drawings approved, first-try rate, accepted seconds). "
-     "Call it first and whenever you lose track.",
+tool("studio_overview", "Start here, and whenever you lose track: settings (review policy, workers, paused), projects "
+     "(shot ids, script version), library and job counts, open notes, agents, `throughput` (a line: drawings approved, "
+     "first-try rate, accepted seconds).",
      fn=lambda api, a: {**api.get("/api/state"), "you": api.agent}, ro=True)
 tool("studio_guide", "The director's guide: workflow, cheap-motion rules, consistency, resources, review manners. "
      "Read it once if not briefed.", fn=lambda api, a: GUIDE.read_text("utf-8"), ro=True)
@@ -356,7 +356,7 @@ tool("settings_get", "Studio settings: review_policy (human | agent | auto per c
      http=("GET", "/api/settings"))
 
 # Tools: library -----------------------------------------------------------------------------------------------------
-tool("library_list", "List library assets (digest): kind, name, description, tags, parents and each view's approved version "
+tool("library_list", "List library assets: kind, name, description, tags, parents and each view's approved version "
      "(null = not approved); ready=true when every view is approved. Look here before creating anything.", {"kind": STR(enum=model.KINDS), "q": STR("Search name/description/tags")},
      http=("GET", "/api/assets"), post=lambda r, a: [_asset(x) for x in r])
 tool("library_get", "One asset in full: description, body, parents, every view with its approved image (blob: look at it with "
@@ -429,12 +429,11 @@ tool("cast_add", "Put a character or composite in a shot; creates its mannequin 
      "floor point in meters (+X screen right, +Z toward the default camera), preset = starting pose (see pose_preset).",
      {"shot_id": SHOT, "asset_id": ASSET, "name": STR(), "pos": VEC(), "yaw": NUM(), "preset": STR(default="stand"),
       "source": SRC}, ["asset_id"], http=("POST", "/api/shots/{shot_id}/cast"))
-tool("cast_update", "Recast or rename a cast member, keeping all of its animation, its cel layer and drawings: e.g. stage "
-     "with the base character, then swap in the composite (character + outfit) before drawing. body adjusts this "
-     "member's mannequin (merged into it).",
+tool("cast_update", "Recast or rename a cast member, keeping its animation, cel layer and drawings: e.g. stage "
+     "with the base character, then swap in the composite (character + outfit) before drawing. `body` adjusts its mannequin.",
      {"shot_id": SHOT, "cast_id": CAST, "asset_id": ASSET, "name": STR(),
       "body": OBJ("Merged into the member's body; null removes a key (schema: library_create body)"),
-      "blinks": ARR("Frames the eyes shut (the eyes layer draws them); [] clears", INT()), "auto_blinks": BOOL("Natural blinks: every 2-5 s and on head turns")},
+      "blinks": ARR("Frames the eyes shut; [] clears", INT()), "auto_blinks": BOOL("Natural blinks: every 2-5 s and on head turns")},
      http=("PATCH", "/api/shots/{shot_id}/cast/{cast_id}"))
 tool("cast_remove", "Remove a cast member and its cel layer from a shot.", {"shot_id": SHOT, "cast_id": CAST},
      http=("DELETE", "/api/shots/{shot_id}/cast/{cast_id}"))
@@ -457,8 +456,8 @@ tool("pose_delete", "Delete the pose key at a frame.", {"shot_id": SHOT, "cast_i
      http=("DELETE", "/api/shots/{shot_id}/cast/{cast_id}/keys/{frame}"))
 tool("pose_walk", "Walk (or run) from where they stand (or `from`) through `via` to `to` ([x, z] m) over start..end, "
      "from standing to standing, feet planted; too fast to walk becomes a run (see `note`). Replaces keys there.",
-     {"shot_id": SHOT, "cast_id": CAST, "start": FRAME, "end": FRAME, "to": VEC("[x, z]", 2), "from": VEC("[x, z]", 2),
-      "via": ARR("Points to pass on the way, [x, z] m", VEC("[x, z]", 2)), "run": BOOL(),
+     {"shot_id": SHOT, "cast_id": CAST, "start": FRAME, "end": FRAME, "to": VEC("", 2), "from": VEC("", 2),
+      "via": ARR("Points to pass on the way, [x, z] m", VEC("", 2)), "run": BOOL(),
       "style": STR("normal, tired, sneak, confident, happy, march, waddle (big-footed bodies waddle anyway)"),
       "stride": NUM("Meters per step (default from speed and leg length)")},
      ["start", "end", "to"], http=("POST", "/api/shots/{shot_id}/cast/{cast_id}/walk"))
@@ -468,7 +467,7 @@ tool("pose_turn", "Turn on the spot to face `yaw` (degrees: 0 toward +z, 90 towa
       "toward": VEC("[x, z] to face", 2)}, ["start", "end"], http=("POST", "/api/shots/{shot_id}/cast/{cast_id}/turn"))
 tool("pose_jump", "Jump from where they stand (or `from`) to `to` ([x, z] m) over start..end: crouch, push-off, an arc "
      "`height` m high, a landing pose (default superhero_landing). flips (negative back) and twist (degrees).",
-     {"shot_id": SHOT, "cast_id": CAST, "start": FRAME, "end": FRAME, "to": VEC("[x, z]", 2), "from": VEC("[x, z]", 2),
+     {"shot_id": SHOT, "cast_id": CAST, "start": FRAME, "end": FRAME, "to": VEC("", 2), "from": VEC("", 2),
       "height": NUM("Apex of the pelvis arc above the floor, meters (default 1)"), "flips": NUM(), "twist": NUM(),
       "land": STR("Landing preset (default superhero_landing)")},
      ["start", "end", "to"], http=("POST", "/api/shots/{shot_id}/cast/{cast_id}/jump"))
@@ -506,7 +505,7 @@ tool("object_update", "Move, resize or recolor a layout block (one that moves ov
 tool("object_fit", "Match a layout block to where the approved plate painted it: from render_frame give base = [[x, y], [x, y]] "
      "frame px of its front-bottom ends on the floor and top = [x, y] above them.",
      {"shot_id": SHOT, "object_id": STR("Object id (obj_...)"), "frame": FRAME,
-      "base": ARR("[[x, y], [x, y]] frame pixels", ARR(items=NUM())), "top": VEC("[x, y] frame pixels", 2),
+      "base": ARR("", ARR(items=NUM())), "top": VEC("", 2),
       "depth": NUM("Meters"), "floor": NUM("Meters")}, ["shot_id", "object_id", "base"],
      http=("POST", "/api/shots/{shot_id}/objects/{object_id}/fit"))
 tool("object_delete", "Remove a layout block.", {"shot_id": SHOT, "object_id": STR("obj_...")},
@@ -544,9 +543,8 @@ TITLE_LOOK = {
                  "outline, shadow, box, line_spacing, align, anchor (tl..br), dx, dy, width, caps"),
     "anim": OBJ("in (fade|slide|type), out (fade|slide), side, in_frames, out_frames, motion (roll|crawl)")}
 
-tool("title_add", "Text on the picture from a template (a layer every export includes): opening_title, title_card, "
-     "lower_third (name, role), caption, chapter_card, end_credits (no text: made from the project). Each `text` line "
-     "fills the next slot; the style is already good.",
+tool("title_add", "Text on the picture from a template (a layer every export includes). lower_third takes name and role, "
+     "end_credits no text (made from the project). Each `text` line fills the next slot; the style is already good.",
      {"shot_id": SHOT, "template": STR(enum=["opening_title", "title_card", "lower_third", "caption", "chapter_card", "end_credits"]),
       "text": STR(), **TITLE_TIME, **TITLE_LOOK}, ["shot_id", "template"],
      fn=lambda api, a: _title_call(api, "POST", f"/api/shots/{a['shot_id']}/titles", a))
@@ -554,14 +552,14 @@ tool("title_update", "Change a title's words, template, style, timing or animati
      {"shot_id": SHOT, "layer_id": LAYER, "template": STR(), "text": STR(), **TITLE_TIME, "style": OBJ("As title_add"),
       "anim": OBJ("As title_add")}, ["shot_id", "layer_id"],
      fn=lambda api, a: _title_call(api, "PATCH", f"/api/shots/{a['shot_id']}/titles/{a['layer_id']}", a))
-tool("credits_generate", "End credits made from the project (the person's name and roles, characters and voices, music, "
+tool("credits_generate", "End credits made from the project (name and roles, characters and voices, music, "
      "tools) in a new final shot as long as the roll needs, or in `shot_id`; replace=true remakes over edits.",
      {"project_id": STR(), "shot_id": SHOT, "seconds": NUM("Roll length"), "replace": BOOL()}, ["project_id"],
      http=("POST", "/api/projects/{project_id}/credits"))
 
 # Tools: drawing -----------------------------------------------------------------------------------------------------
-tool("draw_key", "Queue ONE key drawing on a cast member's cel layer at `frame`. The worker gets the sheet, pose guide and "
-     "extra views, neighbouring drawings and the plate. Give `after` the previous key's frame so keys are drawn in order "
+tool("draw_key", "Queue ONE key drawing on a cast member's cel layer at `frame`. The worker gets the sheet, pose guide, "
+     "extra views, neighbouring drawings and the plate. `after`: the previous key's frame, so keys are drawn in order "
      "from each other. render_guide first.",
      {"shot_id": SHOT, "layer_id": LAYER, "frame": FRAME, "direction": DIRECTION_DOC,
       "after": ARR("Frames of drawings on this layer to wait for and draw from", INT())}, ["frame"],
@@ -645,7 +643,7 @@ tool("clear_drawings", "Remove drawings from a cel layer (all, `frames`, except 
       "keep": ARR("Frames to keep", INT())}, ["shot_id", "layer_id"],
      http=("POST", "/api/shots/{shot_id}/layers/{layer_id}/clear"))
 tool("shot_qa", "Per cast layer: pose error vs the rig, under-drawn frames (over pose_bound), scale spread, pops; smooth = "
-     "near zero; a face layer: frames showing the wrong shape. outdated: drawings whose pose, camera, end key or design "
+     "near zero; face layers: wrong-shape frames. outdated: drawings whose pose, camera, end key or design "
      "changed since (frames, why, job_ids for job_redraw). acceptance: the plan's criteria, pass/fail/unknown + why; "
      "done when all pass.",
      {"shot_id": SHOT, "pose_bound": NUM(), "jump_bound": NUM()}, ["shot_id"],
@@ -820,7 +818,7 @@ tool("notes_list", "Review notes, optionally for one shot and/or status.",
      http=("GET", "/api/notes"), ren={"shot_id": "shot"})
 tool("note_add", "Pin a review note to a shot (optionally a frame or range, layer, point x/y in 0..1, job or drawing). "
      "verdict: good, fix, idea, question. Be specific: name what is off against the references and pose guide. Use it "
-     "to hand a decision to the person when approval is reserved for them.",
+     "to hand the person a decision when approval is theirs.",
      {"shot_id": SHOT, "text": STR(), "frame": FRAME, "frame_end": FRAME, "layer_id": STR(), "x": NUM(), "y": NUM(),
       "verdict": STR(enum=["good", "fix", "idea", "question"]), "job_id": STR(), "drawing_id": STR()}, ["shot_id", "text"],
      http=("POST", "/api/notes"))

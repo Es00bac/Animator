@@ -65,8 +65,9 @@ export function createTimelineActions(ctx) {
       ctx.refresh('drawings'); ctx.refresh('jobs');
     },
 
-    // A mouth or eyes cel has no in-betweens: planning it asks for a drawing where the voice, a blink, an expression or the head's
-    // turn changes what it shows, and shows a picture already drawn for the same shape again (no job: docs/design.md "Face layers").
+    // A mouth or eyes cel has no in-betweens: planning it asks for a drawing where the voice, a blink, an expression or a head drawing at
+    // another angle changes what it shows, and shows a picture already drawn for the same shape on that head drawing again (no job:
+    // docs/design.md "Face layers").
     async planFace(row) {
       const what = row.layer.part === 'mouth' ? 'mouth' : 'eyes';
       const res = await guard(`Could not plan the ${what}`, () => ctx.api.post(`${base()}/layers/${row.layer.id}/fill`, {}));

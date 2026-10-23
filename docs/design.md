@@ -942,7 +942,7 @@ re-stacked on every frame, farthest first, in the slots those layers occupy (oth
 depth is its pelvis's camera depth minus 0.25 m (its head, eyes and mouth cels right after its body, in that order); a set piece's is the camera depth of
 its block's nearest corner. Use it when the camera turns around set pieces or characters pass in front of and behind them.
 
-## Split cels and face layers (`rig.py` face_*, `faces.py`, `compose.face_matrix`, `web/js/faces.js`)
+## Split cels and face layers (`rig.py` face_*, `faces.py`, `compose.face_glue`, `web/js/faces.js`)
 A cast member's cel layer can be split into cels the way animators do (`part_layer`; in the interface the layer's *Body, head, eyes and
 mouth* section). `layer.part` is `body` (the member's own layer, now without the head), `head` (head, hair, face and neck, right above it)
 and, over the head, the two **face parts**: `eyes` (with the brows) and `mouth` (with a little skin around it). They stack body < head <
@@ -951,15 +951,17 @@ layer, unlike the others of a cast member, can be deleted: `delete_layer` takes 
 one body drawing and one head drawing and changes only small mouth and eyes drawings on top, as limited animation flaps a mouth and blinks,
 instead of redrawing the whole character every few frames: *the body and head hold; only the mouth and eyes are redrawn.* Face parts also
 work over a whole-figure layer (no head split).
-- **A face part's drawing** is a patch: the mouth with a little of the skin around it, or the eyes and brows with theirs, enough to cover what
-  the head drawing has there. It is a drawing record like any other and also carries `face` `{part, key, label, yaw, pitch, frame}` (what it
-  shows and the attitude of the head it was drawn at), `made_for` (the frame whose face frame it was drawn for: its own frame unless it is a
-  reuse) and, when it shares a picture, `reuse_of`. The layer is made with `register: false` (no silhouette to conform to) and `step` 2.
+- **A face part's drawing** is a patch of the head drawing: the mouth with a little of the skin around it, or the eyes and brows with theirs,
+  enough to cover what the head drawing has there, and reproducing what that drawing shows round the feature, so that it blends in. It is a
+  drawing record like any other and also carries `face` `{part, key, label, yaw, pitch, frame, on}` (what it shows, the frame `on` of the head
+  (or whole-figure) drawing it was drawn on and the attitude the head has in that drawing), `made_for` (the frame it was drawn for: its own
+  frame unless it is a reuse) and, when it shares a picture, `reuse_of`. The layer is made with `register: false` (no silhouette to conform
+  to) and `step` 2.
 - **What a part shows** (`faces.state`): the mouth, the lip-sync shape of the frame (`audio.mouth_at`; `rest` while nobody speaks); the eyes,
   `open` or `blink`; each with the pose's expression when it is not neutral. Its `key` (`wide`, `blink|smiling`) is what two frames share
   when one drawing serves both. A layer on a cadence asks at its slots (`faces.slot`: on twos, 7 shows what 6 shows).
 
-### The face frame and where a drawing is placed (`rig.face_view`, `rig.face_similarity`, `compose.face_matrix`; browser: `rig3d.js` `faceAt`, `compositor-plate.js` `faceMatrix`)
+### The face frame and where a drawing is placed (`rig.face_view`, `rig.face_similarity`, `compose.face_glue`, `compose.face_stand`; browser: `rig3d.js` `faceAt`, `compositor-plate.js` `faceGlue`, `faceStand`)
 Each part has a box on the head ellipsoid in the unit-sphere coordinates the mannequin's face is drawn in (`rig.FACE_SPEC`: eyes
 [-0.80, 0, 0.80, 0.56], mouth [-0.50, -0.72, 0.50, -0.28]; x across, y up; the mannequin's eyes are at (+-0.33, 0.14) and its resting mouth
 line at y = -0.47). The box's center is the part's *anchor*; the box is a flat patch tangent to the head there. With the head's center `c` and
@@ -970,64 +972,93 @@ o     = project(anchor)                      the part's place on the screen (fra
 ppm   = (H/2) / tan(fov/2) / depth(anchor)   pixels per meter there
 theta = atan2(q - o) + 90°,  q = project(anchor + 0.02 m · R·y)   how the head's own up axis lies against the screen's (clockwise +);
                                                                    0 when that projection is shorter than 5 % of its length
+FS(a -> b) = T(o_b) · R(theta_b - theta_a) · S(k) · T(-o_a),   k = clamp(ppm_b / ppm_a, 1/4, 4)    (`rig.face_similarity`; the shape of "Carry")
 ```
-A drawing made for frame d is shown at frame f by the similarity (the shape of "Carry"; there is no flag: a face layer always does it, and
-nothing is done when d = f or either frame has the part behind the camera)
+**A part is glued to the base drawing that is shown, not to the rig's head.** The base is the character's head layer, else its whole-figure
+layer (`faces.base_layer`). With
 ```
-C     = T(o_f) · R(theta_f - theta_d) · S(k) · T(-o_d),     k = clamp(ppm_f / ppm_d, 1/4, 4)
-final = T(shake) · M_cam · M_layer · C · (placed piece)
+h(x)     the frame of the base drawing shown at x (the layer's hold and cycle: `timing.exposure` over its drawings with pixels); with no
+         base drawing the rig's head stands in for it: h(x) = x
+C(h -> x) the transform that drawing gets at x: `carry_matrix` when the base layer carries (and h != x), else the identity
 ```
-so one drawing follows the head as it moves about, rolls and comes nearer. A flat drawing cannot follow the head *turning*, so the attitude
-is measured too: with the ray from the lens to the head's center as the camera's forward (its roll the camera's), `yaw` = atan2(x, -z) and
-`pitch` = atan2(y, hypot(x, z)) of the head's facing direction in those camera coordinates (+ yaw: toward screen right, + pitch: up) and
-`seen` = -z, the cosine of the angle between the face and the lens. A drawing serves a frame while the attitudes differ by at most `FACE_YAW`
-= 15° and `FACE_PITCH` = 12° (`rig.face_turned`; yaw across the ±180 seam); past that the part needs a drawing of its own, and drawing
-selection says so (below). While `seen` is under `FACE_SEEN` = 0.2 (the face points about 78° or more away from the lens) the part is not
-drawn on the picture, the strip shows nothing there and nothing is asked for. 15° is where a patch stops covering the mouth the head drawing
-has under it: the head drawing holds while the patch moves with the rig, so the patch's margin (half its width, 0.5 of the head's radius, less
-a mouth's half width, 0.25) is the slide it can take (0.1 m · sin 15° ≈ 0.026 m for a 1.7 m figure). A part's window is the bounding box of its patch's
-four corners as projected (`rig.face_bounds`; `fit_window`, margin 14 %): a close-up of the head, so the model draws the mouth large. The
-constants travel to the browser in `/api/rig` (`face`), one copy; `tests/test_face_layers.py` runs `faceAt`, `faceTurned` and `faceMatrix`
-under node against Python for random heads, bodies, cameras and frames to 1e-7.
+a part drawn for frame d on the base drawing of frame `on` (`face.on`, which is h(d) as it was; h(d) where an older drawing does not say) is
+shown at frame f by (`compose.face_glue`; the same chain, whatever a base layer does, in the browser)
+```
+M(f)  = C(h(f) -> f) · FS(face(on) -> face(h(f))) · C(on -> d)^-1
+final = T(shake) · M_cam · M_layer · M(f) · (placed piece)
+```
+FS is the identity while h(f) = `on`: a head drawing that holds keeps the part exactly where it was drawn on it (moved only as the base layer
+carries it), whatever the rig's head does; a new head drawing takes the part to its face. (The `C(on -> d)^-1` undoes the carry the head drawing
+had at d, where the part was drawn on it.) Nothing is done when either head frame has the part behind the camera: it is not shown.
+**It is cut to the base.** The part is multiplied by the alpha of the base drawing as it is shown at f, placed through the base layer's own
+matrices (its carry, transform and camera): a patch never paints outside the head's outline. `compose.render_frame` warps the base picture and
+multiplies the part's premultiplied pixels by its alpha (`_clipped`); the browser paints the part on an offscreen canvas and keeps it only where
+the base picture, painted on another, is (`destination-in`, `clipOf`). The layer's opacity does not enter. There is no cut when no drawing of the
+base shows (the rig's head stands in), when the base layer is hidden, or in the animatic where the mannequin stands in for a base drawing held too
+far from the rig (`compose._stale`): the part then follows the mannequin (h(f) = f).
+A flat drawing cannot follow a head *turning*, so the attitude of the head is measured too, in the base drawing: with the ray from the lens to the
+head's center as the camera's forward (its roll the camera's), `yaw` = atan2(x, -z) and `pitch` = atan2(y, hypot(x, z)) of the head's facing
+direction in those camera coordinates at the frame the base drawing was made for (+ yaw: toward screen right, + pitch: up) and `seen` = -z, the
+cosine of the angle between the face and the lens. A part serves a frame while the base drawing under it is the one it was drawn on, or its
+attitude differs from that one's by at most `FACE_YAW` = 15° and `FACE_PITCH` = 12° (`faces.fits`, `rig.face_turned`; yaw across the ±180 seam);
+a head drawing at another attitude needs parts of its own, and drawing selection says so (below). While `seen` of the base drawing's frame is
+under `FACE_SEEN` = 0.2 (the face points about 78° or more away from the lens) the part is not drawn on the picture, the strip shows nothing
+there and nothing is asked for; a head drawing that holds keeps its face on it while the rig's head turns away. 15° is how far apart two head
+drawings can face before a patch drawn on one stops matching the other (what is round the mouth, and the mouth's place on the head, differ). A
+part's window is the bounding box of its patch's four corners as projected (`rig.face_bounds`; `fit_window`, margin 14 %): a close-up of the
+head, so the model draws the mouth large. The constants travel to the browser in `/api/rig` (`face`), one copy; `tests/test_face_layers.py` runs
+`faceAt`, `faceTurned`, `faceMatrix` and `faceStand` (the head drawing that shows, the glue, the layer the part is cut to) under node against
+Python for random heads, bodies, cameras, base layers (carry, cycle, hidden), animatic or final, and frames to 1e-6, and runs the browser
+compositor on a canvas that writes down what it is asked to draw against `compose.render_frame`'s trace (where each picture lands, and the cut).
 
 ### Which frames need a drawing (`qa.needed_frames`, `faces.needed`)
 - **A mouth layer** needs a drawing at the first frame its face is seen, then at each slot where the key of what it shows changes from the
-  drawing in force (another lip-sync shape, or a new expression) or where the head has turned past the limit from that drawing's attitude (its
-  recorded `face`, else the rig at the frame it was made for). **An eyes layer** the same, with `open` / `blink` for the shape: a blink is
-  each frame of the member's `blinks` for `max(2, step)` frames (so a blink always lands on a slot); and at an expression change. The
-  mannequin has no eyeballs, so the gaze is where the head faces: a glance is a head turn (`pose_look`), and the gaze has moved enough when the
-  head has turned past the limit. Frames a cycle re-exposes, a face turned away and a figure off the frame are not asked for.
+  drawing in force (another lip-sync shape, or a new expression) or where the head layer shows a drawing that is not the one the part in force
+  was drawn on and whose attitude differs from that one's by more than the limit (`faces.fits`; the attitude is recorded in the part's `face`).
+  The head layer turning in the rig while it holds one drawing asks for nothing: the part stays on that drawing, and it is the head layer that
+  asks for a new drawing there (below). Where the layer already has a drawing at the frame, nothing more is asked. **An eyes layer** the same, with
+  `open` / `blink` for the shape: a blink is each frame of the member's `blinks` for `max(2, step)` frames (so a blink always lands on a slot); and
+  at an expression change. The mannequin has no eyeballs, so the gaze is where the head faces: a glance is a head turn (`pose_look`), which
+  the head layer draws as a head at another attitude. Frames a cycle re-exposes, a face turned away (as the head drawing shows it) and a figure
+  off the frame are not asked for. Planning looks at the head layer's drawings that have pixels or are on their way; with none, the rig's head
+  stands in for them.
 - **The head and whole-figure layers then hold when only the face changes.** An expression change is theirs only while the member has no eyes
   layer, a mouth shape only while it has no mouth layer (without face layers nothing changes: `tests/test_face_frames.py`). They are redrawn
-  for the pose as ever, and where the head has turned past the same limit from the drawing shown (the patches slide with the rig over a held head
-  drawing and must still cover the face under it). The body layer has no face. Such a drawing is told its face is elsewhere
+  for the pose as ever, and where the head has turned past the same limit from the drawing shown (the parts laid on a head drawing must still
+  match it). The body layer has no face. Such a drawing is told its face is elsewhere
   (`prompts.cel_drawing(layered=)`: eyes open and calm, the mouth a plain closed line, in every drawing; no expression sheet, no lip-sync shape).
 
 ### Reuse: a mouth shape is drawn once (`Studio._fill_face`, `_reuse_drawing`, `_sync_reuse`)
-`fill_motion` on a mouth or eyes layer plans one frame at a time (`faces.needed(limit=1)`, because a reused picture was drawn at another
-attitude than the head has where it is shown). For each frame it looks for a drawing of the layer that can be shown there (`faces.reusable`): one that
-has pixels or is being drawn, of the same key, drawn at an attitude within the limit of the head's now (the closest attitude first, then one with
-pixels, then the nearer frame; a reuse gives its source). Found: a drawing record at the frame shares its picture (`origin: "reuse"`, `reuse_of`,
-`made_for` and `face` copied, status the source's): **no job**. Not found: a **key** job (a face layer has no in-betweens: the face snaps from
-one drawing to the next; `plan_inbetweens` on one plans the frames between its `start` and `end` the same way). `_sync_reuse` gives a reuse the pixels, place and progress of its source as it is
-approved, drawn again or fails, so a ten-second line costs a handful of mouths: one picture per shape and expression for a head that stays near
-one attitude, and another set for each further 15° it turns. The answer lists `frames` (drawn), `jobs` and `reused` (frames that show a picture
-drawn for another). Planning again asks for nothing more. `request_key` asks for one drawing at any frame; it refuses until the head (or
-whole-figure) layer has a drawing or one on its way ("draw the head first"), and waits for the one shown at that frame to be approved. Clearing a
-drawing, or its layer, clears the reuses waiting for it.
+`fill_motion` on a mouth or eyes layer plans one frame at a time (`faces.needed(limit=1)`, because a reused picture was drawn on another
+head drawing than the one under the frame). For each frame it looks for a drawing of the layer that can be shown there (`faces.reusable`): one that
+has pixels or is being drawn, of the same key, **drawn on the head drawing that is under the frame, or on one at an attitude within the limit of
+it** (the same head drawing first, then the closest attitude, then one with pixels, then the nearer frame; a reuse gives its source). Found: a
+drawing record at the frame shares its picture (`origin: "reuse"`, `reuse_of`, `made_for` and `face` copied, status the source's): **no job**.
+Not found: a **key** job (a face layer has no in-betweens: the face snaps from one drawing to the next; `plan_inbetweens` on one plans the frames
+between its `start` and `end` the same way). So where the head layer changes to a drawing at another attitude, the parts are asked for there
+unless a part of that shape was already drawn on that head drawing (or one like it). `_sync_reuse` gives a reuse the pixels, place and progress of
+its source as it is approved, drawn again or fails, so a ten-second line costs a handful of mouths: one picture per shape and expression for a
+head that stays near one attitude, and another set for each head drawing 15° further round. The answer lists `frames` (drawn), `jobs` and
+`reused` (frames that show a picture drawn for another). Planning again asks for nothing more. `request_key` asks for one drawing at any frame; it
+refuses until the head (or whole-figure) layer has a drawing or one on its way ("draw the head first"), waits for the one shown at that frame to
+be approved, and records it as `face.on`. Clearing a drawing, or its layer, clears the reuses waiting for it.
 
 ### What a face job is given (`Studio._freeze_face`)
-A mouth or eyes job draws only that part, on a close-up of its patch (the window above), matching the head drawing it sits on. In this order:
-that head (or whole-figure) drawing as it is shown at the frame, placed on this canvas (carried by that layer's own `carry`; the `part` picture
-kind); the character's mouth-shapes sheet (mouth) and expressions sheet (eyes, or a mouth under an expression), when approved; the front and
+A mouth or eyes job draws only that part, on a close-up of its patch (the window above), as a patch of the head drawing it sits on. In this
+order: that head (or whole-figure) drawing as it is shown at the frame, placed on this canvas (carried by that layer's own `carry`; the `part`
+picture kind), with the words "your mouth is a patch of it, laid over it: copy everything around the mouth from it exactly (skin tone and shading,
+line weight, colors, any hair strands that cross the brows or cheeks) and change only the mouth"; the character's mouth-shapes sheet (mouth) and expressions sheet (eyes, or a mouth under an expression), when approved; the front and
 nearest model-sheet views; the pose guide close-up (the mannequin's mouth in the frame's lip-sync shape; its eyes shut, a short dark bar each,
 during a blink: `guide_mesh.Figure(eyes="blink")`, and in the animatic `rig3d.drawMannequins` opts `eyes`); `FACE AREA`, a copy with the patch
-outlined and named, for reading only; the part's nearest approved earlier and later drawings placed where the head carries them now
-(`framing.place_into(carry=)`); the style sample. The prompt is `prompts.face_drawing`, whose rule is `PART_RULE["mouth" | "eyes"]` ("SPLIT CEL: draw
-ONLY the mouth of the character, in the shape “wide” … on a small patch of the skin around it … big enough to cover the mouth that drawing already
-has … the studio lays it over the head drawing"). There is no silhouette registration (the window is the registration); the result's alpha edge is
+outlined and named, for reading only; the part's nearest approved earlier and later drawings placed where the glue puts them under this
+head drawing (`compose.face_glue`, `framing.place_into(carry=)`); the style sample. The prompt is `prompts.face_drawing`, whose rule is
+`PART_RULE["mouth" | "eyes"]` ("SPLIT CEL: draw ONLY the mouth of the character, in the shape “wide”, as a small PATCH OF THE HEAD DRAWING:
+around the mouth the patch must reproduce exactly what that drawing shows there, the same skin tone and shading, the cheek and chin lines and
+shadows, and any hair strands that cross the lower face, each in the same place, at the same size and in the same color, so that laid over the
+head drawing it blends in without a seam. Only the mouth itself changes: draw it big enough to cover the mouth that drawing already has"; for
+the eyes, any hair strands that cross the brows or the cheeks). There is no silhouette registration (the window is the registration); the result's alpha edge is
 eroded and blurred by 1.2 % of the canvas, never grown (`imaging.soften_edges`), so the patch melts into the head drawing, and the picture as drawn
-is kept as `raw_blob`. On approval the drawing takes the job's `face` and `made_for`. `GET /api/jobs/{id}/inputs` explains every picture and paragraph
+is kept as `raw_blob`. On approval the drawing takes the job's `face` (with the `on` it was drawn on) and `made_for`. `GET /api/jobs/{id}/inputs` explains every picture and paragraph
 (`sees.py`: `mouths`, `expressions`, `hands`, `face_area` and the `part` picture).
 
 ### Blinks (`member.blinks`, `faces.blink_schedule`)
@@ -1044,14 +1075,15 @@ mannequin's eyes and is the eyes layer's `blink` shape.
 - **Timeline**: the row of a face cel is named by its part. Each hold is a bar that says what it shows ("wide", "blink", "open · smiling"; "↺" in front when it is
   a picture shown again, and on the cell), and the frame-state strip carries what each frame wants and shows: `GET /api/shots/{id}/frames` adds `want` and
   `shows` to a face layer, `[[frame, label]]` at each change, and `stale` marks a frame whose drawing shows another shape (or eyes) than the frame wants or
-  was made for a head turned too far (decided at the layer's slot). The strip's tooltip says "Mouth wanted: round" and "Mouth shown: wide (the drawing from
+  was drawn on a head drawing at another attitude than the one under it now (decided at the layer's slot). The strip's tooltip says "Mouth wanted: round" and "Mouth shown: wide (the drawing from
   frame 10) — not the one wanted". Tooltips of cells and holds name the mouth or eyes; a reuse says "the picture drawn for frame 10, shown again here".
 - **Planning**: on a face row the timeline's *Fill in-betweens* becomes *Plan the mouth* / *Plan the eyes* (the toolbar and the row's menu: `fill_motion`; its
   toast says how many drawings were asked for and how many more frames show one already drawn). `shot_qa` has an entry for each face layer
   (`faces.report`: `drawings`, `pictures` (distinct), `frames` with a face seen, `missing_frames`, `wrong_frames` and the first and last of each stretch of
   them, `hidden_frames`), and the legend explains the bars.
-- **Composite**: `compositor.js` `faceSource` lays each face drawing on the head by `faceMatrix(made_for -> f)`, hides it while the face points away, and never
-  stands a mannequin in for a missing one (the cels under it do); the mannequin shuts its eyes at the member's blinks.
+- **Composite**: `compositor.js` `faceSource` glues each face drawing to the head drawing that shows (`faceStand` / `faceGlue`) and cuts it to that
+  drawing's outline (`clipOf`), hides it while the face points away, and never stands a mannequin in for a missing one (the cels under it do);
+  the mannequin shuts its eyes at the member's blinks.
 
 ## Guide mannequin (`guide_mesh.py`, images sent to the image model)
 The interface keeps the diamond bones above; the pose guides, layout figures and registration targets the image model

@@ -538,7 +538,7 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
             if member:
                 have = set(frames)
                 rws = faces.rows(self.store, shot, layer, member, {d["frame"]: d for d in docs if d["layer_id"] == lid},
-                                 kept.setdefault("faces", {}))
+                                 kept.setdefault("faces", {}), {k: sorted(v) for k, v in approved.items()})
                 kinds = []
                 for f, r in enumerate(rws):   # a mouth or eyes drawing is stale when what it shows is not what the frame wants
                     shown = r["shown"]   # (None while the face is turned away from the lens: nothing is shown, nothing is wanted)
@@ -2339,11 +2339,12 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
         if not have:
             raise StudioError(f"draw {member['name']}'s {'head' if base.get('part') == 'head' else 'figure'} first: the {part} "
                               "is drawn to match the drawing it is laid on")
-        before = [d for d in have if d["frame"] <= f]
-        shown = max(before, key=lambda d: d["frame"]) if before else min(have, key=lambda d: d["frame"])
+        frames = sorted(d["frame"] for d in have)
+        at = timing.exposure(frames, f, base.get("cycle"))   # the drawing of the base layer that shows at f (the first one before it starts)
+        shown = next(d for d in have if d["frame"] == (frames[0] if at is None else at))
         if not shown.get("blob"):
             deps.append({"drawing": shown["id"]})
-        return faces.record(shot, member, part, f, faces.step_of(layer))
+        return faces.record(shot, member, part, f, faces.step_of(layer), on=shown["frame"])
 
     def plan_inbetweens(self, shot_id: str, layer_id: str, start: int, end: int, step: int | None = None,
                         direction: str = "", by: str = "user", frames=None) -> dict:
@@ -2467,22 +2468,25 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
     # Face layers: a mouth or eyes layer holds small drawings that are drawn once and shown again ----------------------
     def _fill_face(self, shot: dict, layer: dict, member: dict, direction: str, by: str, span=None) -> dict:
         """fill_motion on a mouth or eyes layer (docs/design.md "Face layers"): wherever what the part shows changes (a new
-        mouth shape, the eyes closing or opening, a new expression) or the head has turned past where the drawing shown can
-        follow it (faces.needed, what qa.needed_frames answers for these layers), a drawing goes on the x-sheet. Where a drawing of the same shape or eyes, made at a
-        head attitude within the limit, already exists or is on its way, the frame shows that picture (no job: a ten second
-        line costs a handful of mouths); only the rest are drawn, as key drawings on the head drawing they sit on. Returns
+        mouth shape, the eyes closing or opening, a new expression) or the head layer shows a drawing at an attitude the part
+        shown cannot follow (faces.needed, what qa.needed_frames answers for these layers), a drawing goes on the x-sheet.
+        Where a drawing of the same shape or eyes, drawn on the head drawing that is under the frame or on one within the
+        limit of it, already exists or is on its way, the frame shows that picture (no job: a ten second line costs a
+        handful of mouths); only the rest are drawn, as key drawings on the head drawing they sit on. Returns
         {frames: where new drawings are drawn, jobs, reused: frames that show a picture drawn for another}. span: only
         the frames from first to last (plan_inbetweens)."""
         self._drop_dead_reuse(shot["id"], layer["id"])
         jobs, drawn, reused, seen = [], [], [], {}
-        for _ in range(int(shot["duration"]) + 1):   # one frame at a time: a reused picture was drawn at another head attitude
+        base = faces.base_layer(shot, layer)
+        head = faces.head_of(base, faces.base_frames(self.store, shot, base, pending=True))   # the head drawing under each frame
+        for _ in range(int(shot["duration"]) + 1):   # one frame at a time: a reused picture was drawn on another head drawing
             need = faces.needed(self.store, shot, layer, member, limit=1, cache=seen, span=span)
             if not need:
                 break
             f = need[0]
-            src = faces.reusable(shot, member, layer, self.drawings(shot["id"], layer["id"]), f, cache=seen)
+            src = faces.reusable(shot, member, layer, self.drawings(shot["id"], layer["id"]), f, cache=seen, head=head)
             if src is not None:
-                self._reuse_drawing(shot, layer, member, f, src)
+                self._reuse_drawing(shot, layer, member, f, src, head)
                 reused.append(f)
             else:
                 jobs.append(self.request_key(shot["id"], layer["id"], f, direction, by)["id"])
@@ -2493,14 +2497,15 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
                              layer_id=layer["id"], frames=sorted(drawn + reused))
         return {"frames": drawn, "jobs": jobs, "reused": reused}
 
-    def _reuse_drawing(self, shot: dict, layer: dict, member: dict, f: int, src: dict) -> dict:
+    def _reuse_drawing(self, shot: dict, layer: dict, member: dict, f: int, src: dict, head=None) -> dict:
         """Put a drawing on the x-sheet at frame f that shares the picture of `src` (a drawing of the same layer): it has the
-        pixels as soon as `src` has, is carried to the head as it is at f (`made_for` stays the frame it was drawn for) and
-        follows `src` if that is drawn again (_sync_reuse)."""
+        pixels as soon as `src` has, is carried to the head drawing under f (`made_for` stays the frame it was drawn for, and
+        `face.on` the head drawing it was drawn on) and follows `src` if that is drawn again (_sync_reuse)."""
         with self.lock:
             d = self._drawing_at(shot["id"], layer["id"], int(f)) or self._new_drawing(shot, layer, f, "reuse")
             d.update({"origin": "reuse", "level": 0, "reuse_of": src["id"], "blob": None, "status": src.get("status") or "waiting",
-                      "face": src.get("face") or faces.record(shot, member, layer["part"], src["frame"], faces.step_of(layer)),
+                      "face": src.get("face") or faces.record(shot, member, layer["part"], src["frame"], faces.step_of(layer),
+                                                              on=head(src["frame"]) if head else None),
                       "made_for": src.get("made_for", src["frame"])})
             self.store.put("drawings", d)
             self._sync_reuse(self.store.get("drawings", src["id"]))
@@ -3267,7 +3272,7 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
         part, f, step = layer["part"], job["frame"], faces.step_of(layer)
         W, H = shot["width"], shot["height"]
         window, size = self.cel_window(shot, member, f, part=part)
-        state, face = faces.state(shot, member, part, f, step), faces.record(shot, member, part, f, step)
+        state = faces.state(shot, member, part, f, step)
         name = "mouth" if part == "mouth" else "eyes and brows"
 
         def laid(d, carry=None):   # a drawing of this character on another layer or frame, placed on this canvas
@@ -3276,14 +3281,18 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
                                       window, size, carry)
         base = faces.base_layer(shot, layer)
         have = sorted((d for d in self.drawings(shot["id"], base["id"]) if d.get("blob")), key=lambda d: d["frame"]) if base else []
+        under = None   # the frame of the base drawing this one is drawn on: the one that shows at f
         if have:
             at = timing.exposure([d["frame"] for d in have], f, base.get("cycle"))
             shown = next(d for d in have if d["frame"] == (have[0]["frame"] if at is None else at))
+            under = shown["frame"]
             carry = compose.carry_matrix(shot, member, shown["frame"], f) if base.get("carry") and shown["frame"] != f else None
             add(self.store.put_blob_image(laid(shown, carry)),
                 f"The character's {'head' if base.get('part') == 'head' else 'whole'} drawing on its own layer (frame "
-                f"{shown['frame']}), already positioned on this canvas as it is shown at this frame: your {name} is laid over "
-                f"it, so match its skin tone, line weight, colors and shading, and cover the {name} it already has")
+                f"{shown['frame']}), already positioned on this canvas as it is shown at this frame: your {name} is a patch "
+                f"of it, laid over it. Copy everything around the {name} from it exactly (skin tone and shading, line weight, "
+                f"colors, any hair strands that cross the brows or cheeks) and change only the {name}")
+        face = faces.record(shot, member, part, f, step, on=under)
         views = subject.get("views") or {}
         if part == "mouth" and (views.get("mouths") or {}).get("approved"):
             add(views["mouths"]["approved"]["blob"], f"MOUTH SHAPES of {subject['name']} (labeled): this frame's mouth is "
@@ -3307,7 +3316,8 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
         prev = max((d for d in mine if d["frame"] < f), key=lambda d: d["frame"], default=None)
         nxt = min((d for d in mine if d["frame"] > f), key=lambda d: d["frame"], default=None)
         for d, when in ((prev, "earlier"), (nxt, "later")):
-            C = compose.face_matrix(shot, member, part, d.get("made_for", d["frame"]), f) if d else None
+            C = compose.face_glue(shot, member, part, base, (d.get("face") or {}).get("on"), under,
+                                  d.get("made_for", d["frame"]), f) if d else None
             if C is not None:
                 add(self.store.put_blob_image(laid(d, C)),
                     f"Approved drawing of this character at frame {d['frame']} ({when} in this shot), the {name} as drawn for "

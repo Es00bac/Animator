@@ -7,9 +7,15 @@ shape, whether the eyes are open or blinking, under which expression), a cast me
 which frames a part layer needs a drawing at (`needed`), which drawing can stand in for a frame (`reusable`) and the layers a
 part sits on. A drawing of a face part is a drawing record like any other (`frame`, `blob`, `placement`) with
 
-    face     {part, key, label, yaw, pitch, frame}  what it shows and the attitude of the head it was drawn at
-    made_for the frame whose face frame it was drawn for (the drawing's own frame unless it is a reuse)
+    face     {part, key, label, yaw, pitch, frame, on}  what it shows, the frame `on` of the head (or whole-figure) drawing it was
+             drawn on, and the attitude the head had in that drawing
+    made_for the frame it was drawn for (the drawing's own frame unless it is a reuse)
     reuse_of the drawing it shares its picture with (a mouth shape drawn once serves every later frame that wants it)
+
+A part is glued to the base drawing that is shown, not to the rig's head: while the same head drawing is under it, it stays
+where it was drawn on that drawing, whatever the rig's head does; where the head layer shows another drawing it moves to that
+drawing's face (compose.face_glue). So a part serves as long as the head drawing under it is the one it was drawn on, or
+one at the same attitude within FACE_YAW / FACE_PITCH, and a head drawing at another attitude needs parts of its own.
 """
 
 import math
@@ -59,6 +65,21 @@ def base_layer(shot: dict, layer: dict):
     return None
 
 
+def base_frames(store, shot: dict, base, pending: bool = False) -> list:
+    """Sorted frames of the base layer's drawings that have pixels (with pending, those on their way too): the frames the base
+    layer can expose, which is what the parts are glued to."""
+    if base is None:
+        return []
+    return sorted({int(d["frame"]) for d in store.list("drawings", shot_id=shot["id"], layer_id=base["id"])
+                   if (live(d) if pending else d.get("blob"))})
+
+
+def head_of(base, frames):
+    """head(x): the frame of the base drawing that shows at frame x (the layer's hold and cycle), None when it shows none or
+    there is no base layer."""
+    return lambda x: None if base is None else timing.exposure(frames, x, base.get("cycle"))
+
+
 # What a part shows ----------------------------------------------------------------------------------------------------
 def expression_of(member: dict, f) -> str:
     """The expression of the pose at frame f; "" for none or neutral."""
@@ -94,31 +115,46 @@ def attitude(shot: dict, member: dict, part: str, f):
     return None if v is None else {"yaw": v["yaw"], "pitch": v["pitch"], "seen": v["seen"]}
 
 
-def record(shot: dict, member: dict, part: str, f, step: int = 1) -> dict:
-    """The `face` of a drawing made for frame f: what it shows and the attitude it was drawn at."""
-    s, a = state(shot, member, part, f, step), attitude(shot, member, part, f) or {"yaw": 0.0, "pitch": 0.0}
+def record(shot: dict, member: dict, part: str, f, step: int = 1, on=None) -> dict:
+    """The `face` of a drawing made for frame f on the base drawing of frame `on` (f when there is none): what it shows, the
+    base drawing it was drawn on and the attitude the head has in that drawing."""
+    on = int(f if on is None else on)
+    s, a = state(shot, member, part, f, step), attitude(shot, member, part, on) or {"yaw": 0.0, "pitch": 0.0}
     return {"part": part, "key": s["key"], "label": s["label"], "yaw": round(a["yaw"], 3), "pitch": round(a["pitch"], 3),
-            "frame": int(f)}
+            "frame": int(f), "on": on}
 
 
-def drawn_state(shot: dict, member: dict, part: str, d: dict, step: int) -> dict:
-    """{key, label, yaw, pitch} of a drawing: as recorded, else as the rig had it at the frame it was made for."""
+def drawn_state(shot: dict, member: dict, part: str, d: dict, step: int, head=None) -> dict:
+    """{key, label, yaw, pitch, on} of a drawing: as recorded, else as it would be recorded for the frame it was made for (on
+    the base drawing that shows there, `head`)."""
+    made = d.get("made_for", d.get("frame", 0))
     face = d.get("face")
+    on = head(made) if head else None   # (an older drawing does not say: the base drawing that shows where it was made)
     if face and "key" in face and "yaw" in face:
-        return face
-    return record(shot, member, part, d.get("made_for", d.get("frame", 0)), step)
+        return face if "on" in face else {**face, "on": made if on is None else on}
+    return record(shot, member, part, made, step, on=on)
 
 
-def stale(shot: dict, member: dict, layer: dict, d: dict, f, now=None) -> bool:
+def fits(here: dict, d: dict) -> bool:
+    """Whether a part drawn on the base drawing `d["on"]` (at attitude d["yaw"], d["pitch"]) can show on the base drawing now
+    under it, `here` = {on: its frame, yaw, pitch}: the same drawing, or one at an attitude within the limits."""
+    return d["on"] == here["on"] or not rig.face_turned(here, d)
+
+
+def stale(shot: dict, member: dict, layer: dict, d: dict, f, now=None, head=None) -> bool:
     """Whether the drawing shown at frame f no longer fits it: it shows another mouth shape or other eyes than the frame wants
-    (on the layer's cadence), or the head has turned past FACE_YAW / FACE_PITCH from where it was when the drawing was made.
-    now: the head's attitude at f (`attitude`), when the caller has it already."""
+    (on the layer's cadence), or it was drawn on a head drawing at another attitude than the one that shows now. now: the
+    attitude of the head drawing under f ({yaw, pitch, on}), when the caller has it; head: see head_of."""
     part, step = layer["part"], step_of(layer)
-    shows = drawn_state(shot, member, part, d, step)
+    shows = drawn_state(shot, member, part, d, step, head)
     if shows["key"] != state(shot, member, part, slot(f, step), step)["key"]:
         return True
-    now = now or attitude(shot, member, part, f)
-    return now is not None and rig.face_turned(now, shows)
+    if now is None:
+        hf = head(slot(f, step)) if head else None
+        x = slot(f, step) if hf is None else hf
+        a = attitude(shot, member, part, x)
+        now = None if a is None else {**a, "on": x}
+    return now is not None and not fits(now, shows)
 
 
 def visible(shot: dict, v) -> bool:
@@ -126,29 +162,35 @@ def visible(shot: dict, v) -> bool:
     return v is not None and v["seen"] >= rig.FACE_SEEN
 
 
-def rows(store, shot: dict, layer: dict, member: dict, docs=None, heads=None) -> list:
+def rows(store, shot: dict, layer: dict, member: dict, docs=None, cache=None, bases=None) -> list:
     """What a mouth or eyes layer does at each frame of the shot: [{f, shown (the frame of the drawing exposed, None when there
     is none or the face is turned away), seen, want (the label of what the frame wants), shows (the label of the drawing shown),
-    stale}]. A layer on a cadence decides at its slots. docs: {frame: drawing} of the layer; heads: {(member id, frame):
-    attitude}, shared between the parts of a character (the head turns the same for both)."""
+    stale}]. A layer on a cadence decides at its slots. The face is seen, and the drawing fits, by the base drawing the part is
+    laid on (the head layer's, else the whole figure's), not by the rig's head. docs: {frame: drawing} of the layer; cache: a
+    dict that remembers the rig's answers (see _view), shared between the parts of a character and between calls while the shot
+    is as it was; bases: {layer id: sorted frames with pixels}, when the caller has them."""
     part, step = layer["part"], step_of(layer)
     if docs is None:
         docs = {int(d["frame"]): d for d in store.list("drawings", shot_id=shot["id"], layer_id=layer["id"])}
-    heads = {} if heads is None else heads
     frames = sorted(f for f, d in docs.items() if d.get("blob"))
+    base = base_layer(shot, layer)
+    head = head_of(base, (bases or {}).get(base["id"]) if base is not None and bases and base["id"] in bases
+                   else base_frames(store, shot, base))
     out = []
     for f in range(int(shot["duration"])):
         at = slot(f, step)
-        if (member["id"], at) not in heads:
-            heads[(member["id"], at)] = attitude(shot, member, "eyes", at)
-        v = heads[(member["id"], at)]
+        hf = head(at)
+        x = at if hf is None else hf                        # the frame of the head drawing the part is laid on
+        v = _view(shot, member, "eyes", x, cache)           # (the head turns the same for both parts)
         row = {"f": f, "shown": None, "seen": visible(shot, v), "want": None, "shows": None, "stale": False}
         if row["seen"]:
-            row["want"] = state(shot, member, part, at, step)["label"]
+            want = _state(shot, member, part, at, step, cache)
+            row["want"] = want["label"]
             shown = timing.exposure(frames, f, layer.get("cycle"))
             if shown is not None:
-                row.update(shown=shown, shows=drawn_state(shot, member, part, docs[shown], step)["label"],
-                           stale=stale(shot, member, layer, docs[shown], f, v))
+                shows = drawn_state(shot, member, part, docs[shown], step, head)
+                row.update(shown=shown, shows=shows["label"],
+                           stale=shows["key"] != want["key"] or not fits({"yaw": v["yaw"], "pitch": v["pitch"], "on": x}, shows))
         out.append(row)
     return out
 
@@ -188,24 +230,38 @@ def _view(shot: dict, member: dict, part: str, f, cache):
     return cache[key]
 
 
+def _state(shot: dict, member: dict, part: str, f, step: int, cache):
+    """state, remembered in `cache` like _view."""
+    if cache is None:
+        return state(shot, member, part, f, step)
+    key = ("state", member["id"], part, f, step)
+    if key not in cache:
+        cache[key] = state(shot, member, part, f, step)
+    return cache[key]
+
+
 def needed(store, shot: dict, layer: dict, member: dict, extra=(), limit=None, cache=None, span=None) -> list:
     """Frames where a mouth or eyes layer must show a different drawing (docs/design.md "Face layers"): the first frame the
     face is seen, then wherever what the part shows changes (another mouth shape, eyes closing or opening, a new expression)
-    or the head has turned past FACE_YAW / FACE_PITCH from the attitude of the drawing shown. Only frames on the layer's
-    cadence count (twos: even frames). Given the approved and planned drawings of the layer and `extra` planned frames.
-    Whether a new picture is drawn or an earlier one is reused is `Studio.fill_motion`'s business (which asks for one frame at
-    a time, `limit`=1, since a reused picture was drawn at another attitude than the head has there). cache: see _view.
-    span: (first, last) frames, to plan only a stretch (plan_inbetweens)."""
+    or the head layer shows a drawing at another attitude than the one the drawing shown was drawn on (FACE_YAW / FACE_PITCH;
+    the head layer turning in the rig while it holds one drawing asks for nothing: the part stays on that drawing). Only frames
+    on the layer's cadence count (twos: even frames). Given the approved and planned drawings of the layer (and of the base
+    layer: with none, the rig's head stands in for it) and `extra` planned frames. Whether a new picture is drawn or an earlier
+    one is reused, one drawn on that head drawing or one like it, is `Studio.fill_motion`'s business (which asks for one frame
+    at a time, `limit`=1, since a reused picture was drawn on another head drawing). cache: see _view. span: (first, last)
+    frames, to plan only a stretch (plan_inbetweens)."""
     part, step = layer["part"], step_of(layer)
     W, H = int(shot.get("width", 1920)), int(shot.get("height", 1080))
     docs = {int(d["frame"]): d for d in store.list("drawings", shot_id=shot["id"], layer_id=layer["id"])}
     have = {f for f, d in docs.items() if live(d)} | {int(x) for x in extra}
+    base = base_layer(shot, layer)
+    head = head_of(base, base_frames(store, shot, base, pending=True))
     every = list(range(int(shot["duration"]) + 1))
     known, need, cur = {}, [], None
 
     def drawn(f):
         if f not in known:
-            known[f] = drawn_state(shot, member, part, docs.get(f) or {"frame": f}, step)
+            known[f] = drawn_state(shot, member, part, docs.get(f) or {"frame": f}, step, head)
         return known[f]
     for f in range(int(shot["duration"])):
         if f in have:
@@ -213,15 +269,18 @@ def needed(store, shot: dict, layer: dict, member: dict, extra=(), limit=None, c
             continue
         if f % step or timing.exposure(every, f, layer.get("cycle")) != f or (span and not span[0] <= f <= span[1]):
             continue                       # between two slots a drawing holds; a cycle shows another frame's drawing here
-        v = _view(shot, member, part, f, cache)
-        if not visible(shot, v) or not _on_screen(v["box"], W, H):
+        hf = head(f)
+        x = f if hf is None else hf
+        v = _view(shot, member, part, f, cache)                          # where the rig has the part: where it can be drawn
+        under = v if x == f else _view(shot, member, part, x, cache)     # the head drawing it is laid on
+        if not visible(shot, under) or not _on_screen(v["box"] if v else None, W, H):
             continue                       # turned away or out of the frame: nothing to draw
         if cur is None:
             need.append(f)
             cur = f
         else:
             d = drawn(cur)
-            if d["key"] != state(shot, member, part, f, step)["key"] or rig.face_turned(v, d):
+            if d["key"] != _state(shot, member, part, f, step, cache)["key"] or not fits({"yaw": under["yaw"], "pitch": under["pitch"], "on": x}, d):
                 need.append(f)
                 cur = f
         if limit and len(need) >= limit:
@@ -229,24 +288,30 @@ def needed(store, shot: dict, layer: dict, member: dict, extra=(), limit=None, c
     return need
 
 
-def reusable(shot: dict, member: dict, layer: dict, docs: list, f: int, exclude=None, cache=None):
+def reusable(shot: dict, member: dict, layer: dict, docs: list, f: int, exclude=None, cache=None, head=None):
     """The drawing of a part layer that can show at frame f instead of a new one: the same key (mouth shape or eyes, with the
-    expression) drawn at an attitude within FACE_YAW / FACE_PITCH of the head's now. The closest attitude wins, then one that has
-    pixels, then the nearer frame; a drawing that is itself a reuse gives its source. None when nothing fits."""
+    expression) drawn on the head drawing that is under f, else on one at an attitude within FACE_YAW / FACE_PITCH of it
+    (head: see head_of; with none, the rig's head stands in). The same head drawing wins, then the closest attitude, then
+    a drawing that has pixels, then the nearer frame; a drawing that is itself a reuse gives its source. None when nothing
+    fits."""
     part, step = layer["part"], step_of(layer)
-    v = _view(shot, member, part, f, cache)
+    hf = head(f) if head else None
+    x = f if hf is None else hf
+    v = _view(shot, member, part, x, cache)
     if not visible(shot, v):
         return None
-    want = state(shot, member, part, f, step)["key"]
+    here = {"yaw": v["yaw"], "pitch": v["pitch"], "on": x}
+    want = _state(shot, member, part, f, step, cache)["key"]
     by_id = {d["id"]: d for d in docs}
     best = None
     for d in docs:
         if d["id"] == exclude or int(d["frame"]) == f or not live(d):
             continue
-        face = drawn_state(shot, member, part, d, step)
-        if face["key"] != want or rig.face_turned(v, face):
+        face = drawn_state(shot, member, part, d, step, head)
+        if face["key"] != want or not fits(here, face):
             continue
-        dist = math.hypot(((v["yaw"] - face["yaw"] + 180.0) % 360.0 - 180.0) / rig.FACE_YAW, (v["pitch"] - face["pitch"]) / rig.FACE_PITCH)
+        dist = 0.0 if face["on"] == x else math.hypot(((v["yaw"] - face["yaw"] + 180.0) % 360.0 - 180.0) / rig.FACE_YAW,
+                                                       (v["pitch"] - face["pitch"]) / rig.FACE_PITCH)
         score = (round(dist, 6), 0 if d.get("blob") else 1, abs(int(d["frame"]) - f))
         if best is None or score < best[0]:
             best = (score, d)

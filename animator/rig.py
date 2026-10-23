@@ -1099,11 +1099,12 @@ def screen_bounds(shot: dict, member: dict, f: float, W: int, H: int, part: str 
 
 
 # Face parts (docs/design.md "Face layers") ----------------------------------------------------------------------------
-# The eyes (with the brows) and the mouth (with a little skin around it) are small flat drawings that sit on the head
-# drawing. Each is placed on every frame by a 2D similarity (move, turn, scale) from the part's *face frame* at the frame
-# it was drawn for to the face frame now, so one drawing serves every frame in which the head only moves, rolls or nears
-# the lens. A flat drawing cannot follow the head turning: it serves while the face points within FACE_YAW and FACE_PITCH
-# degrees of where it did when drawn (face_turned), and the face is hidden while it points away from the lens.
+# The eyes (with the brows) and the mouth (with a little skin around it) are small flat patches of the head drawing. A part
+# is glued to the head (or whole-figure) drawing that shows (compose.face_glue): while that drawing holds, the part stays
+# where it was drawn on it; where another shows, a 2D similarity (move, turn, scale: face_similarity) takes it from the
+# part's *face frame* at the frame of the drawing it was drawn on to its face frame at the frame of the one that shows. A
+# flat drawing cannot follow a head turning: it serves while the head drawing under it faces within FACE_YAW and FACE_PITCH
+# degrees of the one it was drawn on (face_turned), and the face is hidden while that drawing's face points away from the lens.
 #   face frame = (x, y, ppm, theta): the part's anchor on the head projected to the shot frame (pixels), the pixels per
 #   meter at the anchor, and the angle (radians, clockwise on screen) the head's own up axis makes with the screen's.
 # AGENT-CONTRACT: web/js/rig3d.js faceView/faceBox repeat these steps; change both sides together (tests/test_face_layers.py).

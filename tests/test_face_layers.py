@@ -26,7 +26,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 from test_engine import FAKE, drain  # noqa: E402
 from test_mcp import StudioCase  # noqa: E402
 
-from animator import compose, faces, guide, prompts, qa, rig, scenes, sees, server  # noqa: E402
+from animator import compose, faces, guide, prompts, qa, rig, scenes, sees, server, timing  # noqa: E402
 from animator.studio import StudioError  # noqa: E402
 
 NODE = shutil.which("node")
@@ -39,6 +39,12 @@ def png(color=(180, 120, 90), size=(64, 96)) -> bytes:
     buf = io.BytesIO()
     Image.new("RGBA", size, color + (255,)).save(buf, "PNG")
     return buf.getvalue()
+
+
+def mask(img, color, tol=3):
+    """The pixels of an RGB image that are (nearly) a colour."""
+    a = np.asarray(img.convert("RGB"), int)
+    return (abs(a[..., 0] - color[0]) <= tol) & (abs(a[..., 1] - color[1]) <= tol) & (abs(a[..., 2] - color[2]) <= tol)
 
 
 def member_of(yaw=0.0, head=(0, 0, 0), neck=(0, 0, 0), x=0.0, z=0.0, body=None, keys=None):
@@ -146,12 +152,17 @@ await R.loadRig({ get: async () => spec.rig });
 const out = [];
 for (const c of spec.cases) {
   const shot = c.shot, member = shot.cast[0], rig = R.rigDef();
-  const row = { views: {}, matrices: [], turned: [] };
+  const row = { views: {}, matrices: [], turned: [], stands: [] };
   for (const part of ['eyes', 'mouth']) {
     for (const f of c.frames) row.views[`${part}:${f}`] = R.faceAt(rig, shot, member, part, f, shot.width, shot.height);
     for (const [d, f] of c.pairs) row.matrices.push({ part, d, f, m: P.faceMatrix(rig, shot, member, part, d, f, shot.width, shot.height) });
   }
   for (const [a, b] of c.turns) row.turned.push(R.faceTurned(rig, a, b));
+  for (const g of c.glue) {   // a part glued to the base drawing that shows: its glue, the head drawing it is on and the layer it is cut to
+    const layer = { id: 'p', part: g.part, cast_id: member.id };
+    const got = P.faceStand(rig, shot, member, layer, g.base, g.bframes, g.d, g.on, g.f, shot.width, shot.height, g.animatic);
+    row.stands.push(got && { hf: got.hf, matrix: got.matrix, clip: got.clip ? got.clip.id : null });
+  }
   out.push(row);
 }
 process.stdout.write(JSON.stringify(out));
@@ -180,7 +191,15 @@ process.stdout.write(JSON.stringify(out));
             turns = [({"yaw": rnd.uniform(-180, 180), "pitch": rnd.uniform(-40, 40)},
                       {"yaw": rnd.uniform(-180, 180), "pitch": rnd.uniform(-40, 40)}) for _ in range(6)]
             turns += [({"yaw": 179.0, "pitch": 0}, {"yaw": -179.0, "pitch": 3}), ({"yaw": 0, "pitch": 0}, {"yaw": 15.01, "pitch": 0})]
-            cases.append({"shot": shot_of(m, camera=cam, duration=60), "frames": frames, "pairs": pairs, "turns": turns})
+            glue = []
+            for _ in range(10):
+                bframes = sorted(rnd.sample(range(0, 40), rnd.randrange(0, 5)))
+                base = None if rnd.random() < 0.15 else {
+                    "id": "b", "kind": "cel", "cast_id": "c1", "part": rnd.choice(["head", None]), "carry": rnd.random() < 0.5,
+                    "visible": rnd.random() < 0.85, "cycle": rnd.choice([None, None, {"start": 2, "end": 10, "until": 30}])}
+                glue.append({"part": rnd.choice(rig.FACE_PARTS), "base": base, "bframes": bframes, "d": rnd.choice(frames),
+                             "on": rnd.choice([None] + bframes), "f": rnd.choice(frames), "animatic": rnd.random() < 0.5})
+            cases.append({"shot": shot_of(m, camera=cam, duration=60), "frames": frames, "pairs": pairs, "turns": turns, "glue": glue})
         return cases
 
     def run_node(self, spec):
@@ -193,7 +212,7 @@ process.stdout.write(JSON.stringify(out));
     def test_the_browser_places_a_face_part_as_python_does(self):
         cases = self.cases()
         got = self.run_node({"rig": json.loads(json.dumps(server._rig(None, {}, {}, {}, "user"))), "cases": cases})
-        seen, matrices = 0, 0
+        seen, matrices, stands = 0, 0, 0
         for case, row in zip(cases, got):
             shot = case["shot"]
             m = shot["cast"][0]
@@ -224,8 +243,22 @@ process.stdout.write(JSON.stringify(out));
                     self.assertAlmostEqual(have, mine, places=7, msg=entry)
             for (x, y), turned in zip(case["turns"], row["turned"]):
                 self.assertEqual(rig.face_turned(x, y), turned, (x, y))
+            for g, have in zip(case["glue"], row["stands"]):
+                layer = {"id": "p", "part": g["part"], "cast_id": m["id"]}
+                want = compose.face_stand(shot, m, layer, g["base"], g["bframes"], g["d"], g["on"], g["f"], g["animatic"])
+                self.assertEqual(want is None, have is None, g)
+                if want is None:
+                    continue
+                stands += 1
+                self.assertEqual(want[0], have["hf"], g)                                   # the base drawing that shows
+                self.assertEqual((want[2] or {}).get("id"), have["clip"], g)               # the layer the part is cut to
+                a, b, c, d, e, f_ = have["matrix"]
+                for x, y in zip((a, b, c, d, e, f_), (want[1][0][0], want[1][1][0], want[1][0][1], want[1][1][1], want[1][0][2], want[1][1][2])):
+                    self.assertAlmostEqual(x, y, places=6, msg=g)
         self.assertGreater(seen, 100)
         self.assertGreater(matrices, 60)
+        self.assertGreater(stands, 80)
+        self.assertGreater(len({(g["base"] or {}).get("carry") for c in cases for g in c["glue"]}), 1)
 
 
 
@@ -298,6 +331,14 @@ class FaceCase(unittest.TestCase):
     def drawings(self, layer_id):
         return {d["frame"]: d for d in self.s.drawings(self.sid, layer_id)}
 
+    def under(self, f):
+        """The frame of the head drawing that shows at frame f."""
+        return timing.exposure(sorted(self.drawings(self.head)), f, None)
+
+    def face(self, part, f, on=None):
+        shot, member = self.view()
+        return faces.record(shot, member, part, f, faces.step_of(self.layer(self.mouth if part == "mouth" else self.eyes)), on=on)
+
 
 class NeededFramesTest(FaceCase):
     """qa.needed_frames for the face layers and for the layers under them."""
@@ -328,30 +369,42 @@ class NeededFramesTest(FaceCase):
         self.assertEqual(self.needed(self.eyes), [0, 10, 12, 30, 32])                # the expression switches halfway (12) and so is
         self.assertEqual(self.needed(self.eyes, extra=[0, 10]), [12, 30, 32])        # ...drawn there, where the blink ends too
 
-    def test_a_turn_past_the_limit_asks_for_a_new_drawing(self):
-        self.pose(24, joints={"head": [0, 12, 0]})                                    # a small turn: the drawing serves
+    def test_a_head_drawing_that_holds_holds_the_parts_whatever_the_rig_head_does(self):
+        self.pose(24, joints={"head": [0, 12, 0]})                                    # a small turn
         self.assertEqual(self.needed(self.eyes), [0])
         self.assertEqual(self.needed(self.mouth), [0])
-        self.pose(36, joints={"head": [0, 30, 0], "neck": [0, 20, 0]})               # 50 degrees at frame 36: past the limit before
-        eyes, mouth = self.needed(self.eyes), self.needed(self.mouth)
-        self.assertEqual(eyes, mouth)
-        self.assertEqual(eyes[0], 0)
-        self.assertGreater(len(eyes), 1)
+        self.pose(36, joints={"head": [0, 30, 0], "neck": [0, 20, 0]})               # 50 degrees at frame 36: far from the head drawing...
+        self.assertEqual(self.needed(self.eyes), [0])                                # ...but that drawing holds, and the parts are on it
+        self.assertEqual(self.needed(self.mouth), [0])
+        self.assertTrue(self.needed(self.head, extra=[0], every=2))                  # (the head layer is the one redrawn for the turn)
+
+    def test_a_head_drawing_at_another_attitude_asks_for_new_parts(self):
+        self.pose(24, joints={"head": [0, 30, 0], "neck": [0, 20, 0]})               # 50 degrees by frame 24, halfway 25
+        self.draw(self.head, 6, (200, 160, 120), [800, 250, 300, 300])               # 12 degrees: within the limit of the drawing at 0
+        self.draw(self.head, 12, (200, 160, 120), [800, 250, 300, 300])              # 25: past it
+        self.draw(self.head, 24, (200, 160, 120), [800, 250, 300, 300])              # 50
+        self.draw(self.head, 30, (200, 160, 120), [800, 250, 300, 300])              # 50 still: the same attitude as 24
+        for layer in (self.eyes, self.mouth):
+            self.assertEqual(self.needed(layer), [0, 12, 24], layer)                 # not at 6 (alike) nor at 30 (alike)
         shot, member = self.view()
-        first = eyes[1]
-        a, b = faces.attitude(shot, member, "mouth", 0), faces.attitude(shot, member, "mouth", first)
-        self.assertTrue(rig.face_turned(b, a))                                        # the drawing from frame 0 can no longer serve
-        self.assertFalse(rig.face_turned(faces.attitude(shot, member, "mouth", first - 2), a))   # ...and could until the slot before
-        self.assertTrue(all(f % 2 == 0 for f in eyes))
+        a, b = faces.attitude(shot, member, "mouth", 0), faces.attitude(shot, member, "mouth", 12)
+        self.assertTrue(rig.face_turned(b, a))
+        self.assertFalse(rig.face_turned(faces.attitude(shot, member, "mouth", 6), a))
+        self.assertTrue(all(f % 2 == 0 for f in self.needed(self.eyes)))
+        # where a part drawn on that head drawing already stands, nothing is asked there again
+        self.draw(self.mouth, 24, (230, 230, 30), face=self.face("mouth", 24, on=24))
+        self.assertEqual(self.needed(self.mouth), [0, 12])
+        self.assertEqual(self.needed(self.mouth, extra=[0, 12]), [])
 
     def test_a_face_turned_away_needs_nothing(self):
         self.pose(20, root={"yaw": 180})                                              # she turns her back
         self.pose(36, root={"yaw": 180})
-        need = self.needed(self.mouth)
+        self.assertEqual(self.needed(self.mouth), [0])                                # the head drawing holds, the face is on it
+        self.draw(self.head, 28, (60, 40, 30), [800, 250, 300, 300])                  # ...until the back of the head is drawn
         shot, member = self.view()
-        for f in need:
-            self.assertTrue(faces.visible(shot, rig.face_at(shot, member, "mouth", f, 1920, 1080)), f)
-        self.assertLess(max(need), 14)                                                # (she is hidden from about frame 10 on)
+        self.assertFalse(faces.visible(shot, rig.face_at(shot, member, "mouth", 28, 1920, 1080)))
+        self.assertEqual(self.needed(self.mouth), [0])                                # (hidden there: nothing to draw)
+        self.assertEqual(self.needed(self.eyes), [0])
 
     def test_the_head_and_the_body_hold_when_only_the_face_changes(self):
         self.say()
@@ -434,19 +487,22 @@ class ReuseTest(FaceCase):
         titles = sorted(j["title"] for j in s.list_jobs(shot_id=self.sid) if j["layer_id"] == self.eyes)
         self.assertEqual(titles, ["Mara · eyes blink f10", "Mara · eyes open f0"])
 
-    def test_a_turned_head_or_another_expression_is_a_different_drawing(self):
+    def test_a_head_drawing_at_another_attitude_or_another_expression_is_a_different_drawing(self):
         s = self.s
         self.say(frames=["wide"] * 30, seconds=1.25)
         self.pose(24, joints={"head": [0, 30, 0], "neck": [0, 20, 0]})                   # she turns 50 degrees by frame 24
         self.pose(40, joints={"head": [0, 30, 0], "neck": [0, 20, 0]}, expression="angry")
+        for f in (6, 12, 18, 24, 32, 40):                                                 # the head is drawn as it turns
+            self.draw(self.head, f, (200, 160, 120), [800, 250, 300, 300])
         s.fill_motion(self.sid, self.mouth)
         d = self.drawings(self.mouth)
         shot, member = self.view()
         drawn = [f for f in d if not d[f].get("reuse_of")]
-        self.assertGreater(len([f for f in drawn if d[f]["face"]["key"] == "wide"]), 2)   # not one 'wide' for the whole turn
-        for f, doc in d.items():                                                           # a reused picture is never over the limit
-            a, b = faces.attitude(shot, member, "mouth", doc["made_for"]), faces.attitude(shot, member, "mouth", f)
-            self.assertFalse(rig.face_turned(a, b), (f, doc["made_for"]))
+        self.assertGreaterEqual(len([f for f in drawn if d[f]["face"]["key"] == "wide"]), 3)   # not one 'wide' for the whole turn
+        for f, doc in d.items():                                                           # a part never sits on a head drawing it cannot follow
+            here = faces.attitude(shot, member, "mouth", self.under(f))
+            self.assertTrue(faces.fits({**here, "on": self.under(f)}, doc["face"]), (f, doc["face"]["on"], self.under(f)))
+        self.assertNotIn(24, d)                                                            # (the head drawing at 24 is like the one at 18)
         self.assertEqual(self.needed(self.mouth), [])                                      # a planned layer has nothing left to ask for...
         self.assertNotIn("stale", s.frame_states(self.sid)[self.mouth]["states"])           # ...and nothing on the strip is out of line
         angry = [f for f in d if d[f]["face"]["key"].endswith("|angry")]
@@ -455,6 +511,29 @@ class ReuseTest(FaceCase):
             if d[f].get("reuse_of"):
                 src = next(x for x in d.values() if x["id"] == d[f]["reuse_of"])
                 self.assertTrue(src["face"]["key"].endswith("|angry"))
+
+    def test_a_part_is_reused_on_the_same_head_drawing_or_one_like_it_only(self):
+        s = self.s
+        self.pose(24, joints={"head": [0, 30, 0], "neck": [0, 20, 0]})
+        for f in (6, 12, 24, 30):
+            self.draw(self.head, f, (200, 160, 120), [800, 250, 300, 300])
+        shot, member = self.view()
+        mouth = self.layer(self.mouth)
+        head = faces.head_of(faces.base_layer(shot, mouth), sorted(self.drawings(self.head)))
+        wide = self.draw(self.mouth, 0, (230, 230, 30), face=self.face("mouth", 0, on=0))
+        docs = lambda: s.drawings(self.sid, self.mouth)                                    # noqa: E731
+        same = lambda f: faces.reusable(shot, member, mouth, docs(), f, head=head)         # noqa: E731
+        self.assertEqual(same(6)["id"], wide["id"])                                        # 6: a head drawing like the one at 0
+        self.assertIsNone(same(12))                                                        # 12: 25 degrees away from it
+        self.assertIsNone(same(24))
+        # drawn on the head drawing at 24, it serves there and on the one like it at 30, not at 12
+        near = self.draw(self.mouth, 24, (230, 230, 30), face=self.face("mouth", 24, on=24))
+        self.assertEqual(same(30)["id"], near["id"])
+        self.assertIsNone(same(12))
+        self.assertEqual(same(6)["id"], wide["id"])                                        # (the closest: the one on the drawing like it)
+        # with the very head drawing under it, a part wins over one that is only like it
+        twin = self.draw(self.mouth, 8, (230, 230, 30), face=self.face("mouth", 8, on=6))
+        self.assertEqual(same(6)["id"], twin["id"])
 
     def test_the_first_drawing_of_a_part_needs_the_head_drawn(self):
         s = self.s
@@ -525,8 +604,17 @@ class FreezeFaceTest(FaceCase):
         p = f["prompt"]
         self.assertIn("Draw the mouth drawing of Mara for frame 10", p)
         self.assertIn("SPLIT CEL: draw ONLY the mouth of the character, in the shape “wide”", p)
+        self.assertIn("as a small PATCH OF THE HEAD DRAWING", p)
+        self.assertIn("reproduce exactly what that drawing shows there", p)            # the patch blends in: what is round the mouth is the head drawing's
+        self.assertIn("the same skin tone and shading", p)
+        self.assertIn("any hair strands that cross the lower face", p)
+        self.assertIn("Only the mouth itself changes", p)
         self.assertIn("big enough to cover the mouth that drawing already has", p)
         self.assertIn("the studio lays it over the head drawing", p)
+        self.assertTrue(labels[0].startswith("The character's head drawing on its own layer (frame 0)"), labels)
+        self.assertIn("Copy everything around the mouth from it exactly", labels[0])
+        self.assertIn("hair strands that cross the brows or cheeks", labels[0])
+        self.assertIn("change only the mouth", labels[0])
         self.assertIn("Mouth shape", prompts.face_drawing(s.asset(self.mara["id"]), s.shot(self.sid), 10, f["images"], part="mouth",
                                                          state={"shape": "wide", "expression": ""}) + "Mouth shape")
         self.assertNotIn("Body check from the 3D rig", p)
@@ -552,6 +640,9 @@ class FreezeFaceTest(FaceCase):
         self.assertNotEqual(shut["guide"], open_["guide"])                                # the mannequin's eyes are bars while shut
         self.assertTrue(any(l["label"].startswith("EXPRESSION SHEET of Mara") for l in shut["images"]))   # (the eyes always get the faces)
         self.assertIn("SPLIT CEL: draw ONLY the eyes and brows of the character", shut["prompt"])
+        self.assertIn("as a small PATCH OF THE HEAD DRAWING", shut["prompt"])
+        self.assertIn("any hair strands that cross the brows or the cheeks", shut["prompt"])
+        self.assertIn("Only the eyes and brows themselves change", shut["prompt"])
         a = np.asarray(Image.open(s.store.blob_path(shut["guide"])).convert("L"), float)
         b = np.asarray(Image.open(s.store.blob_path(open_["guide"])).convert("L"), float)
         self.assertGreater(np.abs(a - b).mean(), 0.2)
@@ -662,36 +753,241 @@ class StackingTest(FaceCase):
         self.assertEqual(px(950, 350), (230, 230, 30))     # the mouth over the eyes
         self.assertEqual(px(800, 800), (0, 0, 0))
 
-    def test_a_reused_drawing_rides_along_with_the_head(self):
+
+class GlueTest(FaceCase):
+    """A part is glued to the base drawing that shows, not to the rig's head (compose.face_glue): M(f) = C(h(f) -> f) . FS(face(h(d)) ->
+    face(h(f))) . C(h(d) -> d)^-1, cut to the outline of that drawing."""
+
+    YELLOW = (230, 230, 30)
+
+    def setUp(self):
+        super().setUp()
+        self.draw(self.mouth, 0, self.YELLOW, [940, 340, 40, 30], face=self.face("mouth", 0, on=0), size=(32, 32))   # on the head drawing at 0
+
+    def where(self, f):
+        """(x, y, pixels) of the yellow patch in the composite of frame f, None when it is not there."""
+        img = compose.render_frame(self.s.store, self.s.shot(self.sid), f, "final")
+        ys, xs = np.nonzero(mask(img, self.YELLOW))
+        return (xs.mean(), ys.mean(), len(xs)) if len(xs) else None
+
+    def test_a_held_head_drawing_keeps_the_part_on_it_while_the_rig_head_moves_and_turns(self):
+        self.pose(24, root={"pos": [0.8, 0, 0.6], "yaw": 25}, joints={"head": [0, 10, 0]})
+        shot, member = self.view()
+        away = compose.face_matrix(shot, member, "mouth", 0, 24)                 # where the rig's head would take it
+        self.assertGreater(abs(away[0, 2] - 0), 100)
+        for f in (0, 8, 24, 40):
+            x, y, n = self.where(f)
+            self.assertAlmostEqual(x, 960, delta=1.0)                            # the middle of the patch, [940, 340, 40, 30], every time
+            self.assertAlmostEqual(y, 355, delta=1.0)
+            self.assertAlmostEqual(n, 40 * 30, delta=60)
+        glued = compose.face_glue(shot, member, "mouth", self.layer(self.head), 0, 0, 0, 24)
+        self.assertTrue(np.allclose(glued, np.eye(3)))                           # a head that does not carry: the identity
+
+    def test_a_head_layer_that_carries_takes_the_part_along(self):
         s = self.s
+        s.update_layer(self.sid, self.head, {"carry": True})
+        self.pose(24, root={"pos": [0.5, 0, 0.3]})
         shot, member = self.view()
-        self.draw(self.mouth, 0, (230, 230, 30), [940, 340, 40, 30], face=faces.record(shot, member, "mouth", 0), size=(32, 32))
-        # a copy of the picture at frame 24, made for frame 0, where she has walked a meter right and a meter nearer
-        self.pose(24, root={"pos": [1.0, 0, 1.0]})
-        shot, member = self.view()
-        s._reuse_drawing(shot, self.layer(self.mouth), member, 24, self.drawings(self.mouth)[0])
-        shot, member = self.view()
-        img = compose.render_frame(s.store, shot, 24, "final")
-        mask = np.asarray(img.convert("RGB"), int)
-        hit = (abs(mask[..., 0] - 230) < 3) & (abs(mask[..., 1] - 230) < 3) & (abs(mask[..., 2] - 30) < 3)
-        ys, xs = np.nonzero(hit)
-        self.assertGreater(len(xs), 100)
-        C = compose.face_matrix(shot, member, "mouth", 0, 24)
-        want = C @ np.array([940 + 20, 340 + 15, 1.0])                                    # the middle of the picture, carried
-        self.assertAlmostEqual(xs.mean(), want[0], delta=1.5)
-        self.assertAlmostEqual(ys.mean(), want[1], delta=1.5)
-        self.assertGreater(want[0], 1100)                                                 # (it did move: a meter right is far)
+        C = compose.carry_matrix(shot, member, 0, 24)
+        want = C @ np.array([960.0, 355.0, 1.0])
+        x, y, n = self.where(24)
+        self.assertAlmostEqual(x, want[0], delta=1.5)
+        self.assertAlmostEqual(y, want[1], delta=1.5)
         k = math.sqrt(abs(np.linalg.det(C[:2, :2])))
-        self.assertGreater(k, 1.1)
-        self.assertAlmostEqual(math.sqrt(len(xs) / (40 * 30)), k, delta=0.08)             # ...and grew with the nearer head
-        # she turns her back: the mouth is not shown on the back of the head
-        self.pose(40, root={"yaw": 180})
-        self.pose(44, root={"yaw": 180})
+        self.assertGreater(abs(want[0] - 960), 40)                               # (it did move)
+        self.assertAlmostEqual(math.sqrt(n / (40 * 30)), k, delta=0.06)
+        self.assertTrue(np.allclose(compose.face_glue(shot, member, "mouth", self.layer(self.head), 0, 0, 0, 24), C))
+        self.assertTrue(np.allclose(compose.face_glue(shot, member, "mouth", self.layer(self.head), 0, 0, 0, 0), np.eye(3)))
+
+    def test_a_new_head_drawing_takes_the_part_to_its_face(self):
+        self.pose(24, root={"pos": [0.6, 0, 0.8]})
         shot, member = self.view()
-        s._reuse_drawing(shot, self.layer(self.mouth), member, 46, self.drawings(self.mouth)[0])
+        FS = compose.face_matrix(shot, member, "mouth", 0, 24)                   # the rig's face now, from the rig's face then
+        want = FS @ np.array([960.0, 355.0, 1.0])
+        self.assertGreater(abs(want[0] - 960), 100)
+        self.draw(self.head, 24, (200, 160, 120), [int(want[0]) - 220, int(want[1]) - 220, 440, 440])   # a head drawn around where the face went
+        self.assertAlmostEqual(self.where(20)[0], 960, delta=1.0)                # still under the drawing at 0: not moved
+        x, y, n = self.where(30)
+        self.assertAlmostEqual(x, want[0], delta=1.5)
+        self.assertAlmostEqual(y, want[1], delta=1.5)
+        k = math.sqrt(abs(np.linalg.det(FS[:2, :2])))
+        self.assertAlmostEqual(math.sqrt(n / (40 * 30)), k, delta=0.08)          # ...and grew with the nearer head
+        self.assertTrue(np.allclose(compose.face_glue(shot, member, "mouth", self.layer(self.head), 0, 24, 0, 30), FS))
+
+    def test_a_part_drawn_on_a_carried_head_is_undone_and_carried_again(self):
+        s = self.s
+        s.update_layer(self.sid, self.head, {"carry": True})
+        self.pose(12, root={"pos": [0.4, 0, 0.0]})
+        self.pose(36, root={"pos": [0.4, 0, 0.9]})
+        self.draw(self.head, 24, (200, 160, 120), [800, 250, 300, 300])
         shot, member = self.view()
-        away = np.asarray(compose.render_frame(s.store, shot, 46, "final").convert("RGB"), int)
-        self.assertEqual(int(((abs(away[..., 0] - 230) < 3) & (abs(away[..., 1] - 230) < 3) & (abs(away[..., 2] - 30) < 3)).sum()), 0)
+        M = compose.face_glue(shot, member, "mouth", self.layer(self.head), 0, 24, 12, 36)   # drawn at 12 on the head drawing 0, shown at 36 on 24
+        C = lambda d, f: compose.carry_matrix(shot, member, d, f)                # noqa: E731
+        FS = compose.face_matrix(shot, member, "mouth", 0, 24)
+        self.assertTrue(np.allclose(M, C(24, 36) @ FS @ np.linalg.inv(C(0, 12))))
+        self.assertFalse(np.allclose(M, C(0, 36)))
+
+    def test_a_part_is_cut_to_the_outline_of_the_drawing_it_is_on(self):
+        s = self.s
+        hole = Image.new("RGBA", (32, 32), (200, 160, 120, 255))
+        hole.paste((0, 0, 0, 0), (0, 0, 16, 32))                                 # nothing on the left half
+        buf = io.BytesIO()
+        hole.save(buf, "PNG")
+        head = self.drawings(self.head)[0]
+        head.update({"blob": s.store.put_blob(buf.getvalue()), "placement": [980, 300, 160, 160]})   # opaque from x = 1060 to 1140
+        s.store.put("drawings", head)
+        patch = self.drawings(self.mouth)[0]
+        patch.update({"placement": [1000, 340, 120, 30]})                        # 1000..1120: half of it over the hole
+        s.store.put("drawings", patch)
+        img = compose.render_frame(s.store, s.shot(self.sid), 0, "final")
+        ys, xs = np.nonzero(mask(img, self.YELLOW))
+        self.assertAlmostEqual(len(xs), 60 * 30, delta=120)
+        self.assertGreaterEqual(int(xs.min()), 1059)                             # none of it where the head is not
+        self.assertGreaterEqual(int(xs.max()), 1115)
+
+    def test_a_drawing_that_does_not_say_what_it_is_on_is_on_the_head_drawing_that_showed_where_it_was_made(self):
+        self.pose(24, root={"pos": [0.5, 0, 0.4]})
+        shot, member = self.view()
+        layer, head = self.layer(self.mouth), self.layer(self.head)
+        hf, M, _clip = compose.face_stand(shot, member, layer, head, [0, 10, 24], 12, None, 30)   # made for 12, shown at 30
+        self.assertEqual(hf, 24)
+        self.assertTrue(np.allclose(M, compose.face_glue(shot, member, "mouth", head, 10, 24, 12, 30)))   # the head drawing at 10 showed at 12
+        self.assertFalse(np.allclose(M, compose.face_glue(shot, member, "mouth", head, 12, 24, 12, 30)))
+        old = {"frame": 12, "made_for": 12, "face": {"part": "mouth", "key": "rest", "label": "rest", "yaw": 0.0, "pitch": 0.0, "frame": 12}}
+        self.assertEqual(faces.drawn_state(shot, member, "mouth", old, 2, faces.head_of(head, [0, 10, 24]))["on"], 10)
+        self.assertEqual(faces.drawn_state(shot, member, "mouth", old, 2)["on"], 12)                 # (with no head layer: where it was made)
+
+    def test_in_the_animatic_the_part_follows_the_mannequin_where_the_head_drawing_is_far_from_the_rig(self):
+        self.pose(24, root={"pos": [2.0, 0, 0.0]})                                  # a long way from the drawing at 0
+        shot, member = self.view()
+        layer, head = self.layer(self.mouth), self.layer(self.head)
+        final = compose.face_stand(shot, member, layer, head, [0], 0, 0, 24, animatic=False)
+        self.assertEqual((final[0], final[2]["id"]), (0, self.head))                # the head drawing shows, and the part is cut to it
+        stand = compose.face_stand(shot, member, layer, head, [0], 0, 0, 24, animatic=True)
+        self.assertIsNone(stand[0])                                                 # a mannequin stands in for it: the part follows that
+        self.assertIsNone(stand[2])
+        self.assertTrue(np.allclose(stand[1], compose.face_matrix(shot, member, "mouth", 0, 24)))
+        hidden = dict(head, visible=False)
+        self.assertIsNone(compose.face_stand(shot, member, layer, hidden, [0], 0, 0, 24)[2])   # a hidden head is nothing to cut to
+        self.assertIsNone(compose.face_stand(shot, member, layer, None, [], 0, None, 24)[2])    # no head layer: the rig's head
+
+    def test_a_part_without_a_head_layer_follows_the_rig_head_as_it_always_did(self):
+        self.pose(24, root={"pos": [0.5, 0, 0.5]})
+        shot, member = self.view()
+        layer = self.layer(self.mouth)
+        hf, M, clip = compose.face_stand(shot, member, layer, None, [], 0, None, 24)
+        self.assertEqual((hf, clip), (None, None))
+        self.assertTrue(np.allclose(M, compose.face_matrix(shot, member, "mouth", 0, 24)))
+
+    def test_a_part_sits_on_the_whole_figure_when_there_is_no_head_layer(self):
+        s = self.s
+        sam = s.add_cast(self.sid, self.mara["id"], name="Sam")
+        mouth = s.add_part_layer(self.sid, sam["id"], "mouth")
+        shot = s.shot(self.sid)
+        layer = next(l for l in shot["layers"] if l["id"] == mouth["id"])
+        base = faces.base_layer(shot, layer)
+        self.assertEqual(base["id"], sam["layer_id"])                               # the whole-figure layer
+        self.assertEqual(faces.base_layer(shot, next(l for l in shot["layers"] if l["id"] == self.eyes))["id"], self.head)   # (a head layer first)
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class CompositeTwinTest(FaceCase):
+    """The browser compositor (web/js/compositor.js) under node, on a canvas that writes down what it is asked to draw: where each
+    picture lands, and that a mouth or eyes part is painted on a canvas of its own and cut with the head drawing's picture
+    (destination-in), where compose.render_frame places the same pictures (trace) and multiplies the part by the head's alpha."""
+
+    SCRIPT = r"""
+import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+const dir = process.env.JS;
+const R = await import(pathToFileURL(dir + '/rig3d.js').href);
+const spec = JSON.parse(readFileSync(0, 'utf8'));
+await R.loadRig({ get: async () => spec.rig });
+
+let log = [], made = 0;
+const apply = (m, x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+class Ctx {
+  constructor(name) { Object.assign(this, { name, m: [1, 0, 0, 1, 0, 0], stack: [], globalAlpha: 1, globalCompositeOperation: 'source-over', imageSmoothingEnabled: true, imageSmoothingQuality: 'high', fillStyle: '#000' }); }
+  save() { this.stack.push([[...this.m], this.globalAlpha, this.globalCompositeOperation]); }
+  restore() { const s = this.stack.pop(); if (s) [this.m, this.globalAlpha, this.globalCompositeOperation] = s; }
+  getTransform() { const m = this.m; return { a: m[0], b: m[1], c: m[2], d: m[3], e: m[4], f: m[5] }; }
+  setTransform(a, b, c, d, e, f) { this.m = [a, b, c, d, e, f]; }
+  transform(a, b, c, d, e, f) { const p = this.m; this.m = [p[0] * a + p[2] * b, p[1] * a + p[3] * b, p[0] * c + p[2] * d, p[1] * c + p[3] * d, p[0] * e + p[2] * f + p[4], p[1] * e + p[3] * f + p[5]]; }
+  drawImage(src, ...a) {
+    const w = src.naturalWidth || src.width, h = src.naturalHeight || src.height;
+    const r = a.length === 2 ? [a[0], a[1], w, h] : a.length === 4 ? a : a.slice(4);
+    const quad = [[r[0], r[1]], [r[0] + r[2], r[1]], [r[0] + r[2], r[1] + r[3]], [r[0], r[1] + r[3]]].map(([x, y]) => apply(this.m, x, y));
+    log.push({ ctx: this.name, op: this.globalCompositeOperation, alpha: this.globalAlpha, from: src.tag, quad });
+  }
+  beginPath() {} rect() {} clip() {} fillRect() {} clearRect() {}
+}
+globalThis.Image = class {
+  set src(v) { this._src = v; this.naturalWidth = this.width = 32; this.naturalHeight = this.height = 32; this.tag = 'img:' + v; setTimeout(() => this.onload && this.onload(), 0); }
+  get src() { return this._src; }
+};
+globalThis.document = { createElement: () => { const tag = 'canvas#' + ++made; const c = { tag, width: 0, height: 0, getContext() { return (c._ctx ||= new Ctx(tag)); } }; return c; } };
+
+const C = await import(pathToFileURL(dir + '/compositor.js').href);
+const comp = C.createCompositor({ webgl: false });
+comp.preload(spec.shot, spec.drawings);
+await new Promise((done) => setTimeout(done, 30));
+const out = [];
+for (const f of spec.frames) {
+  log = [];
+  const g = new Ctx('main');
+  comp.render(g, spec.shot, f, { W: spec.shot.width, H: spec.shot.height, mode: 'final', drawings: spec.drawings, rig: R.rigDef(), pixelScale: 1 });
+  out.push(log);
+}
+process.stdout.write(JSON.stringify(out));
+"""
+
+    def test_the_browser_places_and_cuts_the_parts_as_compose_does(self):
+        s = self.s
+        s.update_layer(self.sid, self.head, {"carry": True})
+        self.pose(12, root={"pos": [0.3, 0, 0.0]})
+        self.pose(36, root={"pos": [0.3, 0, 0.8]}, joints={"head": [0, 8, 0]})
+        shot, member = self.view()
+        self.draw(self.mouth, 0, (230, 230, 30), [940, 340, 40, 30], face=self.face("mouth", 0, on=0), size=(32, 32))
+        self.draw(self.eyes, 0, (30, 30, 200), [920, 290, 80, 30], face=self.face("eyes", 0, on=0), size=(32, 32))
+        moved = compose.face_matrix(shot, member, "mouth", 0, 24) @ np.array([960.0, 355.0, 1.0])
+        self.draw(self.head, 24, (200, 160, 120), [int(moved[0]) - 220, int(moved[1]) - 220, 440, 440], size=(32, 32))
+        self.s.engine.stop()
+        shot = s.shot(self.sid)
+        frames = [0, 10, 20, 24, 30, 44]
+        spec = {"rig": json.loads(json.dumps(server._rig(None, {}, {}, {}, "user"))), "shot": shot, "frames": frames,
+                "drawings": json.loads(json.dumps(s.store.list("drawings", shot_id=self.sid)))}
+        env = dict(os.environ, JS=str(ROOT / "web" / "js"))
+        run = subprocess.run([NODE, "--no-warnings", "--input-type=module", "-e", self.SCRIPT], input=json.dumps(spec), env=env,
+                             capture_output=True, text=True, timeout=120)
+        self.assertEqual(run.returncode, 0, (run.stderr or run.stdout)[-1800:])
+        got = json.loads(run.stdout)
+        close = lambda a, b: all(abs(p - q) < 1e-6 for u, v in zip(a, b) for p, q in zip(u, v))   # noqa: E731
+        checked = 0
+        for f, log in zip(frames, got):
+            trace = []
+            compose.render_frame(s.store, shot, f, "final", trace=trace)
+            imgs = [d for d in log if d["from"].startswith("img:")]
+            self.assertEqual({t["layer"]["part"] for t in trace}, {"head", "eyes", "mouth"}, f)
+            for t in trace:
+                match = [d for d in imgs if close(d["quad"], t["quad"])]
+                self.assertTrue(match, (f, t["layer"]["name"], t["quad"]))           # the browser puts the picture where compose does
+                if t["layer"]["part"] not in rig.FACE_PARTS:
+                    continue
+                self.assertEqual(t["clip"], self.head, f)                            # compose cuts the part to the head layer's picture...
+                at = log.index(match[0])                                              # ...and so does the browser: the next thing done to the
+                cuts = [d for d in log[at + 1:] if d["op"] == "destination-in" and d["ctx"] == match[0]["ctx"]]   # part's canvas is a cut
+                self.assertTrue(cuts, (f, t["layer"]["name"]))                        # (destination-in with the picture on another canvas)
+                head = next(x for x in trace if x["layer"]["id"] == self.head)
+                base = [d for d in log[:at] if d["ctx"] == cuts[0]["from"] and d["from"].startswith("img:")]
+                self.assertTrue(base, (f, t["layer"]["name"]))
+                self.assertTrue(close(base[-1]["quad"], head["quad"]), (f, base[-1]["quad"], head["quad"]))   # (the canvas holds the head's picture)
+                checked += 1
+            for d in imgs:                                                           # nothing is drawn that compose does not draw
+                self.assertTrue(any(close(d["quad"], t["quad"]) for t in trace), (f, d["quad"]))
+        self.assertEqual(checked, 2 * len(frames))
+        # the parts were glued: at 10 they are where they were drawn, carried with the head, at 30 on the head drawing of 24
+        quads = {t["layer"]["part"]: t["quad"] for t in (lambda tr: (compose.render_frame(s.store, shot, 30, "final", trace=tr), tr)[1])([])}
+        self.assertEqual(len(quads), 3)
 
 
 class BlinkTest(FaceCase):
@@ -921,13 +1217,31 @@ class FrameStatesTest(FaceCase):
         label = lambda changes, f: [name for a, name in changes if a <= f][-1]          # (the label in force at a frame)
         self.assertEqual(label(st["want"], 12), "round")
         self.assertEqual(label(st["shows"], 10), "wide")
-        # she turns her back at frame 20: the strip has nothing there, and wants nothing
+        # she turns her back at frame 20 and the head is drawn from behind at 24: the strip has nothing there, and wants nothing
         self.pose(20, root={"yaw": 180})
         self.pose(47, root={"yaw": 180})
         st = s.frame_states(self.sid)[self.mouth]
+        self.assertEqual(st["states"][40], "held")                                         # (the head drawing at 0 still holds: the parts are on it)
+        self.draw(self.head, 24, (60, 40, 30), [800, 250, 300, 300])
+        st = s.frame_states(self.sid)[self.mouth]
         self.assertEqual(st["states"][40], "empty")
-        self.assertLess(st["want"][-1][0], 20)                                             # (nothing is wanted once she has turned away)
+        self.assertLess(st["want"][-1][0], 24)                                             # (nothing is wanted once the back of the head shows)
         self.assertIsNone(st["shows"][-1][1])
+
+    def test_the_strip_flags_a_part_on_a_head_drawing_it_cannot_follow(self):
+        s = self.s
+        r = s.fill_motion(self.sid, self.mouth)
+        self.finish(r["jobs"][0])
+        st = s.frame_states(self.sid)[self.mouth]
+        self.assertEqual(set(st["states"]), {"drawn", "held"})
+        self.pose(24, joints={"head": [0, 30, 0], "neck": [0, 20, 0]})
+        self.assertEqual(set(s.frame_states(self.sid)[self.mouth]["states"]), {"drawn", "held"})   # the head drawing holds: so do the parts
+        self.draw(self.head, 24, (200, 160, 120), [800, 250, 300, 300])                       # a head drawing at 50 degrees
+        st = s.frame_states(self.sid)[self.mouth]
+        self.assertEqual(st["states"][23], "held")
+        self.assertEqual(st["states"][24], "stale")                                         # the mouth is on a head that looks another way
+        self.assertEqual(st["states"][47], "stale")
+        self.assertEqual(s.frame_states(self.sid)[self.eyes]["states"][47], "empty")        # (no eyes drawn yet: nothing to be out of line)
 
     def test_other_layers_are_as_they_were(self):
         s = self.s
@@ -971,7 +1285,9 @@ class EngineFaceTest(FaceCase):
         # drawn, they show: the composite has a mouth at frame 16, carried from the drawing made for frame 10
         shot, member = self.view()
         self.assertIsNotNone(compose.render_frame(s.store, shot, 16, "final"))
-        self.assertEqual(compose._made_for(s.store, self.sid, self.mouth, None), {16: 10, 22: 10, 18: 6, 30: 0})
+        notes = compose._face_notes(s.store, self.sid, self.mouth, None)
+        self.assertEqual({f: n[0] for f, n in notes.items() if n[0] != f}, {16: 10, 22: 10, 18: 6, 30: 0})   # (the frame each was made for)
+        self.assertEqual({n[1] for n in notes.values()}, {0})                               # ...all of them on the head drawing at 0
 
 
 class SoftEdgeTest(unittest.TestCase):
@@ -1114,9 +1430,10 @@ class FaceReportTest(FaceCase):
         wrong = qa.report(s.store, s.shot(self.sid))["Mara · mouth"]
         self.assertGreater(wrong["wrong_frames"], 8)
         self.assertEqual(wrong["wrong_runs"][0][0], 6)
-        # she turns her back: nothing is shown and nothing is wanted
+        # she turns her back, and the head is drawn from behind: nothing is shown and nothing is wanted
         self.pose(20, root={"yaw": 180})
         self.pose(47, root={"yaw": 180})
+        self.draw(self.head, 24, (60, 40, 30), [800, 250, 300, 300])
         away = qa.report(s.store, s.shot(self.sid))["Mara · mouth"]
         self.assertGreater(away["hidden_frames"], 20)
         self.assertEqual(away["frames"] + away["hidden_frames"], 48)

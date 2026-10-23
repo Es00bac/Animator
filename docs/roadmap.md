@@ -98,7 +98,7 @@ workspace they came from.
 ## Phase 6 — Articulated cut-outs ("stamp" pieces)
 - A character can be drawn once as parts (head, torso, upper/lower arms, hands, legs) from its sheet; the rig poses the
   parts directly for small motions, and only frames that need real drawing are generated. Split head layers and face layers
-  (done: eyes and mouth cels placed by the head's face frame, a mouth shape drawn once; docs/design.md "Split cels and face layers")
+  (done: eyes and mouth patches glued to the head drawing that shows and cut to its outline, a mouth shape drawn once; docs/design.md "Split cels and face layers")
   generalize to any part.
 
 ## Principles (the person, 2026-10-22)

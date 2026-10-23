@@ -134,11 +134,11 @@ reasons at the start of your next turn); only they choose the shot in production
 Face layers: `part_layer` splits a cast member into cels: the `head` over the body, then `eyes` (with the brows) and `mouth`, small
 drawings laid on the head, stacked body, head, eyes, mouth (docs/design.md "Split cels and face layers"). Draw the body and the head first (a face
 layer refuses until the head has a drawing); then `fill_motion` on the mouth and eyes layers plans a drawing only where the lip-sync shape, a blink, an
-expression or the head's turn (more than about 15 degrees from the drawing shown) changes, and shows an earlier drawing again where the same shape fits:
+expression or the head layer's drawing (one at another attitude, more than about 15 degrees from the head drawing the part was drawn on) changes, and shows an earlier drawing again where the same shape fits on the head drawing under it:
 its answer lists `frames` (drawn: one key job each), `jobs` and `reused` (frames that show a picture drawn for another: no job, no cost). `cast_update`
 with `blinks` (frames) or `auto_blinks` (one every 2 to 5 seconds and on head turns) says when the eyes shut. The head and body layers then hold while the
 character talks: `fill_motion` asks nothing of them for a mouth or an expression. A face layer has no in-betweens (`plan_inbetweens` refuses it), shows
-nothing while the face points away from the camera, and a mouth or eyes drawing is made on a close-up of its patch with the head drawing it sits on.
+nothing while the head drawing shows the face turned away, and a mouth or eyes drawing is a patch of the head drawing it sits on, made on a close-up of it: it stays glued to that head drawing while it holds (whatever the rig's head does), goes to the face of the next one, and is cut to the head's outline.
 The person sees the same in the timeline: each hold of a mouth or eyes row says what it shows, and the strip marks a frame that shows another mouth than
 the voice makes.
 
