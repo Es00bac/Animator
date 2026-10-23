@@ -30,7 +30,7 @@ sends `{name, args}` to `web/js/desktop.js`, which presses the interface's own b
 | **Cast member** | An asset placed in a shot, with mannequin pose keys and its own cel layer (which can be split into body, head, eyes and mouth cels, "Split cels and face layers") and the frames it `blinks`. |
 | **Layer** | `background`, `cel` (generated drawings of one cast member, or of one `part` of it: body, head, eyes, mouth), `vector` (shapes and effects; a *title* is a vector layer made from words, see "Titles and credits"), `image` (a still), `guide`. Each has opacity, blend, parallax, cadence (`step`: ones/twos/threes), keyframed transform, effects and optional cycle. |
 | **Drawing** | A generated image at one frame of one cel layer. `origin` is `key` or `inbetween`. It remembers what it was made from (`made_from`), so that it can be flagged when that changes ("Outdated drawings"). |
-| **Job** | A frozen generation request: prompt + numbered images (references, pose guide, endpoints). Status: waiting → queued → running → review → approved / rejected / failed / cancelled. A job of type `audio` is a *take* of a sound cue. |
+| **Job** | A frozen generation request: prompt + numbered images (references, pose guide, endpoints). Status: waiting → queued → running → review → approved / rejected / failed / cancelled. A job of type `audio` is a *take* of a sound cue; one of type `edit` changes one marked part of a drawing and leaves the rest of it as it was ("Reviewing in the shot"). |
 | **Cue** | One sound written as text on a shot's (or scene's) timeline: `dialog`, `sfx`, `music` or `ambience`; made into audio by takes ("Audio"). |
 | **Voice** | `asset.voice` of a character: an ElevenLabs voice with its settings; composites and variants speak with their parent's. |
 | **Previs** | The staged, animated 3D animatic of a shot (its cast's pose keys, layout blocks, staging camera, lights and length) as the person last approved it: `previs` `{approved_at, by, signature, parts}` on the shot, or on its scene for a shot linked to one. While the setting `require_previs` is on (it is by default), no drawing of a shot is promoted or started until its previs is approved and current ("Previs" below). |
@@ -951,6 +951,26 @@ checks found nothing, and the person (or the director, looking at the sheet) dec
   is its bones drawn as capsules and the head as an ellipse (`rig.bones`, radii by focal length over depth), its soles are
   `rig.sole_corners`. A drawing's silhouette is its alpha above one half with thin features opened away (`imaging.solid`, width 1.2 % of
   the figure, at least 3 px).
+- **A figure the frame cuts off, or that something stands in front of** is the normal case of a close shot (a counter, a pot, the edge of
+  the picture), and is judged by what shows of it. The part of the working canvas the layer is seen in is the picture less the layers
+  above it that hide it as the compositor stacks them (`occluding_layers`: pictures of their own, in the normal blend, at full strength:
+  cut-outs, holdouts, other characters; not glows, shadows or vector shapes); the drawing and its guide are cut by it the same way
+  (`_Review.look`), so a part nobody sees counts for neither. A layer is measured this way when the figure touches the edge or a
+  holdout covers part of it in any frame of the run, whole otherwise. Then: *size* is the square root of the areas in view (drawn over
+  guide), *place* the offset of their centroids, over the height of the guide in view; a pop is the change of those between the two rows
+  at a cut beyond the guide's own, plus the change of the outline (the overlap of the two drawn silhouettes lined up by their centroids,
+  both cut by what shows in both frames, against the guide's); the limits for a change of size are looser here, 8 % between two
+  drawings (`POP_SIZE_CUT`), 12 % off the run's median and 15 % across it (`SCALE_OFF_CUT`, `SCALE_TREND_CUT`), as the area in view
+  is a rougher measure than a height (a raised arm moves it by a few per cent); *pose* is the overlap of the guide laid on the drawing at the size and place that
+  fit best, in the part in view (`_fit`: a cross-correlation over scales, so what fits is searched, not assumed). A drawing that
+  overlaps its guide by less than a quarter as it stands is not measured for size and place (`LIE_MIN`: the pose check says it is off),
+  and less than 5 % of the guide in view is too little to compare at all (`SEEN_MIN`).
+- **What a check could not look at is said.** Every check that cannot run, on some frames or all of them, leaves an entry in the answer's
+  `unchecked` ([{check (pop, size, pose, feet), reason, frames [first, last], count, layer_id, layer, cast}]) and in its `summary`
+  ("Nothing flagged in frames 0–5, though not everything could be checked: pose: Bob is out of the picture, or hidden by what stands in
+  front"; with flags, "Not checked, and why: ..."): the figure is out of the picture or hidden, only a few per cent of it is in view,
+  fewer than three drawings to tell a typical one by, no foot planted on the floor (or out of view). The dialog and the director's
+  words carry the same sentence.
 - **Silhouette continuity (a pop).** At every change of drawing: the drawn silhouette's centroid and bottom move, its height changes, and
   its outline overlaps the last one's, each *beyond what the rig's silhouette does between the same two frames*. Limits: centroid or bottom
   5 % of the figure's height (the bound `shot_qa`'s `jump_bound` has always used), height 5 %, and 20 % of overlap lost (IoU measured with the
@@ -993,11 +1013,24 @@ checks found nothing, and the person (or the director, looking at the sheet) dec
   drawings will vary more (hair, clothes, a style that does not follow the mannequin's capsules), so the reference is the run's own median
   and the flag is advisory; it needs three drawings at their own frames with the figure inside the frame. A drawing flagged as off the guide
   explains the change of shape (and a small change of size) it makes next to its neighbours, which is not said again.
+- **Holds.** A drawing held over frames while the rig moves on from the pose it was made for is flagged (`hold`, from the rig alone, so
+  a figure the frame cuts off is as measurable as any): for each held frame, `qa.pose_error` of the drawing's frame against that frame
+  (the rig's joints at the drawing's frame, carried to the frame as the compositor carries it, against the joints there, over the
+  figure's height: shot_qa's own function, taken over the joints that are in the picture and not hidden at that frame, `pose_gap`: the same
+  number where the whole figure shows, and a shin that swings below the picture, which shot_qa counts, is no slideshow and is said
+  in `unchecked` instead), flagged from `HOLD_POSE` = 0.06, shot_qa's default `pose_bound`, over the frames from the first
+  one past it to the end of the hold; `compose._stale` (the animatic's own test) names the frame from which the animatic stops showing
+  the drawing. Severity is how far the rig moved: the worst error over 0.06, and at least medium once the animatic gives the drawing
+  up. The answer says it plainly ("frames 1–24 hold the drawing of frame 0 while Hana's pose moves on: by frame 24 the rig is 0.31 of
+  the figure's height from it ...; at frame 25 it jumps to the next drawing. Draw in-betweens between 0 and 25") and is `inbetween` (the
+  studio's `plan_inbetweens` between the two drawings) when a drawing follows, else `draw` (the next key). A pop at the cut that ends a
+  hold, and a foot slid by the hold's carry, are the same cause and are not said again. A figure that stands still is not a hold, however
+  long: "held" is a fault only while the rig moves away.
 - **Frames with no drawing** are flagged too (medium at least, high from twelve frames).
-- **A flag** is `{id, kind (silhouette, palette, contact, scale, design, pose, missing), label, severity (high, medium, low: its score, the measure
+- **A flag** is `{id, kind (silhouette, palette, contact, scale, design, pose, hold, missing), label, severity (high, medium, low: its score, the measure
   over its limit, is at least 2.6, 1.6, 1), score, layer_id, layer, cast, frames [first, last], frame (where to look), text (a plain
-  sentence: "The colour of Bob's legs and feet is blue instead of orange from frame 7 to 9"), action {do: redraw | draw, frame (the
-  drawing's own frame), also (the other drawings with the same fault), layer_id, job_id (the job whose approval made it, when there is
+  sentence: "The colour of Bob's legs and feet is blue instead of orange from frame 7 to 9"), action {do: redraw | draw | inbetween,
+  frame (the drawing's own frame), between ([a, b]: the two drawings an `inbetween` goes between), also (the other drawings with the same fault), layer_id, job_id (the job whose approval made it, when there is
   one), pending ({job_id, status} of a newer attempt at that drawing still waiting, queued, running or in review), under_review (the
   drawing is a candidate, see below: reject it with the note, regenerating), note (what to tell the image worker, in plain words)}, numbers}`. A redraw goes through `job_redraw` of that job, else `draw_key` with the note as its direction;
   the review never changes a drawing.
@@ -1005,16 +1038,22 @@ checks found nothing, and the person (or the director, looking at the sheet) dec
   `{start, end, frames, layers: [{id, name, cast, carry, sheet (there was a front sheet), window (the part of the frame to show), checked
   (what the checks had to look at), rows [{f, shown, held, cycle, blob, candidate (the job, when the row shows a candidate), box (the
   figure in frame pixels)}], drawings {frame: {id, blob, job_id, placement, candidate, overlap (with the guide), candidates [{kind
-  earlier|redraw|approved, label, blob, job_id, placement, note}]}}}], flags, counts, summary, limits, thresholds, candidates}`. A drawing's candidates are its earlier approved versions
+  earlier|redraw|approved, label, blob, job_id, placement, note}]}}, unchecked}], flags, counts, summary, limits, thresholds, candidates,
+  unchecked}`. A drawing's candidates are its earlier approved versions
   (`drawing.history`) and the redraws waiting for review (jobs in `review` for that drawing), with the window each was drawn for. Answers
   are kept (six, under a digest of the shot, its drawings, front sheets and waiting redraws), so the interface's and the director's requests
   share one run.
 - **Pictures.** `sequence.cell` is one frame of the layers over the shot's backgrounds (or a plain ground), cut to the figure's window, with
   the mannequins over it when asked (`render_frame`'s rig overlay), or with a candidate in place of a drawing; `sequence.sheet` is the contact
   sheet: the frames side by side in order (at most 48), each numbered ("f12", and "d9" when it shows the drawing of frame 9, held), flagged
-  frames outlined in the colour of their worst flag and tagged with its kind. Neither changes anything.
-- **A drawing under review is a frame of its shot** (`candidate_jobs`, `context`, `strip`). A *candidate* is a key or in-between job in
-  `review` with a picture. `review`, `sheet` and `cell` take candidates and show each at its frame as if it were approved, in place of the
+  frames outlined in the colour of their worst flag and tagged with its kind. Neither changes anything. Every tile of a sheet is the
+  same crop of the picture, so a pop is a pop on the page: the run's `window` (per layer, merged over layers) is the union of the
+  boxes of the guide's figure and of every drawing shown over the range (drawn ones that stick out of the guide included), with some air,
+  and the whole picture when that is most of it (four fifths each way); a tile that differs from its neighbour differs because the
+  picture does (a camera that pushes in shows it), never because it was cut another way.
+- **A drawing under review is a frame of its shot** (`candidate_jobs`, `context`, `strip`). A *candidate* is a key, in-between or edit job (a part
+  of a drawing changed, its colours matched, a part taken from another frame: "Reviewing in the shot") in `review` with a picture; of
+  several for one frame the newest is the one that shows, as in the compositor's own `candidates`. `review`, `sheet` and `cell` take candidates and show each at its frame as if it were approved, in place of the
   drawing there, held over its exposure like any drawing (to the next drawing, or through a cycle). `sequence.drawings_of` is the one place
   that choice is made and it leaves the answer where the compositor reads it (`compose._drawings`' cache entry), so the compositor is not
   touched and nothing is written: the drawing keeps its approved pixels until the job is approved. The review judges a candidate like any
@@ -1037,7 +1076,7 @@ checks found nothing, and the person (or the director, looking at the sheet) dec
   takes the drawing's own pictures: an earlier version, or a redraw waiting); each takes `candidates=<job id>,<job id>` (or `all`).
   `GET /api/jobs/{id}/context?around` (1-6 frames either side, default 3) and `.../context.png?w` are the context and its strip. The MCP tool
   `review_sequence` (at most 48 frames) returns the sheet as image content and the flags in words, each with the `job_redraw`, `job_reject`
-  (a candidate) or `draw_key` that answers it; `job_get` of a key or in-between in review returns the job as before, then the strip as image
+  (a candidate) or `draw_key` that answers it; `job_get` of a key, in-between or edit in review returns the job as before, then the strip as image
   content and the checks in words (any other job is only the job).
 - **In the interface** (`web/js/sequence.js`, arithmetic in `sequence-math.js`, tested by `tests/test_sequence_ui.py`): the dialog *Sequence
   review* opens from the timeline's selected frames (**Review**, beside *Note on frames*; a layer's right-click menu has *Review a sequence
@@ -1055,7 +1094,13 @@ checks found nothing, and the person (or the director, looking at the sheet) dec
 - **What was measured.** These limits were set with synthetic drawings (renders of the mannequin itself, put in the store as approved
   drawings; flat colours, an outline and random placement jitter added): a clean 24-frame walk gives no flags up to a jitter of 0.9 % of the
   figure's height, and low ones from 1.3 %. They have not been measured on real image-model drawings yet: expect to move them once a library
-  of approved runs exists, and read `thresholds` in the answer for the values in use.
+  of approved runs exists, and read `thresholds` in the answer for the values in use. The first real shot it was tried on (a close shot of
+  an old woman at a counter, frames 0-47, a drawing held 25 frames and then another with a different size, pose and place) was rebuilt
+  locally from the shot's own rig, camera and blocks and the layer's pictures over a plain ground: the figure runs off the bottom of the
+  picture and a counter hides her lower body, so the checks that need the whole figure ran on none of the frames and the answer was
+  "nothing flagged". By what shows, the cut at frame 25 is the one outline change of the run that stands out (the two drawings overlap by
+  74 %, once lined up, where the guide's outline overlaps by 99 %; the other changes from one drawing to the next are 87-91 %), and the
+  rig stands still until frame 22 (shot_qa's pose error is 0.003 at frame 24), so it is not a hold.
 
 ## Depth sort (`compose.plate_order`, `web/js/compositor-plate.js` plateOrder)
 With `shot.depth_sort`, the cast's cel layers and the set pieces' cut-out layers (image layers with `object_id`) are
@@ -1300,6 +1345,130 @@ numbered pictures as a grid (click to enlarge, Previous and Next walk through th
 given and the label as the prompt words it; the words below with every "Image N:" line tied to its picture by number (hover
 or click either side); the result beside them; and a header in plain words ("Everything the image model was given to draw
 frame 12 of Mara"). It refreshes itself when its job moves on, for instance from preview to fixed.
+
+## Reviewing in the shot (`studio_edit.py`, `regions.py`, `server_review.py`, `web/js/stage-review.js`, `stage-region.js`, `stage-place.js`, `stage-live.js`, `review-model.js`, `live-model.js`)
+The person is not an animator: the only way they can tell whether a frame is right is to see how it sits in the shot, from the timeline or the viewport, and then say
+what is wrong. So a drawing waiting for review is shown *in the shot*, and what they say about it has somewhere to go: approve, edit only a part, redraw, move it, or
+ask the director. The studio decides nothing new here: every button is an existing or new studio route, so the review policy and the person's role (`can_review`) are
+exactly those of `approve`.
+
+### Candidates in place
+- A **candidate** is a drawing job (`key`, `inbetween` or `edit`) in `review` with a result. Its window is what `approve` would store (`compose.job_placement`: the
+  registered result's window, else the one the job was frozen with, else the legacy whole-canvas window). `Studio.candidates(shot_id)`, `GET /api/shots/{id}/candidates`,
+  lists them in frame order: `{job_id, type, mode, drawing_id, layer_id, frame, origin, blob, placement, title, who, attempt, review_class, since, base, note, feedback,
+  by}`; `base` is the picture the candidate would replace (`{blob, placement, label}`: the approved drawing, or the picture an edit was made from), `null` for a first
+  drawing.
+- **`compose.render_frame(..., candidates=False)`**, `GET /api/shots/{id}/frame.png?candidates=1` and the MCP `render_frame`'s `candidates`: each cel layer is given its
+  candidates as drawings at their frames (the newest job wins a frame), so exposure holds, `cycle` and carry treat them like approved drawings; each is outlined (where its
+  pixels are, through the matrix that placed them) and marked IN REVIEW. `compose.export` and `export_project` never pass it: a finished render never holds an unapproved drawing.
+- **In the browser** `review-model.js withCandidates(drawings, candidates, {show, before, moved})` hands the candidates to the compositor as drawings of their layers
+  (`candidate` = the job id, which `compositor.js` copies to the layer's report entry), memoized so playback pays nothing: they show while playing, and in Animatic and Final
+  alike (the *In review (n)* toggle in the toolbar, on by default, turns them off; with it off the picture is approved drawings only). `shownAt` says which candidate a frame
+  shows (a held one too: *held from frame 30*). The outline is drawn from the report (`entry.M`, the window's box and the fractions of it the picture fills: a drawing is
+  outlined where it draws, not where its canvas ends) in an SVG layer over the picture with an *In review* chip, and a chip is a button that picks that candidate.
+- **Mouth and eyes drawings** ("Face layers") wait in review like any drawing and are shown in place the same way: the candidate carries `face` and `made_for` (its job's, or the
+  approved drawing's it is an edit of), so the compositor glues it to the head drawing that shows by what it was made for and drawn on (`_candidates`, `withCandidates`), and cuts it to that
+  drawing's outline. An approved edit of one reaches the frames that show the same picture (`_sync_reuse`).
+- **A/B in place** (`before`): *Compare* swaps the candidate for what it would replace (its `base`, or nothing where it replaces nothing, i.e. what the layer showed there
+  before) at the very same spot, chip and outline marked *Before*.
+- **Live:** a `job.*` event of the shot (and `drawings.*`) refreshes the list at once (one small GET, 40 ms debounce), the timeline's frame strip flips to *In review* through
+  the frame states, and the candidate appears in place if the playhead is on it (or held through it). Nothing moves the playhead unless *Follow along* is on.
+
+### The review bar and "Needs changes"
+A row of fixed height above the picture (it never changes the picture's size when it appears), `stage-review.js`. With a candidate on screen it says *In review*, who, key or
+in-between, the frame, the attempt, who asked and the policy, what the person asked for (an edit's words) or said was wrong, and has **Approve (A)**, **Needs changes… (N)**,
+**Redraw**, **Reject** (the Review tab's reject, with no words and no new attempt), **Edit a part (E)**, **Move or resize**, **Compare (C)**, **What the model sees**, and *◀ 2 of 5 ▶* (`[` `]`: the previous and next drawing waiting in this shot, in
+frame order). Without one it says how many wait and has the same stepper. A, E, N, C, [ and ] work while the Composite tab shows and nobody is typing; the A of the Review tab
+never also fires (the capture-phase handler stops it). The Review tab's cards have **See it in the shot** (`ctx.seeInShot`: the shot, the frame, the Composite tab, the
+candidate picked and outlined for a moment), and a click on an *In review* cell of the timeline's frame strip does the same (`review-cell`).
+- **Needs changes…** takes the person's words and one of four choices (`review-model.js NEEDS`): *Edit only a part* (the region tool opens with the words as its sentence),
+  *Redraw it* (`POST /api/jobs/{id}/reject {note, regenerate: true}`: the words are the new attempt's correction), *Move or resize it* (the placement tool) or *Ask the
+  director* (a `fix` note on that frame, with `job_id`, through the usual notes, and the request sent to the open director conversation, which decides). Whatever is chosen, the
+  words are first kept on the job (`POST /api/jobs/{id}/feedback {text, action}`, `Studio.note_job`: `job.feedback = [{ts, by, text, action}]`, in `candidates` and in
+  `job_get`); an edit also keeps its sentence on the job it was made from.
+
+### Region edits (job type `edit`)
+The image model gets text and attached pictures and returns one picture; there is no mask parameter, so the studio enforces "leave the rest alone" itself.
+- **Asking** (`Studio.request_edit`, `redraw(job_id, note, region=…)`, `POST /api/jobs/{id}/redraw {note, region}`, the MCP `job_redraw` with `region`): the job is any drawing
+  job in review (the edit starts from its result) or an approved one (from the drawing's current picture). `region` is `{x, y, w, h}` or a polygon `[[x, y], …]` (or
+  `{points}`), in frame pixels, mapped through the drawing's window; or `{mask: <blob>}`, a picture in the drawing's own pixels (what the interface paints, uploaded with
+  `POST /api/blobs`; its alpha, else its brightness). The mark is stored as a blob, thresholded, at least 16 pixels. The job is `type: "edit"`, `review_class` of the drawing's
+  origin (`key` / `inbetween`), `priority` -1 (someone is waiting), `request {note, mode: "model", region, mask, base: {blob, placement, job_id, made_by, origin}}`; `base.blob` pins the
+  exact picture when it is asked for. An edit job never touches its drawing's `status` or `job_id` (`_new_job` and `set_job` leave them alone), and `frame_states` shows the
+  frame as *review* / *running* / … like any drawing job, `previs.GATED` does not hold it (the drawing exists already), the production focus does.
+- **What it is given** (`freeze_edit`; `GET /api/jobs/{id}/inputs` shows it, `sees.py` knows every picture and paragraph): the crop window is `regions.crop_window`: the mark's
+  box with `MARGIN` = 0.45 of its larger side around it, shaped like the nearest of `framing.CANVASES`, at least `MIN_CROP` = 0.22 of the drawing's larger side, slid inside the
+  drawing where it fits (and reaching past its edge, transparent there, where it does not); the mark is always inside it. Pictures, in order: **1** `EDIT CROP` (the crop on the
+  character's flat key colour, at the canvas' size), **2** `MASK of the edit` (white inside), **3** `WHOLE DRAWING with the area to change outlined` (key colour, the area faintly
+  tinted and outlined in magenta, at most 1536 px), then the model-sheet views nearest the camera's angle (3), the detail sheets the frame needs (`_detail_sheets`) and the
+  style sample; the words are `prompts.cel_edit`: the person's sentence, the shot's action and moment, the design, *change ONLY what the white area covers … everything else
+  identical*, *match line weight and colours*, the canvas, the key-colour rule, the style, one image. `frozen.edit = {base, placement, mask, window, canvas, sigma, image_size}`.
+- **What comes back** (`finish_edit`, called by `JobEngine._run` for `frozen.edit`; no registration, no `raw_blob`, so `reregister` leaves an edited drawing alone): the keyed picture
+  is scaled to the crop (`LANCZOS`), **aligned** (`regions.align`: the unmarked pixels within `ring` = 0.6 of the mark's larger side around it, minus 2 px at the mark's edge, are
+  the evidence; brightness over mid-gray and alpha of both pictures are compared for every whole-pixel shift within `reach` = 4 % of the crop by FFT cross-correlation, the way
+  registration finds where a drawing sits, and a shift is taken only if it cuts the error to 85 % or less), and **composited** (`regions.composite`).
+- **The paste** (`regions.weights`, `composite`): the mark's weights are its binary mask blurred by a truncated Gaussian of σ = `sigma_for(window)` (`FEATHER` = 0.006 of the crop's
+  larger side, 1.5 to 6 px) cut at `radius(σ)` = ⌈3σ⌉ pixels: ≈1 inside, a soft edge across the mark's own edge, and *exactly 0* farther than that. Inside the band the result is
+  `base·(1−w) + new·w` in premultiplied RGBA (so a part the model made transparent erases, and colour is never smeared with a transparent pixel's); everywhere else, and wherever
+  the weight is 0, the result is **the base's own bytes** (`tests/test_review_in_place.py` MaskCompositingTest checks every pixel outside the band, for three feathers). `result =
+  {blob (the whole drawing), placement (the base's), edit: {raw_blob, align: {dx, dy, error_before, error_after, reach}, band, window, sigma, base, mask}}`.
+- **Approving** (`approve` → `_approve_edit`): the drawing gets the picture as a new version (`history` keeps the old blob, job and placement; `approved_job` and `job_id` are the
+  edit's). It is refused, in words, if the drawing's picture is not the one the edit started from (something else was approved meanwhile: approving would undo it), unless the edit
+  was made from a candidate still in review, which is then rejected as *Replaced by its edited version*. Rejecting leaves the drawing untouched. Redrawing an edit repeats it with new words.
+  The review policy of the drawing's class decides who may approve it, `auto` approves it on arrival, exactly as for a key or an in-between. An edit does not change what the drawing was
+  drawn for: the drawing keeps its `made_from` (one made from a candidate takes the candidate's), so "Outdated drawings" stays true to it; and when it is out of date, drawing it again
+  is asked of the job that drew it before any edit (`Studio.drawn_by`, through `request.base.made_by`), never the edit repeated.
+
+### Fixes that need no model (`Studio.fix_region`, `POST /api/jobs/{id}/fix {kind, region, from_frame?, note?}`)
+Same mark, same paste, same review (the job is made in `review` with `worker: "studio"`, `frozen.note` saying no image model was used, and approved at once under `auto`).
+- **`colors`**: `regions.palette` quantizes the solid, non-line-art pixels (luma ≥ 0.30) of the character's approved hero view into ≤ 14 colours (the rare ones dropped);
+  `match_colors` finds ≤ 6 colours in the marked part's own non-line pixels, sends each to the nearest palette colour (redmean distance) and shifts every pixel of that cluster by
+  the same amount, so edges and shading keep their shape; line art (dark pixels) is left alone. *The colours of that part already match the character sheet* if nothing moves.
+- **`take`** (`from_frame`): the approved drawing of the same layer at that frame is placed on this drawing's canvas through the two windows (`framing.place_into`, so *by where both
+  sit in the shot*), aligned by the same search (reach 6 %), and pasted under the mark.
+
+### Placement fix (`Studio.set_placement`)
+A drawing is placed by its window `[x, y, w, h]` of the shot frame. `POST /api/jobs/{id}/placement {placement}` stores one on a candidate's result (used by `approve`);
+`POST /api/shots/{id}/drawings/{did}/placement` moves an approved drawing (its old `{blob, job, placement}` goes to `history`, and the person's edit needs a reason like every
+other edit of a shot: `server.EDIT_SUFFIX`, 428 without `X-Animator-Why`; it is recorded as an action for the director). Both are refused unless the caller may approve that class
+(the same `review_policy` test), and a scale beyond 20× either way is refused. The browser's tool (`stage-place.js`) draws a box on what the drawing draws with four corner
+handles: drag inside to move (Shift: straight), a corner to resize (uniform, Shift: free, Alt: about the middle), arrow keys nudge (Shift: 10); the compositor is handed the
+dragged window (`withCandidates` `moved`), so the preview goes through the layer's own transform, camera move and carry, and the pointer is taken into the window's space through
+the inverse of the matrix the compositor drew the layer with. Enter keeps, Esc leaves it.
+
+### The region tool in the browser (`stage-region.js`)
+Opens on a candidate (*Edit a part*, `E`, or *Needs changes*) or, for an approved drawing, from the toolbar's **Fix a drawing ▾**, on the selected character's drawing at the
+playhead: the view zooms to the drawing (and goes back when the tool closes), a panel docks at the side (drag its first line to move it). A **brush** (size slider, a circle shows its
+size), an **eraser** and a **lasso** (Alt takes an area out) paint a mark on a canvas the size of the drawing's own picture, so it stays on the drawing when the view moves; Undo
+(Ctrl+Z) and Clear. *Redraw this part* needs a sentence; *Match colours to the character sheet* and *Take it from [frame]* need none. The mark is uploaded (`POST /api/blobs`) and
+named as `{mask}`; the result is a candidate in place, with A/B against the picture it edited.
+
+### What is happening (`stage-live.js`, `live-model.js`)
+A line over the picture, from the state the app keeps and the studio's events (`happening()`, pure): *Drawing Hana f34 and f36 (2 of 5 painters busy)* (`image_workers` + the
+remote workers' counts), *3 more in line*, *2 drawings wait for earlier ones*, *the queue is paused*, *N wait for you to approve the animatic*, *1 drawing waits for you at f30*
+(*for approval* when the class is left to the director), *1 drawing failed at f12* (for 15 minutes), and the director: its last `say` (two minutes) or *The director is working*.
+Each part is a button to its frame or tab. A frame being drawn pulses (a dashed box on the layer's window through the layer's matrix, `run-quad`) when the playhead is on it,
+labelled *Hana · Drawing… 1:12 · usually about 2:30* (the median of the last twelve finished drawings of that kind, two at least); a drawing in line or waiting gets the same box, still and
+fainter, labelled *Next in line*, *In line · 2 drawings ahead* or *Waiting for earlier drawings* (`pendingMarks`). A change of the shot by the director
+(`shot.updated` from an agent, not the plan or a cue) shows as a chip that fades after about seven seconds (*the director · Moved the camera key at frame 40*, a click goes to
+the frame). **Follow along** (a toggle, off by default, remembered): on `job.review` / `job.approved` of a drawing of this shot the playhead goes to its frame, never while playing.
+The views already refresh from `shot.updated` (120 ms debounce, `app.js`); nothing here asks the studio for anything but the candidates.
+
+### Measured on the real image model
+2026-10-23, a throwaway studio, one character drawn by Codex (a 1024 x 1536 cut-out), three edits of one of its hands: *make it a closed fist*, *a red leather glove, same pose* and
+*spread the fingers wide* (a mark that cut across the palm). Each took 93 to 96 s, the model gave the crop back on exactly its own canvas (the alignment search found a shift of
+0 px every time: it is a safeguard, which the offline fake exercises with a drift), the crops were 338 to 370 px (so σ = 2.0 to 2.2 px, band ±7 px) and every pixel outside the band was
+the drawing's own. Looked at 7 to 8 times enlarged, nothing showed at the wrist, at the cuff or across the flat skin of the palm where the mark's edge ran: the lines carried on and the
+colours matched, which is why the defaults were kept. What does show is a limit that is the point of the tool: new pixels can only appear inside the mark, so a finger that now reaches
+past it is cut where the mark ends (with the soft fade). The panel says *leave room for the change*.
+
+### Tests
+`tests/test_review_in_place.py` (no model turn: the fake Codex answers an edit crop with the same picture drifted and the marked area painted red): candidates in `render_frame`
+only with the flag, held, outlined, never in an export; `candidates` with `base` and placement; the edit's frozen pictures and words, mask, crop, `sees` tables; rect, polygon and
+painted regions and their refusals; the whole run (aligned, pasted, every byte outside the feather the drawing's own); approve (new version, history), reject (untouched), the stale
+refusal, an edit of a candidate replacing it; policy refusals through `approve`, `reject` and the placement routes; `auto`; colour match and take-from-frame; placement fixes and
+the reason; `job_redraw` with a region over HTTP and MCP. `tests/test_review_ui.py` (node): the candidate drawings, exposure, A/B, the pointer's pixels, moving and resizing, the
+words of the live line and the chip.
 
 ## Quality reel (`reel.py`, `reel_shots.py`, `reel_report.py`, `context.py`; `python3 -m animator reel ...`)
 A repeatable reel of the hard cases, to compare how well different context strategies hold up: the same six shots drawn once for each

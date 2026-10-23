@@ -219,7 +219,7 @@ export async function mount(container, ctx) {
   // The frames around a drawing, looked at together: in its shot (opening it first), on its layer.
   async function sequenceAround(job) {
     await gotoShot(ctx, job.shot_id, job.frame);
-    const waiting = (job.type === 'key' || job.type === 'inbetween') && job.status === 'review' && job.result?.blob;   // a drawing waiting for review is shown in place
+    const waiting = ['key', 'inbetween', 'edit'].includes(job.type) && job.status === 'review' && job.result?.blob;   // a drawing waiting for review (an edit too) is shown in place
     if (ctx.state.shot?.id === job.shot_id) ctx.showSequence({ layerId: job.layer_id, frame: job.frame, candidates: waiting ? job.id : undefined });
   }
 
@@ -297,7 +297,8 @@ export async function mount(container, ctx) {
         el('span', { class: 'rv-notewrap' },
           el('select', { 'aria-label': 'Note type', onchange: (e) => { s.verdict = e.target.value; } }, ['fix', 'good', 'idea', 'question'].map((v) => el('option', { value: v, selected: v === s.verdict }, v))),
           btn('Add note', '', addNote, noShot ? 'Notes are pinned to a shot; use Reject & redraw to comment on a reference sheet.' : 'Pin your note to this frame of the shot', noShot)),
-        job.shot_id ? el('button', { class: 'ghost sm', onclick: (e) => { e.stopPropagation(); gotoShot(ctx, job.shot_id, job.frame); } }, `Show in shot${job.frame != null ? ` (f${job.frame})` : ''}`) : null,
+        job.shot_id ? el('button', { class: 'ghost sm', title: 'Open the shot at this frame with this drawing in place, where it will sit once approved: the way to tell if it fits',
+          onclick: (e) => { e.stopPropagation(); if (ctx.seeInShot && job.frame != null) ctx.seeInShot(job); else gotoShot(ctx, job.shot_id, job.frame); } }, `See it in the shot${job.frame != null ? ` (f${job.frame})` : ''}`) : null,
         job.shot_id && job.layer_id && job.frame != null ? el('button', { class: 'ghost sm', title: 'Play the frames around this drawing together and see what the numbers find in them', onclick: (e) => { e.stopPropagation(); sequenceAround(job); } }, 'In sequence') : null));
     return c;
   }

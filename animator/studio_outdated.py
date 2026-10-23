@@ -188,7 +188,7 @@ class OutdatedMixin:
             if reasons:
                 kinds = list(dict.fromkeys(k for k, _t in reasons))
                 out.setdefault(d["layer_id"], {})[f] = {
-                    "drawing": d["id"], "job": d.get("approved_job"), "origin": d.get("origin"), "level": d.get("level") or 0,
+                    "drawing": d["id"], "job": self.drawn_by(d.get("approved_job")), "origin": d.get("origin"), "level": d.get("level") or 0,
                     "why": kinds, "reasons": [{"kind": k, "text": t} for k, t in reasons], "text": " ".join(t for _k, t in reasons)}
         return out
 

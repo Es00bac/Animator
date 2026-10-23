@@ -44,6 +44,12 @@ IMAGE_KINDS = [
      "The set behind the character, only to judge scale, perspective and light.", True),
     ("style", r"Art style reference", "Art style",
      "A sample of the project's look (line, colour and shading). Only the style is meant to be copied.", False),
+    ("edit_crop", r"EDIT CROP of (?P<who>.+?), frame (?P<f>\d+)", "The part to change",
+     "The exact piece of the approved drawing to edit, cut around the marked area with some of its surroundings. Only the marked area may change.", False),
+    ("edit_mask", r"MASK of the edit", "The mask",
+     "White is the only area that may change; black must stay exactly as it is. The studio also keeps everything outside it itself.", True),
+    ("edit_whole", r"WHOLE DRAWING with the area to change outlined", "The whole drawing, area outlined",
+     "The whole drawing with the part to change outlined in magenta, so the model sees where the crop belongs and what is around it.", True),
     ("part", r"The character's (?P<part>\w+) drawing on its own layer \(frame (?P<f>\d+)\)", "The {part} drawing, frame {f}",
      "This character is drawn in layers. This is another layer's drawing, placed on this canvas: a new head or body has to join it; a mouth or eyes drawing is a patch of it, copied exactly except for the feature that changes.", False),
     ("expressions", r"EXPRESSION SHEET of (?P<who>.+?):", "Expression sheet",
@@ -103,7 +109,9 @@ def describe_image(label: str) -> dict:
 PROMPT_PARTS = [
     (r"Attached images, in order:|No images are attached", "The pictures, numbered"),
     (r"Draw the (?:key|in-between) animation drawing|Create one reference image|Paint the background plate|"
-     r"Draw .+ as a cut-out set piece|Draw the (?:mouth|eyes and brows) drawing of", "The job"),
+     r"Draw .+ as a cut-out set piece|Draw the (?:mouth|eyes and brows) drawing of|Edit one part of an existing animation drawing", "The job"),
+    (r"This is a local edit", "What to change, and what to leave alone"),
+    (r"Inside the white area, match", "Matching the drawing"),
     (r"Draw the character's base body design|Draw the character exactly as the description says", "What to draw"),
     (r"This is a combination of existing approved designs", "What it is made from"),
     (r"This is a variation of the referenced location", "What it varies"),

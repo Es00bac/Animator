@@ -16,6 +16,11 @@ measured against the rig's own silhouette at the same frames:
               *slips*, in pixels
   scale       the drawn height over the mannequin's projected height across the run: a drawing the wrong size, or a drift
   pose        a drawing's outline against the guide's: it overlaps it much less than the drawings around it overlap theirs
+  hold        a drawing held while the rig moves on from the pose it was made for (shot_qa's pose error, from the rig alone)
+
+A figure the frame cuts off, or that something stands in front of (a counter, a pot), is measured by what shows of it: the guide
+is laid on the drawing inside the part of the picture that shows (`_fit`, `_occluders`), the same cut for both, so its head,
+shoulders and hands are compared. What a check could not look at, and why, is in the answer (`unchecked`) and its summary.
 
 A drawing waiting for review is a *candidate*: shown at its frame, and held over its exposure, as if it were approved
 (`drawings_of`, the one place that picks the drawing of a frame; the compositor reads what it puts in the cache), so a drawing is
@@ -39,7 +44,7 @@ from collections import OrderedDict
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from . import compose, framing, imaging, rig, timing
+from . import compose, imaging, qa, rig, timing
 from .errors import StudioError
 from .model import new_layer
 
@@ -56,6 +61,7 @@ SHEET_FRAMES = 48
 POP_SHIFT = 0.05          # centroid or bottom moves this much more than the rig's does between two drawings (shot_qa's bound)
 POP_SIZE = 0.05           # height changes this much more than the rig's does
 POP_SHAPE = 0.20          # the outline loses this much more overlap (1 - IoU) than the rig's does
+POP_SIZE_CUT = 0.08       # ... height changes this much, for a figure cut off (its size is then the area that shows: a rougher measure)
 SWAP = 20.0               # a colour with no colour of the other drawing within this distance is gone (or new)
 SWAP_WEIGHT = 0.04        # ... if it covers this much of the figure
 SHIFT_HARD = 12.0         # mean nearest-colour distance between two drawings that is a flicker on its own
@@ -66,20 +72,24 @@ OFF_WEIGHT = 0.06         # ... if it covers this much of the figure
 LOST_WEIGHT = 0.25        # a sheet colour that covers this much and is gone from the drawing
 SLIP = 0.03               # a planted foot's drawn contact drifts this much from its first planted frame
 POSE_IOU = 0.10           # a drawing's outline overlaps the guide's this much less than the run's median drawing does
+HOLD_POSE = 0.06          # a held drawing is this far (shot_qa's pose error, of the figure's height) from where the rig has moved on to
 SCALE_OFF = 0.08          # a drawing's height over its guide's differs from the run's median by this much
 SCALE_TREND = 0.10        # ... or changes this much across the run
+SCALE_OFF_CUT = 0.12      # (for a figure that is cut off: its size is the area in view, which a change of pose moves by a few per cent)
+SCALE_TREND_CUT = 0.15
 PLANT_HEIGHT = 0.01       # every corner of the sole is this close to the floor (m): the foot is flat on it ...
 PLANT_STILL = 0.015       # ... and its centre moves less than this (m) between frames
 PLANT_FRAMES = 3          # for at least this many frames
 CONTEXT_AROUND = 3        # frames either side of a drawing under review that `context` shows and judges
-CANDIDATE_TYPES = ("key", "inbetween")
+CANDIDATE_TYPES = ("key", "inbetween", "edit")   # the jobs whose result is a drawing (an edit: of a part, a colour match, a part taken from another frame)
 SEVERITY = ((2.6, "high"), (1.6, "medium"), (1.0, "low"))   # a score (measured / threshold) from here up
-THRESHOLDS = {k: v for k, v in dict(pop_shift=POP_SHIFT, pop_size=POP_SIZE, pop_shape=POP_SHAPE, colour_swap=SWAP,
+THRESHOLDS = {k: v for k, v in dict(pop_shift=POP_SHIFT, pop_size=POP_SIZE, pop_shape=POP_SHAPE, pop_size_cut=POP_SIZE_CUT, colour_swap=SWAP,
                                    colour_shift=SHIFT_HARD, off_model=OFF_MODEL, slip=SLIP, scale_off=SCALE_OFF,
-                                   scale_trend=SCALE_TREND, pose=POSE_IOU).items()}
+                                   scale_trend=SCALE_TREND, scale_off_cut=SCALE_OFF_CUT, scale_trend_cut=SCALE_TREND_CUT, pose=POSE_IOU,
+                                   hold=HOLD_POSE).items()}
 
 LABEL = {"silhouette": "Pop", "palette": "Colour flicker", "contact": "Foot slip", "scale": "Size drift",
-         "design": "Off-model colours", "pose": "Pose off the guide", "missing": "No drawing"}
+         "design": "Off-model colours", "pose": "Pose off the guide", "hold": "Held while the pose moves on", "missing": "No drawing"}
 LIMITS = ("These numbers find drawings that disagree with each other or with their guide. They cannot judge acting, appeal "
           "or timing: look at the sheet, and trust your eyes over a flag.")
 BACKDROPS = ("shot", "plain")
@@ -196,6 +206,19 @@ def _capsule(d: ImageDraw.ImageDraw, a, ra: float, b, rb: float):
                    (b[0] - nx * rb, b[1] - ny * rb), (a[0] - nx * ra, a[1] - ny * ra)], fill=255)
 
 
+def _raster(prims, size, sc: float = 1.0, ox: float = 0.0, oy: float = 0.0) -> np.ndarray:
+    """Shapes (_RigAt.prims) drawn on a canvas of `size` after x -> sc * x + ox, y -> sc * y + oy (radii times sc)."""
+    img = Image.new("L", (max(1, int(size[0])), max(1, int(size[1]))), 0)
+    d = ImageDraw.Draw(img)
+    for q in prims:
+        if len(q) == 6:
+            _capsule(d, (q[0] * sc + ox, q[1] * sc + oy), q[2] * sc, (q[3] * sc + ox, q[4] * sc + oy), q[5] * sc)
+        else:
+            cx, cy, rx, ry = q[0] * sc + ox, q[1] * sc + oy, q[2] * sc, q[3] * sc
+            d.ellipse([cx - rx, cy - ry, cx + rx, cy + ry], fill=255)
+    return np.asarray(img) > 127
+
+
 class _RigAt:
     """One cast member's rig at one frame, seen through a layer: world solve, camera, and the matrix T that takes shot-frame
     pixels to the working canvas (compose.frame_matrix, the layer's transform and the camera move included)."""
@@ -216,30 +239,62 @@ class _RigAt:
         q = self.T @ np.array([x, y, 1.0])
         return float(q[0] / q[2]), float(q[1] / q[2]), z
 
-    def mask(self, size) -> np.ndarray:
-        """The mannequin's silhouette (bones as capsules, the head an ellipse) on the working canvas."""
-        img = Image.new("L", size, 0)
-        d = ImageDraw.Draw(img)
+    def prims(self) -> list:
+        """The mannequin's silhouette as shapes on the working canvas (they may run off it): capsules (ax, ay, ra, bx, by, rb), the
+        head an ellipse (cx, cy, rx, ry)."""
+        out = []
         for b in rig.bones(self.world, self.member.get("body")):
             if not rig.in_part(b, self.part):
                 continue
             if b["kind"] == "bone":
                 pa, pb = self.point(b["a"]), self.point(b["b"])
                 if pa and pb:
-                    _capsule(d, pa[:2], b["radius"] * self.focal / pa[2] * self.scale, pb[:2],
-                             b["radius"] * self.focal / pb[2] * self.scale)
+                    out.append((pa[0], pa[1], b["radius"] * self.focal / pa[2] * self.scale,
+                                pb[0], pb[1], b["radius"] * self.focal / pb[2] * self.scale))
             else:
                 c = self.point(b["center"])
                 if c:
-                    rx, ry = (r * self.focal / c[2] * self.scale for r in b["radii"][:2])
-                    d.ellipse([c[0] - rx, c[1] - ry, c[0] + rx, c[1] + ry], fill=255)
-        return np.asarray(img) > 127
+                    out.append((c[0], c[1], *(r * self.focal / c[2] * self.scale for r in b["radii"][:2])))
+        return out
+
+    def mask(self, size) -> np.ndarray:
+        """The mannequin's silhouette (bones as capsules, the head an ellipse) on the working canvas."""
+        return _raster(self.prims(), size)
 
     def sole(self, side: str, sole: dict):
         """The foot's sole on the working canvas: (its four corners in world, their projections) or None."""
         world = rig.sole_corners(self.world, side, sole)
         pts = [self.point(p) for p in world]
         return (world, pts) if all(pts) else None
+
+
+def occluding_layers(shot: dict, layer: dict, f: float) -> list:
+    """The layers that can hide `layer` at frame f: above it as the compositor stacks them (compose.plate_order), a picture of
+    their own (a cut-out, a holdout of the set, another character's drawing), shown at full strength in the normal way. Effects,
+    glows and shadows (other blends, vector shapes) and a head layer of the same character do not hide it."""
+    order = compose.plate_order(shot.get("layers") or [], f, shot)
+    at = next((i for i, l in enumerate(order) if l.get("id") == layer.get("id")), None)
+    out = []
+    for up in order[at + 1:] if at is not None else []:
+        if (not up.get("visible", True) or (up.get("blend") or "normal") != "normal"
+                or up.get("kind") not in ("image", "background", "cel")
+                or (up.get("kind") == "cel" and up.get("cast_id") == layer.get("cast_id"))):
+            continue
+        if float(up.get("opacity", 1.0)) * compose._props(up, f)["opacity"] >= 0.9:
+            out.append(up)
+    return out
+
+
+def _occluders(store, shot, layer, f, size, cache):
+    """The working-canvas pixels something stands in front of the layer on at frame f (a mask), or None when nothing does."""
+    hide = None
+    for up in occluding_layers(shot, layer, f):
+        got = compose.layer_rgba(store, shot, up, f, size, "final", cache)
+        if got is None:
+            continue
+        a = np.asarray(got[0].getchannel("A")) > 200
+        hide = a if hide is None else hide | a
+    return hide if hide is not None and hide.any() else None
 
 
 def _features(mask: np.ndarray):
@@ -354,17 +409,18 @@ def drawings_of(store, shot_id: str, layer_id: str, cache: dict | None = None, c
 
 
 def candidate_jobs(store, shot_id: str, ids=None) -> list:
-    """The drawings waiting for review in a shot (key and in-between jobs in `review` that have a picture), as candidates:
-    [{job_id, type, title, layer_id, frame, blob, placement}] by layer and frame. ids: job ids to take (each must be one such job
-    of this shot, else it is refused in words), or None / "all" for every one."""
+    """The drawings waiting for review in a shot (key, in-between and edit jobs in `review` that have a picture), as candidates:
+    [{job_id, type, title, layer_id, frame, blob, placement, created}] by layer and frame, the newest of a frame last (it is the one
+    that shows). ids: job ids to take (each must be one such job of this shot, else it is refused in words), or None / "all" for
+    every one."""
     def one(j):
-        res, frozen = j.get("result") or {}, j.get("frozen") or {}
-        place = res.get("placement") or frozen.get("placement")   # (as studio.approve places it)
-        if not place and frozen.get("size"):   # asked for before cut-out windows existed
-            shot = store.get("shots", shot_id) or {}
-            place = framing.legacy_window(shot.get("width", 1920), shot.get("height", 1080), frozen["size"])
+        shot = store.get("shots", shot_id) or {}
+        place = compose.job_placement(j, shot.get("width", 1920), shot.get("height", 1080))   # (where Studio.approve puts it)
+        if not place and j["type"] == "edit":   # (an edit is placed as the drawing it edits was: Studio._approve_edit)
+            doc = store.get("drawings", j["drawing_id"]) if j.get("drawing_id") else None
+            place = ((j.get("request") or {}).get("base") or {}).get("placement") or (doc or {}).get("placement")
         return {"job_id": j["id"], "type": j["type"], "title": j.get("title") or j["id"], "layer_id": j["layer_id"], "frame": int(j["frame"]),
-                "blob": res["blob"], "placement": place}
+                "blob": j["result"]["blob"], "placement": place, "created": j.get("created", 0)}
 
     def waiting(j):
         return (j.get("shot_id") == shot_id and j.get("type") in CANDIDATE_TYPES and j.get("status") == "review"
@@ -379,13 +435,13 @@ def candidate_jobs(store, shot_id: str, ids=None) -> list:
             if j is None:
                 raise SequenceError(f"no job {jid}")
             if j.get("shot_id") != shot_id or j.get("type") not in CANDIDATE_TYPES:
-                raise SequenceError(f"{jid} is not a key drawing or in-between of this shot")
+                raise SequenceError(f"{jid} is not a key drawing, in-between or edit of this shot")
             if j.get("status") != "review":
                 raise SequenceError(f"{jid} is not waiting for review ({j.get('status')}): it is not a candidate")
             if not waiting(j):
                 raise SequenceError(f"{jid} has no picture to look at yet")
             out.append(one(j))
-    return sorted(out, key=lambda c: (c["layer_id"], c["frame"], c["job_id"]))
+    return sorted(out, key=lambda c: (c["layer_id"], c["frame"], c["created"], c["job_id"]))
 
 
 def shown(store, shot: dict, layer: dict, start: int, end: int, cache: dict | None = None, candidates=()) -> list:
@@ -528,6 +584,97 @@ def _shape_iou(a: np.ndarray, fa: dict, b: np.ndarray, fb: dict) -> float:
     return _iou(out, b)
 
 
+FIT_SCALE = (0.55, 1.8)    # how much bigger or smaller than its guide a drawing can be and still be laid on it
+FIT_REACH = 0.5           # how far (of the picture) it can lie from its guide
+SEEN_MIN = 0.05           # at least this much of the guide's silhouette must be in view (the picture, less what stands in front)
+LIE_MIN = 0.25            # a drawing that overlaps its guide less than this, as it stands, is not measured for its size and place
+
+
+def _rig_area(prims) -> float:
+    """The area of the guide's whole silhouette (shapes on the working canvas), wherever it runs to, in working pixels."""
+    xs, ys = [], []
+    for q in prims:
+        if len(q) == 6:
+            xs += [q[0] - q[2], q[0] + q[2], q[3] - q[5], q[3] + q[5]]
+            ys += [q[1] - q[2], q[1] + q[2], q[4] - q[5], q[4] + q[5]]
+        else:
+            xs += [q[0] - q[2], q[0] + q[2]]
+            ys += [q[1] - q[3], q[1] + q[3]]
+    if not xs:
+        return 1.0
+    x0, y0 = min(xs), min(ys)
+    w, h = max(xs) - x0 + 3, max(ys) - y0 + 3
+    sc = min(1.0, 1500.0 / max(w, h))
+    return max(1.0, float(_raster(prims, (int(w * sc) + 1, int(h * sc) + 1), sc, (1 - x0) * sc, (1 - y0) * sc).sum()) / (sc * sc))
+
+
+def _peak(y0: float, y1: float, y2: float) -> float:
+    """Where, in steps from the middle point, the parabola through three equally spaced samples peaks (within half a step)."""
+    d = y0 - 2 * y1 + y2
+    return 0.0 if d >= -1e-9 else max(-0.5, min(0.5, 0.5 * (y0 - y2) / d))
+
+
+def _fit(prims, anchor, M: np.ndarray, V: np.ndarray | None):
+    """Lay the mannequin's silhouette on what is drawn, inside the part of the picture that shows. The guide (shapes on the working
+    canvas, `prims`) is scaled about `anchor` and moved, as the drawing sits against it; M is the drawn silhouette, V the pixels
+    that are in view (the picture less what stands in front of it; None: all). Overlap is counted in view only, so a figure the frame
+    or a counter cuts off is compared by what is seen of it: the head, the shoulders, the hands. Returns {s (the drawing's size over
+    its guide's), tx, ty (where the anchor is, working pixels), iou, seen (the part of the guide in view)} or None."""
+    h, w = M.shape
+    q = max(1, round(max(w, h) / 170))
+    qh, qw = -(-h // q), -(-w // q)
+    Mq = np.asarray(Image.fromarray(M.astype(np.uint8) * 255).reduce(q)) > 127 if q > 1 else M
+    Vq = (np.asarray(Image.fromarray(V.astype(np.uint8) * 255).reduce(q)) > 127 if q > 1 else V) if V is not None \
+        else np.ones((qh, qw), bool)
+    nM = int(Mq.sum())
+    if nM < 12:
+        return None
+    rx, ry = int(FIT_REACH * qw), int(FIT_REACH * qh)
+    BW, BH = qw + 2 * rx, qh + 2 * ry
+    shape = (BH + qh, BW + qw)
+
+    def put(a):
+        out = np.zeros((BH, BW), np.float32)
+        hh, ww = min(qh, a.shape[0]), min(qw, a.shape[1])
+        out[ry:ry + hh, rx:rx + ww] = a[:hh, :ww]
+        return out
+    FM, FV = np.fft.rfft2(put(Mq), shape), np.fft.rfft2(put(Vq), shape)
+    ax, ay = anchor
+    iy = np.arange(shape[0])
+    ix = np.arange(shape[1])
+    ty = np.where(iy < shape[0] // 2, iy, iy - shape[0])
+    tx = np.where(ix < shape[1] // 2, ix, ix - shape[1])
+    inside = (np.abs(ty)[:, None] <= ry) & (np.abs(tx)[None, :] <= rx)
+
+    def at(sc):
+        g = _raster(prims, (BW, BH), sc / q, rx + (ax - sc * ax) / q, ry + (ay - sc * ay) / q)
+        FG = np.conj(np.fft.rfft2(g.astype(np.float32), shape))
+        cm = np.fft.irfft2(FG * FM, shape)
+        cv = np.fft.irfft2(FG * FV, shape)
+        iou = np.where(inside, cm / np.maximum(cv + nM - cm, 1.0), -1.0)
+        k = int(np.argmax(iou))
+        return float(iou.flat[k]), np.unravel_index(k, iou.shape), iou, cv
+
+    lo, hi = FIT_SCALE
+    coarse = [float(x) for x in np.exp(np.linspace(math.log(lo), math.log(hi), 13))]
+    best = max((at(sc) + (sc,) for sc in coarse), key=lambda t: t[0])
+    step = (hi / lo) ** (1 / 12)
+    fine = [best[4] * step ** (j / 3) for j in range(-3, 4) if j]
+    runs = [best] + [at(sc) + (sc,) for sc in fine if lo <= sc <= hi]
+    runs.sort(key=lambda t: t[4])
+    k = max(range(len(runs)), key=lambda i: runs[i][0])
+    iou, (ky, kx), surf, cv, sc = runs[k]
+    if 0 < k < len(runs) - 1:   # between its neighbours: where the overlap peaks, to a fraction of a step
+        a, b, c = runs[k - 1], runs[k], runs[k + 1]
+        sc = b[4] * math.exp(_peak(a[0], b[0], c[0]) * 0.5 * (math.log(c[4]) - math.log(a[4])))
+    dy = _peak(surf[ky - 1, kx], surf[ky, kx], surf[ky + 1, kx]) if 0 < ky < shape[0] - 1 and surf[ky - 1, kx] > -1 and surf[ky + 1, kx] > -1 else 0.0
+    dx = _peak(surf[ky, kx - 1], surf[ky, kx], surf[ky, kx + 1]) if 0 < kx < shape[1] - 1 and surf[ky, kx - 1] > -1 and surf[ky, kx + 1] > -1 else 0.0
+    full = _raster(prims, (BW * 3, BH * 3), sc / q, BW + (ax - sc * ax) / q, BH + (ay - sc * ay) / q)
+    area = max(1.0, float(full.sum()))
+    seen = float(cv[ky, kx]) / area
+    return {"s": float(sc), "tx": float((tx[kx] + dx) * q), "ty": float((ty[ky] + dy) * q), "iou": float(iou), "seen": min(1.0, seen)}
+
+
 class _Review:
     """Everything one review works out for one cel layer; `flags` is what it found."""
 
@@ -538,9 +685,16 @@ class _Review:
         self.name = self.member["name"]
         self.sheet, self.drawings, self.size, self.k = sheet, drawings, size, k
         self.runs = _runs_of_drawings(rows)
+        for i, r in enumerate(rows):
+            r["i"] = i
+        self.by_f = {r["f"]: r["i"] for r in rows}
         self.flags = []
         self.overlap = {}   # {drawing frame: how well its outline lies on the guide's} (pose)
         self.checked = {"pairs": 0, "plants": 0, "sheet": bool(sheet), "poses": 0, "sizes": 0}   # what the checks had to look at
+        self.fitting = False   # measured by what shows of the figure (see prepare)
+        self._hide, self._look, self._fits, self.why, self._stray = {}, {}, {}, {}, {}
+        self._qrig = None
+        self.skipped = {}      # {(check, reason): {frames}}: what a check could not look at, and why
 
     # -- helpers ----------------------------------------------------------------------------------------------------
     def job_of(self, d):
@@ -562,7 +716,7 @@ class _Review:
             self.cache[key] = palette(img) if img is not None else None
         return self.cache[key]
 
-    def flag(self, kind, frames, score, text, note, frame, draw_frame=None, numbers=None, also=(), do="redraw"):
+    def flag(self, kind, frames, score, text, note, frame, draw_frame=None, numbers=None, also=(), do="redraw", between=None):
         """Record a fault. frames [first, last] are the frames to look at, `frame` the one to jump to; the action is to redraw
         the drawing at `draw_frame` (its own frame number) with `note`, or to draw (do="draw") a new one there."""
         d = draw_frame if draw_frame is not None else frame
@@ -572,16 +726,184 @@ class _Review:
             "frames": [int(frames[0]), int(frames[-1])], "frame": int(frame), "text": text,
             "action": {"do": do, "frame": int(d), "also": sorted({int(x) for x in also if x != d}), "layer_id": self.layer["id"],
                        "job_id": self.job_of(d) if do == "redraw" else None, "pending": self.pending_of(d),
-                       "under_review": do == "redraw" and self.under_review(d), "note": note},
+                       "under_review": do == "redraw" and self.under_review(d), "between": list(between) if between else None,
+                       "note": note},
             "numbers": numbers or {}})
+
+    # -- how the figure is measured: all of it, or what shows of it -----------------------------------------------------------------
+    def hidden(self, i):
+        """The working-canvas pixels something stands in front of the layer on at row i (a mask), or None."""
+        if i not in self._hide:
+            self._hide[i] = _occluders(self.store, self.shot, self.layer, self.rows[i]["f"], self.size, self.cache)
+        return self._hide[i]
+
+    def visible(self, i):
+        """The pixels of row i the layer is seen in: the picture, less what stands in front of it (None: all of it)."""
+        hide = self.hidden(i)
+        return None if hide is None else ~hide
+
+    def prepare(self):
+        """A figure all in the picture is judged by its whole outline. One that runs off the frame, or that something stands in
+        front of (a counter, a pot), is judged by what shows of it: the drawing and its guide are cut the same way (`look`), so the
+        head, the shoulders and the hands are compared and what is out of sight is not; the pose by laying the guide on the
+        drawing in the part that shows (`fit`)."""
+        self.fitting = False
+        for i, row in enumerate(self.rows):
+            if row["m"] is None:
+                continue
+            hide = self.hidden(i)
+            if (not (_on_screen(row["mf"], self.size) and _on_screen(row["gf"], self.size))
+                    or (hide is not None and ((row["g"] & hide).any() or (row["m"] & hide).any()))):
+                self.fitting = True
+                break
+
+    def look(self, i):
+        """What shows of the figure at row i, the drawing and its guide cut the same way (by the frame, and by what stands in front):
+        {fm, fg (the features of the two silhouettes in view), h (the height of the guide's), ratio (how big the drawing is next to its
+        guide: the square root of the areas, which a cut that is the same for both leaves alone), o (where it sits against it: the
+        centroids, as fractions of h), seen (the part of the guide in view), iou (how they overlap as they stand)}, or None, and then
+        `why[i]` says why not."""
+        if i in self._look:
+            return self._look[i]
+        row, out, why = self.rows[i], None, None
+        V = self.visible(i)
+        g, m = row["g"], row["m"]
+        gv = g if V is None else g & V
+        mv = None if m is None else (m if V is None else m & V)
+        fg = _features(gv)
+        fm = None if mv is None else _features(mv)
+        if m is None:
+            why = f"no drawing of {self.who} shows there"
+        elif fg is None:
+            why = f"{self.who} is out of the picture, or hidden by what stands in front"
+        elif fm is None:
+            why = f"none of the drawing of {self.who} shows in the picture"
+        else:
+            seen = fg["area"] / _rig_area(row["rig"].prims())
+            if seen < SEEN_MIN:
+                why = (f"only {seen * 100:.0f}% of {self.who} is in the picture (the frame and what stands in front cut it off): "
+                       f"too little to compare with the guide")
+            else:
+                h = float(fg["y1"] - fg["y0"])
+                out = {"fm": fm, "fg": fg, "h": h, "seen": seen, "iou": _iou(mv, gv), "ratio": math.sqrt(fm["area"] / fg["area"]),
+                       "o": ((fm["cx"] - fg["cx"]) / h, (fm["cy"] - fg["cy"]) / h)}
+        if out is None:
+            self.why[i] = why
+        self._look[i] = out
+        return out
+
+    def fit(self, i):
+        """The guide laid on the drawing at row i, in the part that shows, at the size and place that overlap best: {s, tx, ty, iou},
+        or None. Its overlap is how well the pose follows the guide, whatever the size and the place."""
+        if i in self._fits:
+            return self._fits[i]
+        v, out = self.look(i), None
+        if v is not None:
+            row, V = self.rows[i], self.visible(i)
+            out = _fit(row["rig"].prims(), (v["fg"]["cx"], v["fg"]["cy"]), row["m"] if V is None else row["m"] & V, V)
+            if out is None:
+                self.why[i] = f"too little of the drawing of {self.who} shows in the picture to lay the guide on it"
+        self._fits[i] = out
+        return out
+
+    def skip(self, check, i, why=None):
+        """Note that `check` could not look at the frame of row i, and why (said in the answer: nothing is skipped silently)."""
+        reason = why or self.why.get(i) or "it could not be measured there"
+        self.skipped.setdefault((check, reason), set()).add(self.rows[i]["f"])
+
+    def skip_all(self, check, reason):
+        self.skipped.setdefault((check, reason), set()).update(r["f"] for r in self.rows)
+
+    def moved(self, row, d) -> bool:
+        """Whether the rig has moved on, at the frame of `row`, from the pose the drawing of frame d was made for (shot_qa's pose
+        error, half its limit or more): only then can a held drawing be said to have been left behind by it."""
+        if self._qrig is None:
+            self._qrig = qa._Rig(self.shot, self.member)
+        e = qa.pose_error(self._qrig, self.shot, self.layer, self.member, d, row["f"])
+        return e is not None and e >= HOLD_POSE / 2
+
+    def stat(self, row):
+        """Where the drawing sits against its guide, as fractions of the figure's height, (x, y) and how big it is next to it:
+        {o, ratio}, each None when it cannot be told."""
+        if self.fitting:
+            v = self.look(row["i"])
+            if not v or v["iou"] < LIE_MIN:
+                return {"o": None, "ratio": None}
+            return {"o": v["o"], "ratio": v["ratio"]}
+        m, g = row["mf"], row["gf"]
+        ratio = (m["y1"] - m["y0"]) / max(1.0, g["y1"] - g["y0"]) if m and g and _on_screen(g, self.size) else None
+        return {"o": self.offset(row), "ratio": ratio}
 
     def offset(self, row):
         """Where the drawn silhouette sits against the rig's at a frame, as fractions of the figure's height: (x, bottom)."""
+        if self.fitting:
+            return self.stat(row)["o"]
         m, g = row["mf"], row["gf"]
         if not (m and g and _on_screen(g, self.size) and _on_screen(m, self.size)):
             return None
         h = max(1.0, g["y1"] - g["y0"])
         return ((m["cx"] - g["cx"]) / h, (m["y1"] - g["y1"]) / h)
+
+    def outlines(self, ra, rb):
+        """The drawn outline of row rb against that of row ra, and the guide's against the guide's, each once the two are lined up by
+        their centroids (a figure that is cut off: what shows in both rows): (drawn overlap, guide's overlap) and the features of
+        the four silhouettes, or None."""
+        if self.fitting:
+            Va, Vb = self.visible(ra["i"]), self.visible(rb["i"])
+            V = Va if Vb is None else Vb if Va is None else Va & Vb   # what shows in both
+            ma, mb, ga, gb = ((ra["m"], rb["m"], ra["g"], rb["g"]) if V is None
+                              else (ra["m"] & V, rb["m"] & V, ra["g"] & V, rb["g"] & V))
+            fa, fb, fga, fgb = _features(ma), _features(mb), _features(ga), _features(gb)
+        else:
+            ma, mb, ga, gb, fa, fb, fga, fgb = ra["m"], rb["m"], ra["g"], rb["g"], ra["mf"], rb["mf"], ra["gf"], rb["gf"]
+        if ma is None or mb is None or not (fa and fb and fga and fgb):
+            return None
+        return _aligned_iou(ma, fa, mb, fb), _aligned_iou(ga, fga, gb, fgb), (fa, fb, fga, fgb)
+
+    def stray_shape(self, i):
+        """How much less the drawing of run i looks like the drawings near it than their guides look like each other (the median
+        over its neighbours; the higher, the odder), or None when there are fewer than two to compare it with."""
+        if i not in self._stray:
+            def rep(r):
+                part = self.rows[r["i0"]:r["i1"] + 1]
+                return next((x for x in part if x["shown"] == x["f"]), part[0])
+            mine, loss = rep(self.runs[i]), []
+            for j in range(max(0, i - 4), min(len(self.runs), i + 5)):
+                got = self.outlines(mine, rep(self.runs[j])) if j != i else None
+                if got:
+                    loss.append((1 - got[0]) - (1 - got[1]))
+            self._stray[i] = float(np.median(loss)) if len(loss) >= 2 else None
+        return self._stray[i]
+
+    def pair(self, ra, rb):
+        """How the figure changes from row ra to the row after it, rb, beyond what its guide does, as fractions of its height:
+        {ux, uy, ub (its place), size_c (its size), iou, rig_iou (its outline against the guide's), h}, or None."""
+        if self.fitting:
+            va, vb = self.look(ra["i"]), self.look(rb["i"])
+            if not va or not vb:
+                self.skip("pop", rb["i"] if not vb else ra["i"])
+                return None
+            low = min((va, vb), key=lambda v: v["iou"])
+            if low["iou"] < LIE_MIN:
+                self.skip("pop", rb["i"], f"{self.who} does not lie on its guide closely enough (overlap {low['iou'] * 100:.0f}% of "
+                                          f"what shows) to tell how far it jumps")
+                return None
+            got = self.outlines(ra, rb)
+            if got is None:
+                self.skip("pop", rb["i"], f"too little of {self.who} shows in both of these frames to compare them")
+                return None
+            h = vb["h"]
+            dy = ((vb["fm"]["cy"] - va["fm"]["cy"]) - (vb["fg"]["cy"] - va["fg"]["cy"])) / h
+            return {"ux": ((vb["fm"]["cx"] - va["fm"]["cx"]) - (vb["fg"]["cx"] - va["fg"]["cx"])) / h, "uy": dy, "ub": dy,
+                    "size_c": vb["ratio"] / va["ratio"] - 1, "iou": got[0], "rig_iou": got[1], "h": h}
+        fa, fb, ga, gb = ra["mf"], rb["mf"], ra["gf"], rb["gf"]
+        if not (fa and fb and ga and gb) or not (_on_screen(gb, self.size) and _on_screen(ga, self.size)):
+            return None
+        h = max(1.0, gb["y1"] - gb["y0"])
+        return {"ux": ((fb["cx"] - fa["cx"]) - (gb["cx"] - ga["cx"])) / h, "uy": ((fb["cy"] - fa["cy"]) - (gb["cy"] - ga["cy"])) / h,
+                "ub": ((fb["y1"] - fa["y1"]) - (gb["y1"] - ga["y1"])) / h,
+                "size_c": ((fb["y1"] - fb["y0"]) / (fa["y1"] - fa["y0"])) / ((gb["y1"] - gb["y0"]) / max(1.0, ga["y1"] - ga["y0"])) - 1,
+                "iou": _aligned_iou(ra["m"], fa, rb["m"], fb), "rig_iou": _aligned_iou(ra["g"], ga, rb["g"], gb), "h": h}
 
     # -- 1. the silhouette ------------------------------------------------------------------------------------------
     def silhouette(self):
@@ -592,9 +914,7 @@ class _Review:
         for r in runs:
             part = rows[r["i0"]:r["i1"] + 1]
             row = next((x for x in part if x["shown"] == x["f"]), part[0])
-            m, g = row["mf"], row["gf"]
-            ratio = (m["y1"] - m["y0"]) / max(1.0, g["y1"] - g["y0"]) if m and g and _on_screen(g, self.size) else None
-            stats.append({"o": self.offset(row), "ratio": ratio})
+            stats.append(self.stat(row))
         offs = [t["o"] for t in stats if t["o"]]
         ratios = [t["ratio"] for t in stats if t["ratio"]]
         typical = (float(np.median([o[0] for o in offs])), float(np.median([o[1] for o in offs]))) if offs else None
@@ -610,17 +930,12 @@ class _Review:
             ra, rb = rows[a["i1"]], rows[b["i0"]]
             if b["i0"] != a["i1"] + 1 or ra["m"] is None or rb["m"] is None:
                 continue
-            fa, fb, ga, gb = ra["mf"], rb["mf"], ra["gf"], rb["gf"]
-            if not (fa and fb and ga and gb) or not (_on_screen(gb, self.size) and _on_screen(ga, self.size)):
+            got = self.pair(ra, rb)
+            if got is None:
                 continue
-            h = max(1.0, gb["y1"] - gb["y0"])
-            ux = ((fb["cx"] - fa["cx"]) - (gb["cx"] - ga["cx"])) / h
-            uy = ((fb["cy"] - fa["cy"]) - (gb["cy"] - ga["cy"])) / h
-            ub = ((fb["y1"] - fa["y1"]) - (gb["y1"] - ga["y1"])) / h
-            size_c = ((fb["y1"] - fb["y0"]) / (fa["y1"] - fa["y0"])) / ((gb["y1"] - gb["y0"]) / max(1.0, ga["y1"] - ga["y0"])) - 1
-            iou = _aligned_iou(ra["m"], fa, rb["m"], fb)
-            rig_iou = _aligned_iou(ra["g"], ga, rb["g"], gb)
-            parts = {"shift": max(math.hypot(ux, uy), abs(ub)) / POP_SHIFT, "size": abs(size_c) / POP_SIZE,
+            ux, uy, ub, size_c, iou, rig_iou, h = (got[x] for x in ("ux", "uy", "ub", "size_c", "iou", "rig_iou", "h"))
+            parts = {"shift": max(math.hypot(ux, uy), abs(ub)) / POP_SHIFT,
+                     "size": abs(size_c) / (POP_SIZE_CUT if self.fitting else POP_SIZE),
                      "shape": ((1 - iou) - (1 - rig_iou)) / POP_SHAPE}
             score = max(parts.values())
             if score < 1.0:
@@ -628,9 +943,13 @@ class _Review:
             # Which of the two is off? A held drawing that has wandered from the rig jumps back when the next one comes.
             oa, ob = self.offset(ra), self.offset(rb)
             hold = bool(ra["held"] and not rb["held"] and typical and oa and ob and
-                        math.dist(oa, typical) > max(math.dist(ob, typical), POP_SHIFT / 2))
+                        math.dist(oa, typical) > max(math.dist(ob, typical), POP_SHIFT / 2) and self.moved(ra, a["d"]))
             kind = max(parts, key=parts.get)
-            odd = ia if kind != "shape" and stray(ia, kind) > stray(ia + 1, kind) else ia + 1
+            if kind == "shape":   # the drawing that looks least like the ones round it, once their guides' own changes are taken off
+                sa, sb = self.stray_shape(ia), self.stray_shape(ia + 1)
+                odd = ia if sa is not None and sb is not None and sa > sb else ia + 1
+            else:
+                odd = ia if stray(ia, kind) > stray(ia + 1, kind) else ia + 1
             pops.append({"a": ra["f"], "b": rb["f"], "da": a["d"], "db": b["d"], "odd": odd, "score": score, "kind": kind,
                          "ux": ux * h / k, "uy": uy * h / k, "ub": ub * h / k, "size": size_c, "iou": iou, "rig_iou": rig_iou,
                          "h": h / k, "hold": hold, "away": math.dist(oa, typical) * h / k if hold else 0.0})
@@ -666,8 +985,10 @@ class _Review:
             text = (f"{who} changes size by {_pct(abs(s))} ({'bigger' if s > 0 else 'smaller'}) between frames {a} and {b}, "
                     f"which the guide does not.")
             too_big = (s > 0) == (fix == db)
-            note = (f"Redraw frame {fix} at the size of the drawing at frame {da if fix == db else db}: the figure should be exactly "
-                    f"as tall as the pose guide, {_pct(abs(s))} {'smaller' if too_big else 'bigger'} than this one.")
+            where = ("it should match the pose guide where the figure shows (the head, the shoulders, the hands)" if self.fitting
+                     else "the figure should be exactly as tall as the pose guide")
+            note = (f"Redraw frame {fix} at the size of the drawing at frame {da if fix == db else db}: {where}, "
+                    f"{_pct(abs(s))} {'smaller' if too_big else 'bigger'} than this one.")
         else:
             text = (f"{who}’s outline changes shape between frames {a} and {b}: it overlaps the frame before by only "
                     f"{w['iou'] * 100:.0f}% (once they are lined up), where the guide's outline would overlap by "
@@ -809,6 +1130,18 @@ class _Review:
         runs, rows = self.runs, self.rows
         ratios = []
         for i, r in enumerate(runs):
+            if self.fitting:   # what shows of the figure: its size over its guide's, where the drawing was made for if it is in the run
+                part = rows[r["i0"]:r["i1"] + 1]
+                row = next((x for x in part if x["shown"] == x["f"]), part[0])
+                got = self.stat(row)["ratio"]
+                if got:
+                    ratios.append((i, got))
+                elif self.look(row["i"]) is None:
+                    self.skip("size", row["i"])
+                else:
+                    self.skip("size", row["i"], f"{self.who} does not lie on its guide closely enough to measure its size "
+                                                f"(overlap {self.look(row['i'])['iou'] * 100:.0f}% of what shows)")
+                continue
             vals = [(row["mf"]["y1"] - row["mf"]["y0"]) / max(1.0, row["gf"]["y1"] - row["gf"]["y0"])
                     for row in rows[r["i0"]:r["i1"] + 1]
                     if row["mf"] and row["gf"] and _on_screen(row["gf"], self.size) and _on_screen(row["mf"], self.size)]
@@ -816,6 +1149,8 @@ class _Review:
                 ratios.append((i, float(np.median(vals))))
         self.checked["sizes"] = len(ratios)
         if len(ratios) < 3:
+            if len(runs) < 3:
+                self.skip_all("size", "fewer than three drawings in these frames: there is no typical size to compare one with")
             return
         xs = np.array([runs[i]["f0"] for i, _ in ratios], float)
         logs = np.log([v for _, v in ratios])
@@ -823,18 +1158,19 @@ class _Review:
         if len(ratios) >= 4 and xs.max() > xs.min():
             slope, icpt = np.polyfit(xs, logs, 1)
             change = math.exp(slope * (xs.max() - xs.min())) - 1
-        if abs(change) >= SCALE_TREND:   # the whole run grows or shrinks: say so once, then look for drawings off the trend
+        off_limit, trend_limit = (SCALE_OFF_CUT, SCALE_TREND_CUT) if self.fitting else (SCALE_OFF, SCALE_TREND)
+        if abs(change) >= trend_limit:   # the whole run grows or shrinks: say so once, then look for drawings off the trend
             resid = logs - (slope * xs + icpt)
             i0, i1 = ratios[0][0], ratios[-1][0]
             text = (f"{self.who} is drawn {_pct(abs(change))} {'bigger' if change > 0 else 'smaller'} by frame {runs[i1]['f0']} than at "
                     f"frame {runs[i0]['f0']}, compared with the guide: the size drifts across the run.")
             note = (f"Redraw frame {runs[i1]['d']} at the size of the pose guide: the drawings have been getting "
                     f"{'bigger' if change > 0 else 'smaller'} one after the other.")
-            self.flag("scale", [runs[i0]["f0"], runs[i1]["f1"]], abs(change) / SCALE_TREND, text, note, runs[i1]["f0"],
+            self.flag("scale", [runs[i0]["f0"], runs[i1]["f1"]], abs(change) / trend_limit, text, note, runs[i1]["f0"],
                       draw_frame=runs[i1]["d"], numbers={"change": round(change, 3)})
         else:
             resid = logs - np.median(logs)
-        off = [(ratios[n][0], math.exp(resid[n]) - 1) for n in range(len(ratios)) if abs(math.exp(resid[n]) - 1) >= SCALE_OFF]
+        off = [(ratios[n][0], math.exp(resid[n]) - 1) for n in range(len(ratios)) if abs(math.exp(resid[n]) - 1) >= off_limit]
         for group in _grouped([runs[i]["f0"] for i, _ in off], 3):
             gb = [(i, e) for i, e in off if runs[i]["f0"] in group]
             i, e = max(gb, key=lambda t: abs(t[1]))
@@ -842,7 +1178,7 @@ class _Review:
                     f"the guide, at frame {runs[i]['d']}.")
             note = (f"Redraw frame {runs[i]['d']} so the figure is exactly as tall as the pose guide (this one is {_pct(abs(e))} "
                     f"{'too big' if e > 0 else 'too small'}).")
-            self.flag("scale", [runs[gb[0][0]]["f0"], runs[gb[-1][0]]["f1"]], abs(e) / SCALE_OFF, text, note, runs[i]["f0"],
+            self.flag("scale", [runs[gb[0][0]]["f0"], runs[gb[-1][0]]["f1"]], abs(e) / off_limit, text, note, runs[i]["f0"],
                       draw_frame=runs[i]["d"], also=[runs[t[0]]["d"] for t in gb], numbers={"off": round(e, 3)})
 
     # -- 5. the feet ------------------------------------------------------------------------------------------------
@@ -859,6 +1195,7 @@ class _Review:
                 feet[side].append({"high": max(p[1] for p in world), "c": (sum(p[0] for p in world) / 4, sum(p[2] for p in world) / 4),
                                    "pts": got[1] if got else None})
         found = []
+        self._unseen = set()
         for side, name in (("l", "left"), ("r", "right")):
             info, other = feet[side], feet["r" if side == "l" else "l"]
             planted = []
@@ -871,6 +1208,13 @@ class _Review:
                 if got:
                     found.append(got)
         self._slips(found)
+        if not self.checked["plants"]:
+            low = min(x["high"] for side in feet.values() for x in side)
+            self.skip_all("feet", f"no foot of {self.who} is planted flat on the floor in these frames (the lowest sole is "
+                                  f"{low * 100:.0f} cm above it), so there is no foot to slide")
+        elif self._unseen:
+            self.skip_all("feet", f"the planted {' and '.join(sorted(self._unseen))} foot of {self.who} is out of the picture or "
+                                  f"hidden, so where it stands cannot be measured")
 
     def _slip(self, name, a, b, info, other):
         """How far the drawn contact of a planted foot strays from where it was when the planting began, frame by frame."""
@@ -905,6 +1249,7 @@ class _Review:
             prev = off
             seen.append({"i": i, "off": off, "fig": fig / k, "native": r["shown"] == r["f"]})
         if len(seen) < 2:
+            self._unseen.add(name)
             return None
         # Where the foot was planted: its place in the first drawing made for this stretch (a held drawing, dragged along by
         # the carry, is not evidence of that), unless that drawing is the odd one out among the drawings made for it.
@@ -978,10 +1323,18 @@ class _Review:
         """Each drawing's outline against the guide's, at the frame it was made for (brought to the same height and lined up by their
         centroids, so the size and the place, which other checks have, are not counted twice): a drawing whose pose follows the guide
         overlaps it about as well as the drawings around it do."""
-        runs, rows, vals = self.runs, self.rows, []
+        runs, rows, vals, natives = self.runs, self.rows, [], 0
         for i, r in enumerate(runs):
             row = next((x for x in rows[r["i0"]:r["i1"] + 1] if x["shown"] == x["f"]), None)   # (the frame it was made for)
             if row is None or row["m"] is None:
+                continue
+            natives += 1
+            if self.fitting:   # by what shows of the figure
+                got = self.fit(row["i"])
+                if got is None:
+                    self.skip("pose", row["i"])
+                else:
+                    vals.append((i, got["iou"], row["f"]))
                 continue
             fm, fg = row["mf"], row["gf"]
             if not (fm and fg) or not (_on_screen(fm, self.size) and _on_screen(fg, self.size)):
@@ -990,6 +1343,9 @@ class _Review:
         self.overlap = {runs[i]["d"]: round(v, 3) for i, v, _f in vals}
         self.checked["poses"] = len(vals)
         if len(vals) < 3:
+            if natives < 3:
+                self.skip_all("pose", "fewer than three drawings at the frame they were made for in these frames: there is no "
+                                      "typical drawing to compare one with")
             return
         med = float(np.median([v for _, v, _f in vals]))
         self.checked["pose_median"] = round(med, 3)
@@ -998,14 +1354,116 @@ class _Review:
             gb = [t for t in bad if t[2] in group]
             i, v, f = min(gb, key=lambda t: t[1])
             d = runs[i]["d"]
+            part = " of what shows" if self.fitting else ""
             text = (f"{self.who}’s pose in the drawing of frame {d} does not follow the guide: its outline overlaps the guide’s by "
-                    f"{v * 100:.0f}%, where the drawings around it overlap theirs by {med * 100:.0f}%.")
+                    f"{v * 100:.0f}%{part}, where the drawings around it overlap theirs by {med * 100:.0f}%.")
             note = (f"Redraw frame {d} so the pose matches the pose guide at that frame: every limb where the guide has it, the same "
                     f"bend of the body, nothing added or left out.")
             self.flag("pose", [runs[gb[0][0]]["f0"], runs[gb[-1][0]]["f1"]], (med - v) / POSE_IOU, text, note, runs[i]["f0"], draw_frame=d,
                       also=[runs[t[0]]["d"] for t in gb], numbers={"overlap": round(v, 3), "median": round(med, 3)})
 
-    # -- 7. frames with nothing -------------------------------------------------------------------------------------
+    # -- 7. holds ---------------------------------------------------------------------------------------------------
+    def in_view(self, f, point) -> bool:
+        """Whether a point of the shot frame (pixels) is in the picture at frame f, and not hidden by what stands in front."""
+        i = self.by_f[f]
+        c = self.rows[i]["rig"].T @ np.array([point[0], point[1], 1.0])
+        x, y = c[0] / c[2], c[1] / c[2]
+        if not (0 <= x < self.size[0] and 0 <= y < self.size[1]):
+            return False
+        hide = self.hidden(i)
+        return hide is None or not hide[int(y), int(x)]
+
+    def pose_gap(self, d, f):
+        """(shot_qa's pose error of the drawing of frame d at frame f, the same over the joints that show): `qa.pose_error`, the largest
+        distance between a joint of the rig at d (carried to f as the compositor carries the drawing) and at f, over the figure's
+        height; and the largest of those among the joints that are in the picture and not hidden at f, where the rig has them or where
+        the drawing has them. (None, None) when the figure is not on screen."""
+        r = self._qrig
+        pd, _ = r.at(d)
+        pf, box = r.at(f)
+        if not box:
+            return None, None
+        h = max(1.0, box[3] - box[1])
+        C = qa._carry(self.shot, self.layer, self.member, d, f)
+        points = qa.PART_POINTS.get(self.layer.get("part") or "", qa.JOINTS)
+        allj, shown = 0.0, 0.0
+        for j, (x, y) in pd.items():
+            if j not in pf or j not in points:
+                continue
+            q = C @ np.array([x, y, 1.0])
+            e = math.hypot(q[0] - pf[j][0], q[1] - pf[j][1]) / h
+            allj = max(allj, e)
+            if self.in_view(f, pf[j]) or self.in_view(f, q[:2]):
+                shown = max(shown, e)
+        return allj, shown
+
+    def holds(self):
+        """A drawing held over frames while the rig moves on from the pose it was made for: the slideshow shot_qa's pose error
+        says, from the rig alone (so a figure the frame cuts off is as measurable as any): the rig's joints at the drawing's frame,
+        carried to the frame as the compositor carries it, against the rig's joints there, over the figure's height; of the joints that
+        show (a foot out of the picture moving behind a counter is nobody's slideshow). shot_qa's own function, and the animatic's own
+        `stale` test, so the numbers agree where the whole figure shows."""
+        if self._qrig is None:
+            self._qrig = qa._Rig(self.shot, self.member)
+        r = self._qrig
+        for run in self.runs:
+            d = run["d"]
+            held = [x["f"] for x in self.rows[run["i0"]:run["i1"] + 1] if x["shown"] != x["f"] and not x["cycle"]]
+            if not held:
+                continue
+            seen = {}
+
+            def gap(f, d=d):
+                if f not in seen:
+                    seen[f] = self.pose_gap(d, f)
+                return seen[f]
+
+            def err(f):   # (what shows of it)
+                return gap(f)[1]
+            step = 1 if len(held) <= 40 else len(held) // 20   # (every frame of a hold, every few of a very long one)
+            errs = [(e, f) for f in dict.fromkeys(held[::step] + [held[-1]]) if (e := err(f)) is not None]
+            if not errs:
+                continue
+            if max(errs)[0] < HOLD_POSE:
+                every = max((gap(f)[0], f) for _e, f in errs)
+                if every[0] >= HOLD_POSE:   # it moves, but only where nothing shows
+                    self.skip("hold", self.by_f[every[1]], f"{self.who} moves on from the drawing of frame {d} (shot_qa's pose error "
+                                                           f"{every[0]:.2f} by frame {every[1]}) only where nothing shows: out of the picture or "
+                                                           f"behind what stands in front")
+                continue
+            worst, fw = max(errs)
+            first = min(f for e, f in errs if e >= HOLD_POSE)
+            for f in [f for f in held if f < first][-step:]:   # (the frame it passes the limit at, between two that were looked at)
+                if (err(f) or 0.0) >= HOLD_POSE:
+                    first = f
+                    break
+            last = run["f1"]
+            stale_from = next((f for e, f in sorted(errs, key=lambda t: t[1]) if first <= f <= fw and e >= HOLD_POSE
+                               and compose._stale(self.shot, self.layer, d, f, None)), None)   # (the animatic's own test of a stale drawing)
+            stale = [] if stale_from is None else [stale_from]
+            nxt = next((x for x in self.frames if x > d), None)
+            span = f"frames {first}–{last}" if last > first else f"frame {first}"
+            allj = gap(fw)[0]
+            text = (f"{span} hold the drawing of frame {d} while {self.who}’s pose moves on: by frame {fw} the rig is {worst:.2f} of "
+                    f"the figure’s height from it (shot_qa’s limit is {HOLD_POSE:.2f}"
+                    + (f"; shot_qa counts {allj:.2f}, joints out of the picture too" if allj - worst > 0.005 else "")
+                    + (f"; the animatic stops showing the drawing from frame {stale[0]}" if stale else "") + ")")
+            if nxt is not None:
+                text += f"; at frame {nxt} it jumps to the next drawing. Draw in-betweens between {d} and {nxt}."
+                note = (f"Draw in-betweens between the drawing at frame {d} and the one at frame {nxt}: from frame {first} the "
+                        f"held drawing no longer follows the pose guide (pose error {worst:.2f}). Start with the middle one.")
+            else:
+                text += ". Draw the next key where the pose arrives."
+                note = (f"Draw {self.name} at frame {first}: the drawing at frame {d} no longer follows the pose guide "
+                        f"(pose error {worst:.2f}) and nothing is drawn after it.")
+            self.flag("hold", [first, last], max(worst / HOLD_POSE, 1.6 if stale else 0.0), text, note, fw,
+                      draw_frame=(d + nxt) // 2 if nxt is not None else first, do="inbetween" if nxt is not None else "draw",
+                      between=[d, nxt] if nxt is not None else None,
+                      numbers={"pose_err": round(allj, 4), "in_view_err": round(worst, 4), "bound": HOLD_POSE,
+                               "stale_from": stale[0] if stale else None,
+                               "drawing": d, "next": nxt, "held": [first, last]})
+
+    # -- 8. frames with nothing -------------------------------------------------------------------------------------
     def missing(self):
         """Frames where the layer shows nothing though the character is in the picture (a figure still out of frame needs none)."""
         for group in _grouped([r["f"] for r in self.rows if r["shown"] is None and r["gf"]], 1):
@@ -1015,12 +1473,27 @@ class _Review:
                       f"Nothing is drawn for {self.who} at {where}: the layer shows no drawing there.",
                       f"Draw a key for {self.name} at frame {group[0]}.", group[0], do="draw", numbers={"frames": n})
 
+    def unchecked(self) -> list:
+        """What a check could not look at, and why: [{check, reason, frames [first, last], count, layer_id, layer, cast}]."""
+        out = []
+        for (check, why), frames in sorted(self.skipped.items(), key=lambda t: (t[0][0], min(t[1]), t[0][1])):
+            fs = sorted(frames)
+            out.append({"check": check, "reason": why, "frames": [fs[0], fs[-1]], "count": len(fs), "layer_id": self.layer["id"],
+                        "layer": self.layer["name"], "cast": self.name})
+        return out
+
     def finish(self):
         """One cause, one flag: a drawing the wrong size is a pop in size and a size fault; say it once."""
         sized = {f["action"]["frame"] for f in self.flags if f["kind"] == "silhouette" and f["numbers"].get("dominant") == "size"}
         posed = {d for f in self.flags if f["kind"] == "pose" for d in (f["action"]["frame"], *f["action"]["also"])}
         feet = [f["frames"] for f in self.flags if f["kind"] == "contact" and f["numbers"].get("held")]
         near = lambda f: any(f["frames"][0] <= b + 1 and a - 1 <= f["frames"][1] for a, b in feet)
+        held = [f["frames"] for f in self.flags if f["kind"] == "hold"]
+        on_hold = lambda f: any(f["frames"][0] <= b + 1 and a - 1 <= f["frames"][1] for a, b in held)   # in a hold, or at the cut that ends it
+        self.flags = [f for f in self.flags
+                      if not (f["kind"] in ("silhouette", "contact") and (f["kind"] == "silhouette" or f["numbers"].get("held"))
+                              and held and on_hold(f))
+                      ]
         self.flags = [f for f in self.flags
                       if not (f["kind"] == "scale" and "off" in f["numbers"] and f["action"]["frame"] in sized)
                       and not (f["kind"] == "silhouette" and {f["numbers"].get("da"), f["numbers"].get("db")} & posed
@@ -1040,9 +1513,11 @@ def _drawing_info(store, shot, layer, rows, candidates=()) -> dict:
     mine = {int(c["frame"]): c for c in candidates if c["layer_id"] == layer["id"]}
     out = {}
 
-    def placement_of(job_id):
+    W, H = int(shot.get("width", 1920)), int(shot.get("height", 1080))
+
+    def placement_of(job_id):   # the window the job's picture has (or will have once approved): Studio.approve's own
         j = by_id.get(job_id)
-        return ((j.get("result") or {}).get("placement") or (j.get("frozen") or {}).get("placement")) if j else None
+        return (compose.job_placement(j, W, H) or ((j.get("request") or {}).get("base") or {}).get("placement")) if j else None
 
     for d in {r["shown"] for r in rows if r["shown"] is not None}:
         doc, cand = docs.get(d), mine.get(d)
@@ -1051,11 +1526,12 @@ def _drawing_info(store, shot, layer, rows, candidates=()) -> dict:
         cands = []
         if doc:
             cands = [{"kind": "earlier", "label": "Earlier approved version", "blob": h["blob"], "job_id": h.get("job"),
-                      "placement": placement_of(h.get("job"))} for h in reversed(doc.get("history") or []) if h.get("blob")]
+                      "placement": h.get("placement") or placement_of(h.get("job"))} for h in reversed(doc.get("history") or []) if h.get("blob")]
             for j in jobs:
                 if (j.get("drawing_id") == doc["id"] and j["status"] == "review" and (j.get("result") or {}).get("blob")
                         and not (cand and j["id"] == cand["job_id"])):
-                    cands.append({"kind": "redraw", "label": "Redraw waiting for review", "blob": j["result"]["blob"], "job_id": j["id"],
+                    cands.append({"kind": "redraw", "label": "Edit waiting for review" if j["type"] == "edit" else "Redraw waiting for review",
+                                  "blob": j["result"]["blob"], "job_id": j["id"],
                                   "placement": placement_of(j["id"]), "note": (j.get("request") or {}).get("note", "")})
             if cand and doc.get("blob") and doc["blob"] != cand["blob"]:
                 cands.insert(0, {"kind": "approved", "label": "Approved drawing it would replace", "blob": doc["blob"],
@@ -1145,7 +1621,7 @@ def review(store, shot: dict, layer_id: str | None = None, start: int = 0, end: 
             _RESULTS.move_to_end(key)
             return _RESULTS[key]
     cache: dict = {}
-    out_layers, flags = [], []
+    out_layers, flags, unchecked = [], [], []
     for layer in layers:
         member = _member(shot, layer)
         rows = shown(store, shot, layer, start, end, cache, candidates)
@@ -1154,23 +1630,28 @@ def review(store, shot: dict, layer_id: str | None = None, start: int = 0, end: 
         k = _scale(shot, member, layer, start, end)
         m = _measure(store, shot, layer, member, rows, k, cache)
         r = _Review(store, shot, layer, rows, cache, sheet, info, m["size"], k)
+        r.frames = drawings_of(store, shot["id"], layer["id"], cache, candidates)[0]
         r.missing()
         if any(x["shown"] is not None for x in rows):
+            r.prepare()
             r.silhouette()
             r.colours()
             r.design()
             r.scale()
             r.contact()
             r.pose()
+            r.holds()
         r.finish()
         for d_, v in r.overlap.items():
             if d_ in info:
                 info[d_]["overlap"] = v
         window = _window(shot, rows, m["size"], k)
         flags += r.flags
+        unchecked += r.unchecked()
         out_layers.append({"id": layer["id"], "name": layer["name"], "cast": member["name"], "cast_id": member["id"],
                            "carry": bool(layer.get("carry")), "part": layer.get("part"), "sheet": bool(sheet),
-                           "window": window, "checked": r.checked,
+                           "window": window, "checked": {**r.checked, "fitting": r.fitting},
+                           "unchecked": r.unchecked(),
                            "rows": [_row_out(row, k) for row in rows],
                            "drawings": info})
     flags.sort(key=lambda x: (x["frame"], -x["score"]))
@@ -1179,7 +1660,8 @@ def review(store, shot: dict, layer_id: str | None = None, start: int = 0, end: 
     counts = {s: sum(1 for x in flags if x["severity"] == s) for _, s in SEVERITY}
     result = {"shot_id": shot["id"], "shot": shot["name"], "fps": shot.get("fps", 24), "start": start, "end": end,
               "frames": end - start + 1, "layers": out_layers, "flags": flags, "counts": counts,
-              "summary": _summary(flags, counts, start, end), "limits": LIMITS, "thresholds": THRESHOLDS,
+              "unchecked": unchecked, "summary": _summary(flags, counts, start, end, unchecked), "limits": LIMITS,
+              "thresholds": THRESHOLDS,
               "candidates": [dict(c) for c in candidates]}
     with _LOCK:
         _RESULTS[key] = result
@@ -1190,23 +1672,37 @@ def review(store, shot: dict, layer_id: str | None = None, start: int = 0, end: 
 
 def _row_out(row: dict, k: float) -> dict:
     out = {key: row[key] for key in ("f", "shown", "held", "cycle", "blob", "candidate") if key in row}
-    g = row.get("gf")
-    if g:   # where the figure is in the frame, in frame pixels
-        out["box"] = [round(g["x0"] / k, 1), round(g["y0"] / k, 1), round(g["x1"] / k, 1), round(g["y1"] / k, 1)]
+    boxes = [b for b in (row.get("gf"), row.get("mf")) if b]   # where the guide's figure and the drawn one are, in frame pixels
+    if boxes:
+        out["box"] = [round(min(b["x0"] for b in boxes) / k, 1), round(min(b["y0"] for b in boxes) / k, 1),
+                      round(max(b["x1"] for b in boxes) / k, 1), round(max(b["y1"] for b in boxes) / k, 1)]
     return out
 
 
-def _summary(flags, counts, start, end) -> str:
+def not_checked(unchecked) -> str:
+    """What could not be checked, in a sentence ('' when everything was): each check once, with the first reason it was not."""
+    seen = {}
+    for u in unchecked:
+        seen.setdefault(u["check"], u["reason"])
+    names = {"pop": "pops", "size": "size", "pose": "pose", "feet": "feet", "hold": "holds"}
+    return "; ".join(f"{names.get(c, c)}: {why}" for c, why in seen.items())
+
+
+def _summary(flags, counts, start, end, unchecked=()) -> str:
     where = f"frames {start}–{end}"
+    skipped = not_checked(unchecked)
     if not flags:
+        if skipped:
+            return f"Nothing flagged in {where}, though not everything could be checked: {skipped}. Look at the sheet anyway."
         return f"Nothing flagged in {where}: the drawings hold together by these numbers. Look at the sheet anyway."
     parts = [f"{n} {s}" for s, n in counts.items() if n]
-    return f"{len(flags)} flag{'s' if len(flags) != 1 else ''} in {where} ({', '.join(parts)})."
+    return f"{len(flags)} flag{'s' if len(flags) != 1 else ''} in {where} ({', '.join(parts)}).{f' Not checked, and why: {skipped}.' if skipped else ''}"
 
 
 def _window(shot, rows, size, k):
     """The part of the frame to show for the run, [x, y, w, h] in frame pixels: the figure's boxes over the range, padded."""
-    return fit_window(shot, [[g["x0"] / k, g["y0"] / k, g["x1"] / k, g["y1"] / k] for g in (r.get("gf") for r in rows) if g])
+    return fit_window(shot, [[g["x0"] / k, g["y0"] / k, g["x1"] / k, g["y1"] / k]
+                             for g in [r.get(key) for r in rows for key in ("gf", "mf")] if g])
 
 
 def fit_window(shot, boxes):
@@ -1218,6 +1714,8 @@ def fit_window(shot, boxes):
     x1, y1 = max(b[2] for b in boxes), max(b[3] for b in boxes)
     pad = 0.12 * max(x1 - x0, y1 - y0)
     x0, y0, x1, y1 = max(0, x0 - pad), max(0, y0 - pad), min(W, x1 + pad), min(H, y1 + pad)
+    if (x1 - x0) >= 0.8 * W and (y1 - y0) >= 0.8 * H:   # most of the picture: all of it, so a tile is the frame
+        return [0, 0, W, H]
     w, h = max(x1 - x0, 64), max(y1 - y0, 64)
     aspect = min(2.0, max(0.5, w / h))
     if w / h < aspect:
@@ -1232,7 +1730,7 @@ def fit_window(shot, boxes):
 # Pictures ------------------------------------------------------------------------------------------------------------
 COLOURS = {"high": (214, 60, 52), "medium": (232, 140, 30), "low": (214, 168, 30)}
 TAGS = {"silhouette": "pop", "palette": "colour", "contact": "slip", "scale": "size", "design": "model", "pose": "pose",
-        "missing": "empty"}
+        "hold": "hold", "missing": "empty"}
 UNDER_REVIEW = (66, 120, 255)   # the outline of the drawing under review
 _BACKDROP = "#e4e1da"
 
@@ -1392,7 +1890,7 @@ def _merge_windows(windows: list, shot: dict) -> list:
 
 
 # A drawing under review, in its shot -----------------------------------------------------------------------------------
-CHECKS = (("pop", "Pop", ("silhouette",)), ("colour", "Colour", ("palette", "design")), ("slip", "Feet", ("contact",)),
+CHECKS = (("pop", "Pop", ("silhouette", "hold")), ("colour", "Colour", ("palette", "design")), ("slip", "Feet", ("contact",)),
           ("size", "Size", ("scale",)), ("pose", "Pose", ("pose",)))
 
 
@@ -1423,7 +1921,7 @@ def _context_view(store, shot: dict, job_id: str, around: int = CONTEXT_AROUND):
 
     def about(fl):   # a flag about this drawing: it is the one to redraw, or among the ones named, or it is seen where it is shown
         act = fl["action"]
-        return fl["kind"] != "missing" and (act["frame"] == f or f in act["also"]
+        return fl["kind"] != "missing" and (act["frame"] == f or f in act["also"] or fl["numbers"].get("next") == f
                                             or (fl["frames"][0] <= last and fl["frames"][1] >= first))
     found = [fl for fl in res["flags"] if about(fl)]
     flags = sorted((fl for fl in found if fl["action"]["do"] == "redraw"), key=lambda x: -x["score"])   # faults of drawings, worst first
@@ -1431,6 +1929,7 @@ def _context_view(store, shot: dict, job_id: str, around: int = CONTEXT_AROUND):
     side = [r for r in (by_f.get(first - 1), by_f.get(last + 1)) if r and r["shown"] is not None]   # (what is next to it)
     near = [r for r in side if r["blob"] != cand["blob"]]
     ck, ov = lay["checked"], (lay["drawings"].get(f) or {}).get("overlap")
+    why = {e["check"]: e["reason"] for e in lay["unchecked"] if e["frames"][0] <= last and e["frames"][1] >= first}
     med = ck.get("pose_median")
     ok = {"pop": "it does not jump against the drawings next to it: position, size and shape move only as the guide does",
           "colour": "its colours agree with the drawings next to it" + (" and with the approved front sheet" if lay["sheet"] else
@@ -1461,8 +1960,9 @@ def _context_view(store, shot: dict, job_id: str, around: int = CONTEXT_AROUND):
             continue
         unchecked = ((kind in ("pop", "colour") and not side) or (kind == "slip" and not ck["plants"])
                      or (kind == "size" and ck.get("sizes", 0) < 3) or (kind == "pose" and (ov is None or med is None)))
+        said = why.get({"pop": "pop", "slip": "feet", "size": "size", "pose": "pose"}.get(kind))   # (what the review itself found)
         checks.append({"kind": kind, "label": label, "status": "unchecked" if unchecked else "ok",
-                       "text": skip[kind] if unchecked else ok[kind]})
+                       "text": (said or skip[kind]) if unchecked else ok[kind]})
     said = [c["label"].lower() for c in checks if c["status"] == "flag"]
     left = [c["label"].lower() for c in checks if c["status"] == "unchecked"]
     if flags:
@@ -1483,7 +1983,7 @@ def _context_view(store, shot: dict, job_id: str, around: int = CONTEXT_AROUND):
 
 
 def context(store, shot: dict, job_id: str, around: int = CONTEXT_AROUND) -> dict:
-    """A key or in-between waiting for review, as a frame of its shot: {job_id, layer, frame, frames (those of the strip),
+    """A key, in-between or edit waiting for review, as a frame of its shot: {job_id, layer, frame, frames (those of the strip),
     shown (where it is shown), before / after (the drawings next to it), checks, flags, gaps, fits, summary, limits}. The drawing is
     in place as if approved, among the drawings of its layer as they are exposed (`around` frames either side, to the next drawing if
     that is soon after), and each check answers a question about it: does it pop, flicker (colours), slip (feet), drift (size)

@@ -283,6 +283,40 @@ def face_drawing(subject: dict, shot: dict, frame: int, images: list, *, part: s
     return "\n\n".join(lines)
 
 
+def cel_edit(subject: dict, shot: dict, frame: int, images: list, instruction: str, *, size=(1024, 1024), project=None,
+             style=None) -> str:
+    """Prompt for changing one part of an existing character drawing. The first three attached images are always the edit crop, the
+    mask and the whole drawing (Studio.freeze_edit). The image model has no mask parameter: the studio pastes the answer back under the
+    mask itself, so what this asks for is the same canvas, the same everything, and one changed part."""
+    lines = [f"Edit one part of an existing animation drawing of {subject['name']} (frame {frame} of the shot \"{shot['name']}\"): "
+             f"{instruction.strip().rstrip('.')}."]
+    if shot.get("action"):
+        lines.append(f"What happens in this shot: {shot['action']}")
+    moment = shotplan.moment_at(shot, frame)
+    if moment:
+        lines.append(f"This moment: {moment}")
+    lines.append(f"Character design: {subject.get('description') or subject['name']}")
+    lines.append(image_list(images))
+    lines.append(
+        "This is a local edit. Image 1 is the exact picture to edit, Image 2 is the mask of the part to change and Image 3 shows the "
+        "whole drawing for context. Change ONLY what the white area of the mask covers, to do what is asked above. Everything outside "
+        "the white area must stay exactly as it is in Image 1: the same lines, colors, shading, position, size and crop. Do not move, "
+        "scale, redraw, restyle or tidy anything outside it, and add nothing outside it."
+    )
+    lines.append(
+        "Inside the white area, match the rest of the drawing: the same line weight and line color, the same flat cel colors and shadow "
+        "tone, and the character's design from the model sheets, so the new part joins the drawing invisibly at the edge of the area. "
+        "The studio pastes your picture back into the drawing under the mask, so the canvas, framing and position must be identical "
+        "to Image 1."
+    )
+    shape = "portrait" if size[1] > size[0] else "landscape" if size[0] > size[1] else "square"
+    lines.append(f"Canvas: {size[0]}x{size[1]} ({shape}), exactly the canvas of Image 1.")
+    lines.append(_cutout_rule(subject.get("key_color", "#00ff00")))
+    lines.append(_style_line(project, style))
+    lines.append("Output exactly one image. No text, labels, outlines or watermark.")
+    return "\n\n".join(lines)
+
+
 def camera_words(cam: dict, window, frame) -> str:
     """Plain words for where a plate's camera points and how much of the world its canvas spans."""
     import math

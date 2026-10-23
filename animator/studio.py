@@ -17,6 +17,7 @@ from .errors import Forbidden, NeedsReason, NotFound, StudioError  # noqa: F401 
 from .events import EventBus
 from .store import Store, new_id, now
 from .studio_audio import AudioMixin
+from .studio_edit import EditMixin
 from .studio_metrics import MetricsMixin
 from .studio_outdated import ACTIVE, OutdatedMixin
 from .studio_plan import PlanMixin
@@ -46,7 +47,7 @@ def _footprint_gap(block: dict, x: float, z: float) -> float:
     return math.hypot(max(0.0, abs(lx) - hw), max(0.0, abs(lz) - hd))
 
 
-class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, MetricsMixin):
+class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, MetricsMixin, EditMixin):
     def __init__(self, store: Store, bus: EventBus):
         self.store = store
         self.bus = bus
@@ -2726,11 +2727,15 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
                              request={"direction": direction, "front": bool(front), "mapped": bool(mapped)},
                              review_class="background", title=f"{shot['name']} · {obj['name']} cut-out")
 
-    def redraw(self, job_id: str, note: str, by: str = "user", deps=None, flag: str | None = None) -> dict:
-        """Queue a new attempt of a job with correction notes. deps: the dependencies of the new job where they are not those of the
-        old one (a redraw of an outdated in-between waits for the new version of a drawing it is drawn between). flag: why it was asked,
-        beyond the note ("outdated": what the drawing was made from changed, so it is not a second try; the throughput numbers tell them apart)."""
+    def redraw(self, job_id: str, note: str, by: str = "user", region=None, deps=None, flag: str | None = None) -> dict:
+        """Queue a new attempt of a job with correction notes. With a `region` ({x, y, w, h} or a polygon [[x, y], ...], in frame
+        pixels) only that part of the drawing is redrawn and the rest is kept exactly: an edit job ("Reviewing in the shot").
+        deps: the dependencies of the new job where they are not those of the old one (a redraw of an outdated in-between waits for the
+        new version of a drawing it is drawn between). flag: why it was asked, beyond the note ("outdated": what the drawing was made
+        from changed, so it is not a second try; the throughput numbers tell them apart)."""
         old = self._get("jobs", job_id)
+        if region is not None:
+            return self.request_edit(job_id, region, note, by)
         if old["type"] == "audio":
             return self._redo_take(old, note, by)
         request = dict(old.get("request") or {})
@@ -2759,7 +2764,7 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
             job["events"].append({"ts": now(), "status": "waiting", "by": "studio",
                                   "message": f"Waiting for previs approval. {self.previs_hold_text(job)}."})
         self.store.put("jobs", job)
-        if job.get("drawing_id"):
+        if job.get("drawing_id") and type != "edit":   # (an edit leaves its drawing as it is until it is approved)
             d = self.store.get("drawings", job["drawing_id"])
             if d:
                 d["job_id"] = job["id"]
@@ -2822,7 +2827,7 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
         if message:
             job.setdefault("events", []).append({"ts": now(), "status": status, "message": message, "by": by})
         self.store.put("jobs", job)
-        if job.get("drawing_id"):
+        if job.get("drawing_id") and job["type"] != "edit":
             d = self.store.get("drawings", job["drawing_id"])
             # A drawing that already has approved pixels keeps them while a redraw is pending or fails.
             keep = d and d.get("blob") and status not in ("approved", "review", "running")
@@ -2878,6 +2883,8 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
                 self.store.put("drawings", d)
                 if d.get("face"):
                     self._sync_reuse(d)
+            elif job["type"] == "edit":   # one part of a drawing changed: a new version of it (studio_edit.py)
+                self._approve_edit(job, blob, by)
             elif job["type"] == "background":
                 shot = self.shot(job["shot_id"])
                 layer = self._layer(shot, job["layer_id"])
@@ -2963,6 +2970,8 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
     def freeze(self, job: dict) -> dict:
         if job["type"] == "audio":
             return self.freeze_audio(job)
+        if job["type"] == "edit":
+            return self.freeze_edit(job)
         s = self.settings()
         size = tuple(s["gen_size"])
         images, dropped = [], []
@@ -3391,6 +3400,8 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
         elif preview:
             note = ("This drawing has not started. The studio picks the final pictures and words the moment it is ready to "
                     "start, so they may differ from these.")
+        elif frozen.get("note"):   # a fix the studio made itself, with no image model (studio_edit.py)
+            note = frozen["note"]
         else:
             note = ("The studio fixed these pictures and words when the drawing was queued: they are exactly what the image "
                     "model gets, and nothing else.")
@@ -3466,7 +3477,7 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
     def _job_about(self, job: dict) -> dict:
         """The job in a few plain words for a heading: {"verb": "draw", "what": "frame 12 of Mara", "shot": "Leap",
         "kind": "Key drawing"}."""
-        kind = {"key": "Key drawing", "inbetween": "In-between", "reference_view": "Reference view",
+        kind = {"key": "Key drawing", "inbetween": "In-between", "reference_view": "Reference view", "edit": "Edit of a drawing",
                 "background": "Background", "prop": "Set piece"}.get(job["type"], job["type"])
         verb, what, shot_name = "draw", job.get("title") or job["id"], None
         try:
@@ -3476,9 +3487,11 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
                 shot = self.shot(job["shot_id"])
                 shot_name = shot["name"]
                 layer = self._layer(shot, job["layer_id"]) if job.get("layer_id") else None
-                if job["type"] in ("key", "inbetween"):
+                if job["type"] in ("key", "inbetween", "edit"):
                     part = f" ({layer['part']} layer)" if layer.get("part") else ""
                     what = f"frame {job['frame']} of {self._cast(shot, layer['cast_id'])['name']}{part}"
+                    if job["type"] == "edit":
+                        verb, what = "edit", f"the marked part of {what}"
                 elif job["type"] == "background":
                     verb, what = "paint", f"the background “{layer['name']}”"
                 elif job["type"] == "prop":

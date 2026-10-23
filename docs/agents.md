@@ -188,19 +188,29 @@ Reviewing a run of drawings: `shot_qa` compares the rig's poses and never reads 
 blue between frames passes it. `review_sequence` (`shot_id`, `layer_id`, `start`, `end` of at most 48 frames, `overlay`) reads the
 pixels of the drawings the layer actually shows over those frames, placed as the compositor places them, against the rig's own
 silhouette and planted feet, and answers with a contact sheet (consecutive frames, each numbered, flagged ones outlined and tagged)
-and a list of flags: where (frames), what (pop, colour flicker, foot slip, size drift, off-model colours, a pose off the guide, no drawing), how bad (high,
+and a list of flags: where (frames), what (pop, colour flicker, foot slip, size drift, off-model colours, a pose off the guide, a drawing held while the pose moves on, no drawing), how bad (high,
 medium, low), a sentence, and a suggested redraw: the drawing's own frame number, the `job_id` for `job_redraw` when it has one (else
-`draw_key` with the note as `direction`), and a note to send. Look at the sheet first; the numbers cannot judge acting, appeal or timing,
+`draw_key` with the note as `direction`; a held drawing is answered with `plan_inbetweens` between it and the next one), and a note to
+send. A figure the frame cuts off or that something stands in front of is judged by what shows of it, and what could not be checked, with
+why (a figure out of the picture, too few drawings to tell a typical one by, no foot on the floor), is in the summary: read it before
+trusting "nothing flagged". Look at the sheet first; the numbers cannot judge acting, appeal or timing,
 a flag is a place to look, and the person decides. The studio's own thresholds are in docs/design.md "Sequence review". Run it after
 a stretch is approved and before `export_shot`, not on single frames. The person sees the same in the interface (Sequence review).
 
-A drawing in review is judged the same way, as a frame of its shot and never alone: `job_get` of a key or in-between in `review` returns
+A drawing in review is judged the same way, as a frame of its shot and never alone: `job_get` of a key, in-between or edit in `review` returns
 the job as before, then a strip (the drawing placed as if approved, three frames either side as the layer exposes them, the frames as
 drawn and again with the pose guide over them; the drawing under review outlined in blue) and its checks in words: does it pop, flicker,
 slip or drift against its neighbours, and does its pose follow the guide at its frame (`ok`, `flag`, `not checked`, or a `note` that
 frames held beside it want drawings of their own). Approve it only when it fits in sequence and makes the guide's motion; otherwise
 `job_reject` with `regenerate` (or `job_redraw`) and a note that says what is wrong at which frame. Any other job comes back as the job
 only.
+
+Reviewing in the shot (docs/design.md "Reviewing in the shot"): the person judges a drawing where it sits, so every drawing waiting for review is shown in place in
+their Composite view; do the same: `render_frame` with `candidates` true shows the drawings awaiting review in place (outlined, marked IN REVIEW; finished renders and exports never
+hold one) so you can judge fit, scale and holds before you approve or reject. To change one part of a drawing, `job_redraw` with a `region` ({x, y, w, h} or a polygon [[x, y], ...], in
+frame pixels as `render_frame` shows them) redraws only that part: the studio gives the image model a crop and pastes its answer back under the mark, so everything outside it stays
+byte for byte; the `note` is the sentence (what the part should look like) and the result is a new job in review (type `edit`) that replaces the drawing only when it is approved, under the
+review policy of the drawing's class. What the person said was wrong with a drawing is kept on its job (`job_get`: `feedback`) and as a note; read it before you redraw.
 
 List results are digests (jobs and assets without prompts or history) and failures come back as `isError` results with the
 studio's own message. Agents cannot delete library items or shots, approve a previs or change settings; the review policy decides whether an

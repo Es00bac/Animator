@@ -504,7 +504,7 @@ def _context_args(s, a, q):
 
 @route("GET", "/api/jobs/{id}/context")
 def _job_context(s, a, q, b, by):
-    """A key or in-between waiting for review as a frame of its shot (docs/design.md "Sequence review"): the drawing in place
+    """A key, in-between or edit waiting for review as a frame of its shot (docs/design.md "Sequence review"): the drawing in place
     as if approved among its neighbours, and the checks of that window: pop, colour, feet, size and pose against the guide."""
     from . import sequence
 
@@ -565,7 +565,7 @@ def _job_action(s, a, q, b, by):
     if act == "reject":
         return s.reject(jid, b.get("note", ""), by, bool(b.get("regenerate")))
     if act == "redraw":
-        return s.redraw(jid, b.get("note", ""), by)
+        return s.redraw(jid, b.get("note", ""), by, b.get("region"))   # region: only that part of the drawing (docs/design.md "Reviewing in the shot")
     if act == "cancel":
         return s.cancel(jid, by)
     if act == "retry":
@@ -952,7 +952,7 @@ def _frame_png(s, a, q, b, by):
     w = _int(q, "w")
     img = compose.render_frame(s.store, shot, _int(q, "f", 0), mode=q.get("mode", "animatic"),
                                size=(w, round(w * shot["height"] / shot["width"])) if w else None,
-                               rig=float(q.get("rig") or 0))
+                               rig=float(q.get("rig") or 0), candidates=q.get("candidates") in ("1", "true"))
     return _png(img)
 
 
@@ -1076,6 +1076,7 @@ EDIT_SUFFIX = re.compile(r"^/api/shots/[^/]+(/cast(/[^/]+(/keys(/[^/]+)?|/preset
                          r"|/(camera3d|camera)/keys(/[^/]+)?|/(?:[^/]+)/keys/[^/]+"
                          r"|/objects(/[^/]+(/fit|/keys(/[^/]+)?|/release|/holds/[^/]+)?)?"
                          r"|/layers(/[^/]+(/keys(/[^/]+/[^/]+)?|/clear)?)?|/titles(/[^/]+)?|/depth-order|/lights|/stage-plan|/plan-camera"
+                         r"|/drawings/[^/]+/placement"
                          r"|/audio(/[^/]+)?|/to-scene)?$")
 # A scene's cameras, their keys and its cuts: the same kind of edit, with the scene's own routes.
 SCENE_EDIT = re.compile(r"^/api/scenes/[^/]+(/cuts|/cameras(/[^/]+(/keys(/[^/]+)?)?)?)?$")
@@ -1313,3 +1314,6 @@ def serve(host: str = config.HOST, port: int = config.PORT, data_dir=None):
         studio.engine.stop()
         if studio.directors:
             studio.directors.shutdown()
+
+
+from . import server_review  # noqa: E402,F401 - the routes of "Reviewing in the shot" (docs/design.md), registered ahead of the generic job actions
