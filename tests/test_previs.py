@@ -611,6 +611,32 @@ class CacheTest(PrevisCase):
             self.state(b)
         self.assertIsNone(s._previs_summary(b))
 
+    def test_the_cuts_of_a_scene_share_the_digests_of_its_cast_set_and_lights(self):
+        """An episode scene's cast is a megabyte of pose keys: it is hashed once per revision of the scene, not once per cut, and
+        the shared digests are exactly what each cut works out alone (a stored approval must keep matching)."""
+        from unittest import mock
+        s = self.s
+        scene = s.scene_from_shot(self.sid)
+        cam_a = scene["cameras"][0]["id"]
+        cam_b = s.add_camera(scene["id"], "B")
+        s.set_cuts(scene["id"], [{"camera_id": cam_a, "start": 0, "end": 12}, {"camera_id": cam_b["id"], "start": 12, "end": 24}])
+        a, b = [x["id"] for x in sorted(scenes.shots_of(s.store, scene["id"]), key=lambda x: x["scene"]["start"])]
+        patch = mock.patch.object(previs, "scene_parts", wraps=previs.scene_parts)
+        self.addCleanup(patch.stop)
+        hashed = patch.start()
+        self.state(a), self.state(b), self.state(a)
+        self.assertEqual(hashed.call_count, 1)
+        s.set_pose_key(b, self.cast["id"], 6, joints={"neck": [14, 0, 0]})
+        self.state(a), self.state(b)
+        self.assertEqual(hashed.call_count, 2)
+        sc = s.store.get("scenes", scene["id"])
+        for sid in (a, b):
+            doc = s.store.get("shots", sid)
+            self.assertEqual(previs.fingerprint(doc, sc, previs.scene_parts(sc)), previs.fingerprint(doc, sc))
+        plain = s.store.get("shots", s.create_shot(self.project["id"], "Plain", seconds=1)["id"])
+        wrong = {"poses": "x", "set": "x", "lights": "x"}
+        self.assertEqual(previs.fingerprint(plain, None, wrong), previs.fingerprint(plain))   # only for a cut of that scene
+
     def test_what_a_shot_is_made_of_is_read_as_the_rest_of_the_studio_reads_it(self):
         """previs.staging reads the stored documents without copying them; scenes.resolve is the shot as everything else sees it.
         They must agree (the scene's action in scene frames against the same shifted by the shot's start), or an edit could be

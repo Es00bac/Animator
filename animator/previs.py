@@ -74,13 +74,26 @@ def staging(doc: dict, scene: dict | None = None) -> dict:
             "cameras": cam.get("keys") if cam else (doc.get("camera3d") or {}).get("keys"), "start": int(ln.get("start") or 0)}
 
 
-def parts(doc: dict, scene: dict | None = None) -> dict:
-    """{part: digest} of a stored shot (and the stored scene it is linked to, if any)."""
+def _shared(cast, objects, lights) -> dict:
+    return {"poses": digest(_by_id(cast, drop=("layer_id", "name", "asset_id", "blinks"))),
+            "set": digest(_by_id(objects, drop=("name",))),
+            "lights": digest(lights or [])}
+
+
+def scene_parts(scene: dict) -> dict:
+    """The digests every cut of a scene shares: {poses, set, lights}. A scene's cast is the heaviest thing hashed (an episode
+    scene: a megabyte of pose keys, a second to hash) and it has dozens of cuts, so the studio works these out once per revision
+    of the scene and hands them to `parts`."""
+    return _shared(scene.get("cast"), scene.get("objects"), scene.get("lights"))
+
+
+def parts(doc: dict, scene: dict | None = None, shared: dict | None = None) -> dict:
+    """{part: digest} of a stored shot (and the stored scene it is linked to, if any). `shared` is scene_parts(scene) when the
+    caller keeps it; it is used only for a shot linked to that scene, and gives the same digests as working them out here."""
     st = staging(doc, scene)
+    common = shared if shared is not None and scene is not None and doc.get("scene") else _shared(st["cast"], st["objects"], st["lights"])
     return {
-        "poses": digest(_by_id(st["cast"], drop=("layer_id", "name", "asset_id", "blinks"))),
-        "set": digest(_by_id(st["objects"], drop=("name",))),
-        "lights": digest(st["lights"] or []),
+        **{k: common[k] for k in ("poses", "set", "lights")},
         "cameras": digest(st["cameras"] or []),
         "frames": digest([doc.get("duration"), doc.get("fps"), doc.get("width"), doc.get("height"), st["start"]]),
     }
@@ -90,9 +103,9 @@ def signature(p: dict) -> str:
     return digest([p.get(k) for k in PARTS])
 
 
-def fingerprint(doc: dict, scene: dict | None = None) -> dict:
+def fingerprint(doc: dict, scene: dict | None = None, shared: dict | None = None) -> dict:
     """{"signature", "parts"} of a stored shot: what an approval records and what it is compared with."""
-    p = parts(doc, scene)
+    p = parts(doc, scene, shared)
     return {"signature": signature(p), "parts": p}
 
 

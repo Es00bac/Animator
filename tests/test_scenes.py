@@ -74,6 +74,28 @@ class SceneTest(unittest.TestCase):
         self.assertIn("Ann", names)
         self.assertTrue(all(scenes.link(self.s.store.get("shots", x)) for x in out["shots"]))
 
+    def test_a_view_shares_nothing_with_the_shot_or_the_stored_scene(self):
+        """resolve uses the scene it has just read without copying it (an episode scene is a megabyte of pose keys): what a
+        caller does to the view never reaches the shot it passed or the next view."""
+        sc = self.s.scene_from_shot(self.shot["id"])
+        self.s.add_object(self.shot["id"], "Crate", "box", [1, 0, -2], [0.5, 0.5, 0.5])
+        shot = self.s.store.get("shots", self.shot["id"])
+        kept = repr(shot)
+        view = scenes.resolve(self.s.store, shot)
+        view["cast"][0]["keys"][0]["f"] = 999
+        view["cast"][0]["keys"][0]["root"] = None
+        view["objects"][0]["pos"][0] = 99.0
+        view["camera3d"]["keys"][0]["pos"][0] = 99.0
+        view["layers"].clear()
+        self.assertEqual(repr(shot), kept)
+        again = scenes.resolve(self.s.store, shot)
+        self.assertEqual(again["cast"][0]["keys"][0]["f"], 0)
+        self.assertIsNotNone(again["cast"][0]["keys"][0].get("root"))
+        self.assertEqual(again["objects"][0]["pos"][0], 1.0)
+        self.assertNotEqual(again["camera3d"]["keys"][0]["pos"][0], 99.0)
+        self.assertTrue(again["layers"])
+        self.assertEqual(self.s.scene(sc["id"])["cast"][0]["keys"][0]["f"], 0)
+
 
 class ActingToolsTest(unittest.TestCase):
     def test_reach_look_sit_plant(self):

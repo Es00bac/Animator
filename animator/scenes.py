@@ -91,7 +91,9 @@ def link(shot: dict) -> dict | None:
 
 
 def resolve(store, shot: dict | None) -> dict | None:
-    """The shot with its scene's action, in shot frames (a deep copy for linked shots; the shot itself otherwise)."""
+    """The shot with its scene's action, in shot frames (for a linked shot a copy that shares nothing with `shot` or with any
+    stored document; the shot itself otherwise). The scene is parsed afresh from the store here and nothing else holds it, so
+    its parts go into the view as they are: copying a whole episode scene (a megabyte of pose keys) cost a second a read."""
     ln = link(shot)
     if not ln:
         return shot
@@ -103,19 +105,18 @@ def resolve(store, shot: dict | None) -> dict | None:
     layers = shot.get("cast_layers") or {}
     out["cast"] = []
     for m in sc.get("cast") or []:
-        m = copy.deepcopy(m)
         m["keys"] = _shift_keys(m.get("keys"), -start)
         if m.get("blinks"):
             m["blinks"] = [b - start for b in m["blinks"]]   # (frames like the keys: scene frames in the scene, shot frames here)
         m["layer_id"] = layers.get(m["id"])
         out["cast"].append(m)
-    out["objects"] = _shift_objects(copy.deepcopy(sc.get("objects") or []), -start)   # (keys and holds are in frames)
-    out["lights"] = _shift_lights(copy.deepcopy(sc.get("lights") or []), -start)
-    out["audio"] = _shift_cues(copy.deepcopy(sc.get("audio") or []), -start)  # every cue, even before or after this shot
+    out["objects"] = _shift_objects(sc.get("objects") or [], -start)   # (keys and holds are in frames)
+    out["lights"] = _shift_lights(sc.get("lights") or [], -start)
+    out["audio"] = _shift_cues(sc.get("audio") or [], -start)  # every cue, even before or after this shot
     out["environment_id"] = sc.get("environment_id")
     cam = next((c for c in sc.get("cameras") or [] if c["id"] == ln.get("camera_id")), None)
     if cam:
-        out["camera3d"] = {"keys": _shift_keys(copy.deepcopy(cam["keys"]), -start)}
+        out["camera3d"] = {"keys": _shift_keys(cam["keys"], -start)}
     return out
 
 

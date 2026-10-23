@@ -6,9 +6,10 @@ it carries one fingerprint per shot of the edit: `{approved_at, by, signature, s
 approval of a scene covers every cut as it stands then; a later change to one camera only un-approves the cut that camera films,
 and a cut added afterwards has no approval yet. A fingerprint is previs.fingerprint(shot document, scene document).
 
-Working out a fingerprint of a heavy shot takes tens of milliseconds, and every job made, every pass of the engine and every
-refresh of the interface asks where a shot stands, so the answer (`_previs_summary`) is kept per (shot, scene) under the revisions
-of their documents (Store.rev): it is worked out again exactly when one of the two was written, never from a clock.
+Working out a fingerprint of a heavy shot takes tens of milliseconds (an episode scene's cast: a second), and every job made, every
+pass of the engine and every refresh of the interface asks where a shot stands, so the answer (`_previs_summary`) is kept per
+(shot, scene) under the revisions of their documents (Store.rev): it is worked out again exactly when one of the two was written,
+never from a clock. The digests all cuts of a scene share (previs.scene_parts) are kept under the scene's revision alone.
 """
 
 import time
@@ -45,7 +46,7 @@ class PrevisMixin:
         key = (shot_id, rev, scene_id, store.rev("scenes", scene_id) if scene_id else 0)
         got = kept.get(key)
         if got is None:
-            got = self._previs_work_out(shot_id)
+            got = self._previs_work_out(shot_id, key[3])
             if got is None:
                 return None
             if len(kept) > CACHE_LIMIT:
@@ -53,13 +54,24 @@ class PrevisMixin:
             kept[key] = got
         return got
 
-    def _previs_work_out(self, shot_id: str) -> dict | None:
+    def _previs_work_out(self, shot_id: str, scene_rev: int = 0) -> dict | None:
+        """The answer for one shot. The digests its scene's cuts share are kept under the scene's revision (read before
+        the scene, like the key of the answer): a write to one cut, or to its layers, hashes only that cut again."""
         doc = self.store.get("shots", shot_id)
         if doc is None:
             return None
         ln = scenes.link(doc)
         scene = self.store.get("scenes", ln["id"]) if ln else None
-        fp = previs.fingerprint(doc, scene)
+        shared = None
+        if scene:
+            common = self.__dict__.setdefault("_previs_scene_parts", {})
+            shared = common.get((scene["id"], scene_rev))
+            if shared is None:
+                shared = previs.scene_parts(scene)
+                if len(common) > CACHE_LIMIT:
+                    common.clear()
+                common[(scene["id"], scene_rev)] = shared
+        fp = previs.fingerprint(doc, scene, shared)
         if scene:
             record = scene.get("previs")
             entry = ((record or {}).get("shots") or {}).get(shot_id)
