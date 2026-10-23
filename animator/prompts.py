@@ -6,7 +6,7 @@ than reinterpret them. Cut-out drawings (characters, props) come back on a trans
 background, or a flat key color the studio removes, so they composite onto separate layers.
 """
 
-from . import model, rig
+from . import model, rig, shotplan
 
 HOUSE_STYLE = (
     "High-end Japanese animation production quality: confident clean line art with consistent line weight, "
@@ -153,6 +153,9 @@ def cel_drawing(subject: dict, shot: dict, frame: int, images: list, *, mode: st
         )
     if shot.get("action"):
         lines.append(f"What happens in this shot: {shot['action']}")
+    moment = shotplan.moment_at(shot, frame)   # the shot's plan names the story moment this frame belongs to (docs/design.md "Shot plans")
+    if moment:
+        lines.append(f"This moment: {moment}")
     if limbs:
         lines.append(f"Body check from the 3D rig (left and right are the character's own): {limbs}.")
     if holding and part != "head":

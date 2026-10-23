@@ -157,6 +157,7 @@ export function legendNode() {
       el('div', {}, el('span', { class: 'tl-dia cam' }), ' staging camera key · ', el('span', { class: 'tl-dia move' }), ' camera move key.'),
       el('div', {}, el('b', {}, 'Cuts row'), ' (a shot in a scene): the edit. Each coloured stretch is one cut, filmed by the camera named on it, and each cut is a shot. The ruler counts the scene’s frames. Drag the edge between two cuts to move the cut point, click a cut to choose its camera, ', el('b', {}, 'Cut here'), ' cuts at the playhead, ', el('b', {}, 'Play scene'), ' plays every cut in turn. The staging-camera row shows the camera picked in Rig & staging, in its colour.'),
       el('div', {}, 'Colored dots on the ruler are review notes (green good, red fix, blue idea, amber question). A note on several frames is a band, with its dot on the primary frame.'),
+      el('div', {}, 'Numbered stretches on the ruler, just above the frame ticks, are the beats of the shot’s plan: its story moments. Hover one to read it; each drawing in it is told that moment. Write them in the Shot tab, under Plan.'),
       el('div', {}, el('b', {}, 'Shift-drag'), ' on the ruler or a layer row selects a range of frames (shift-click moves its nearer end). The ', el('span', { class: 'tl-star' }, '★'), ' is its primary frame: the playhead while it is inside the range, otherwise its middle. “Note on frames…” writes a note about the range for the director.')),
     soundLegend());
 }

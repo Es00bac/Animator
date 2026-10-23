@@ -44,6 +44,7 @@ class Store:
         (self.root / "exports").mkdir(exist_ok=True)
         self._lock = threading.RLock()
         self._rev = {}   # (collection, id) -> how many times this process has written or deleted the document (see rev)
+        self._crev = {}  # collection -> how many times this process has written or deleted a document of it (see coll_rev)
         self._db = sqlite3.connect(self.root / "studio.db", check_same_thread=False, isolation_level=None)
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute(
@@ -66,12 +67,14 @@ class Store:
                 (coll, doc["id"], json.dumps(doc, separators=(",", ":")), doc["updated"]),
             )
             self._rev[(coll, doc["id"])] = self._rev.get((coll, doc["id"]), 0) + 1
+            self._crev[coll] = self._crev.get(coll, 0) + 1
         return doc
 
     def delete(self, coll: str, id: str) -> bool:
         with self._lock:
             cur = self._db.execute("DELETE FROM docs WHERE coll=? AND id=?", (coll, id))
             self._rev[(coll, id)] = self._rev.get((coll, id), 0) + 1
+            self._crev[coll] = self._crev.get(coll, 0) + 1
         return cur.rowcount > 0
 
     def rev(self, coll: str, id: str) -> int:
@@ -80,6 +83,12 @@ class Store:
         What is worked out from a document can be kept under (id, rev): read the rev BEFORE the document, so that a write
         in between can only make the kept answer newer than its key, never older. 0 until the process writes it."""
         return self._rev.get((coll, id), 0)
+
+    def coll_rev(self, coll: str) -> int:
+        """The same for a whole collection: a number that changes whenever a document of it is written or deleted (by this process).
+        Cheap to read, so an answer made from many documents (what every frame of a shot shows) can be kept under it; any write to the
+        collection, whichever document, makes the kept answer out of date, which is never wrong, only sometimes early."""
+        return self._crev.get(coll, 0)
 
     def list(self, coll: str, **match) -> list:
         """Documents of a collection in update order; match filters on top-level fields (None matches anything),

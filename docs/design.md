@@ -34,6 +34,7 @@ sends `{name, args}` to `web/js/desktop.js`, which presses the interface's own b
 | **Cue** | One sound written as text on a shot's (or scene's) timeline: `dialog`, `sfx`, `music` or `ambience`; made into audio by takes ("Audio"). |
 | **Voice** | `asset.voice` of a character: an ElevenLabs voice with its settings; composites and variants speak with their parent's. |
 | **Previs** | The staged, animated 3D animatic of a shot (its cast's pose keys, layout blocks, staging camera, lights and length) as the person last approved it: `previs` `{approved_at, by, signature, parts}` on the shot, or on its scene for a shot linked to one. While the setting `require_previs` is on (it is by default), no drawing of a shot is promoted or started until its previs is approved and current ("Previs" below). |
+| **Plan** | What a shot is for and when it is done, written once so that it survives from one director session to the next: `plan` on the shot (purpose, beats, contacts, key poses, notes on composition, timing and layers, and acceptance criteria that the studio measures or the person ticks). Each drawing is told the story moment its frame falls in ("Shot plans" below). |
 | **Note** | A review annotation pinned to a shot, frame (or range, `frame`…`frame_end`, with the `primary` frame it is mainly about), layer and optional point; verdict good / fix / idea / question; for a range an `intent` (conform / replace / add / retime / other); replies; open/resolved. |
 | **Script** | The project's screenplay: Fountain text with a version, parsed into elements (scene headings, action, character cues, parentheticals, dialogue, transitions). Anything made from a line carries `source = {project_id, element_id, text}` and is stale when the line changes ("Script"). |
 
@@ -266,6 +267,74 @@ until the person has watched that and approved it.
   Shot tab says so and the timeline line is hidden. The frame strip has the state **Waiting for previs** (dashed amber cell, in the legend and the cell's
   tooltip), the top bar says "N waiting for previs approval", the focus menu marks shots whose previs is not approved, the "queued" toasts say a drawing
   waits, and Settings has the toggle with its explanation.
+
+## Shot plans: what a shot is for and when it is done (`shotplan.py`, `studio_plan.py`, `web/js/shotpanel-plan.js`, `plan-model.js`, `timeline-beats.js`)
+A shot's intent has to survive from one director session to the next, and "done" has to be something that can be checked. The **plan** is a
+small document on the shot, `shot["plan"]` (a shot of a scene keeps its own: two cuts of one moment are planned apart, because they are drawn
+apart), every field optional and in plain words. The director writes it before it stages or draws and keeps it current; the person reads and
+edits it in the Shot tab. Nothing in it is a previs fingerprint: changing the plan never un-approves the animatic.
+
+| Field | What it is |
+|---|---|
+| `purpose`, `composition`, `screen_direction`, `timing`, `layer_strategy` | text (at most 300 to 600 characters each): what the shot is for, how it is framed, which way things move across it, its pace, what is drawn and what is cheap motion |
+| `beats` | `[{start, end, text}]`, the story moments by frame (the shot's own, `end` inclusive; `end` left out is one frame), kept in the order of time |
+| `contacts` | `[{who, part, start, end, note, tolerance?}]`: what must stay planted or touching. `who` is a cast member's name or id, `part` is `left foot`, `right foot`, `both feet`, `left hand`, `right hand` or `both hands` (the words people use are understood: `l_foot`, `feet`, `r wrist`), `end` left out is the end of the shot |
+| `key_poses` | `[{frame, text}]`, the poses the acting turns on |
+| `acceptance` | `[{id, text, kind, check?, status, note?, note_by?, by?, ts?}]`, the checklist that says the shot is done |
+
+- **Writing** (`Studio.update_shot` with `plan`, `shotplan.merge`): *merged by field*: a field given replaces that field (empty text, an empty list or null takes it
+  away), the others stay; `plan: null` clears it. Mistakes come back in plain words that say what was expected (`beats[2] ends (frame 10) before it starts (frame
+  30)`, `check.type 'vibes' ... cannot measure. coverage: every frame shows ...`), so the manual in the tool list stays small: the details are taught by the answers.
+  `acceptance` is merged *by id* instead, because the person owns part of it: an entry with an `id` changes only the fields it names, one without adds a criterion (the
+  same words again are the same criterion, so resending a list never doubles it), `{id, remove: true}` takes one away, criteria it does not mention stay. The studio gives
+  every criterion an id (`acc_1a2b`); `shot_update`'s answer carries the plan with them.
+- **Who ticks.** A criterion is `measured` (it has a `check`, and the studio decides) or `judged` ("Hana reads as surprised": only the person decides). A judged one has
+  `status` `open`, `pass` or `fail`, set by the person alone, with `by` and `ts` recorded by the studio. An agent may write the criterion and add a `note` (a criterion has one: whoever writes it last replaces it, and `note_by` says who), and is refused with 403 (`Forbidden`, "Only the person can tick a judged criterion ... Add a note to it") when it sends a different `status`, removes or
+  clears one the person ticked, or clears the plan; rewording a ticked criterion (text, kind or check) by anyone clears its tick, which was for the old words. Sending the
+  tick it already has changes nothing, so an agent that sends a list back as it read it is not refused. A measured criterion has nothing to tick (400).
+- **Measured checks** (`shotplan.evaluate`; no pixels, no model turn). Each answers `pass`, `fail` or `unknown` with one plain sentence `why` (and `at`, a frame worth going to);
+  `unknown` means it cannot be measured (nobody called that is cast, no contacts listed, no drawing layer yet, nothing registered for the kind). A check may name `who` (a
+  cast member's name, first name or id; without it, the only cast member, or everyone where that makes sense) and a stretch `start`..`end` (the shot's frames, default all).
+  Long stretches are sampled at 240 frames at most.
+
+  | `check.type` | Parameters | Passes when |
+  |---|---|---|
+  | `coverage` | `who?` | every frame of the cast's visible cel layers shows an approved drawing that still fits the pose: `Studio.frame_states` says `drawn` or `held`. A frame with no drawing, with one on its way (review, running, queued, waiting, previs, failed) or with a held drawing the pose has left behind (`stale`) is a gap; the sentence counts them per layer with their frames |
+  | `direction` | `who?`, `dir` = `right`, `left`, `toward`, `away` (also "left to right", "to the camera"...) | the character's travel across the stretch, in the camera's own axes, goes the way asked by at least max(0.2 m, 0.15 of their height): the pelvis' world movement along the camera's right and forward axis at each sampled frame, summed (a camera that tracks, pans or orbits is followed, and a dolly past someone standing still is no travel). It says how far they went and, if the other axis matters, how far that way |
+  | `contacts` | none (the plan's `contacts`, or those of `who`), or `who` + `part` + `start` + `end` | every contact holds. A foot: the floor under it is its lowest sole corner (`rig.sole_corners`) at `start`; a corner within 12 mm of it is touching; the planted spot drifts by how the touching corners that two frames in a row share move, added up (so a slow glide counts where a frame-to-frame test would not see it; a foot rolling heel to toe, lifting its heel or pivoting does not slide); a frame where no corner touches is a lift. It fails over 3 cm of drift or lift. A hand: the wrist (`rig.solve`) stays within 4 cm of where it was at `start`. Tolerances scale with the character's height over 1.7 m and a contact's own `tolerance` (metres) replaces them. The sentence says how far it moved and by which frame |
+  | `framing` | `who?` (everyone), `area` = `frame`, `action_safe` (5 % in), `title_safe` (10 % in, `titles.TITLE_SAFE`) | the mannequin's screen box (`rig.screen_bounds`) stays inside the area at every sampled frame (0.4 % of the width of slack); behind the camera is out. It says on which side and by how much |
+  | `duration` | `min?`, `max?` (seconds) | the shot's length is within them (half a frame of slack) |
+  | `sequence` | any | **the hook for pixel review**: `shotplan.register_check("sequence", fn)` with `fn(ctx, check) -> {status, why, at?}` (`ctx` is a `shotplan.Ctx`: the shot, the store, the studio, `find(who)`, `span(check)`, `sample(a, b)`, `states()`); until something registers it the answer is `unknown` |
+
+  The answers of the checks that only read the shot (direction, contacts, framing, duration) are kept under the revisions of the shot and its scene (`Store.rev`, as the previs's are:
+  `studio_plan.PlanMixin.acceptance`), because the interface asks again after every change. Coverage reads the drawings and jobs, whose frame states (`Studio.frame_states`: seconds on a long shot)
+  the timeline's strip has just asked for: `frame_states` keeps its answer under the revisions of the shot, its scene and the settings and `Store.coll_rev` of the drawings and the jobs (any write to
+  those collections, whichever document, makes it out of date: never wrong, only sometimes early), and the checklist reuses it while that key holds instead of working it out a second time.
+- **The answer** is `{done, summary, counts: {pass, fail, unknown, open}, criteria: [{id, text, kind, status, why, at?, note?, by?, ts?}]}`: `done` when there is at least one criterion
+  and every one passes (a judged one is `open` until the person ticks it). Routes: `GET /api/shots/{id}/acceptance`, and `GET /api/shots/{id}/qa` carries it as `acceptance` beside the
+  per-layer numbers (the MCP `shot_qa`); `GET /api/shots/{id}` and `/summary` (`shot_get`) carry the plan; `PATCH /api/shots/{id}` `{plan}` writes it (`shot_update`).
+  A change to nothing but `plan` by the person needs no reason (`server.is_plan_edit`: the plan is their own words) and is recorded as an action for the director's next turn
+  (`Updated the plan of “Letter”: noted “...”; ticked “Hana reads as surprised” as passing`), without the reason of some earlier edit; the event carries `plan: true`, so the
+  interface does not refresh the frame states for it.
+- **What the drawings are told.** `prompts.cel_drawing` adds one line after the shot's action, `This moment: <text>`, for the beat that covers the frame (the narrowest, then the one
+  that starts later, then the first listed; `shotplan.moment_at`, repeated by `plan-model.js beatAt`), and says nothing where no beat does. `sees.PROMPT_PARTS` names the paragraph
+  "The moment of the story" for the panel "What the model sees".
+- **In the interface.** The Shot tab's **Plan** section (`shotpanel-plan.js`; open when the shot has a plan, with "3 beats · 2 of 4 pass" in its header): every field has a one-line hint saying
+  what it is for (`plan-model.js HINTS`). Beats and key poses are cards with a chip of their frames (`f40–59`: it jumps the playhead, and lights while the playhead is inside) and the words in
+  a box that grows; **Set frames** sets a beat's or a contact's frames to the frames selected on the timeline (shift-drag), or moves it to the playhead keeping its length; the add forms use the
+  selection or the playhead and say so on their buttons. The checklist ("Done when") shows each point with a mark (✓ passes, ✕ fails, ? cannot tell yet, an open circle for a judged point
+  waiting for the person), "Measured: ..." or "Judged by you", the sentence the studio gave and **Go to frame N**; a judged point has **Passes** and **Not yet** (pressing the lit one takes the tick back)
+  and a note; a note an agent wrote is shown with its name. The results are fetched from `/acceptance` (debounced, after the shot, its drawings or its frames change) and painted in place, so the
+  panel does not jump. **Add a point to the checklist** asks "The studio measures it" (pick what, who, which way, how long: `plan-model.js CHECK_KINDS`) or "I judge it" (a sentence).
+  **Draft the plan from the script** (when the shot, its scene, its cast, their movements or its sound cues carry a script `source`) and **Ask the director to draft it** (from "What happens")
+  send one request through the Director conversation (`sendToDirector`, never started by drawing the panel) asking for the plan to be written with `shot_update`, without staging or drawing.
+  On the timeline's ruler the beats are numbered coloured stretches just above the frame ticks (`timeline-beats.js`, two colours in turn, stronger where the playhead is); hovering one says
+  the moment and its frames; the Legend explains them.
+- Tests: `tests/test_shot_plans.py` (merging and validation, who may tick, every check passing and failing on synthetic rigs: a walk that slides fails its contact and a real walk's stance holds,
+  a walk left to right passes its direction and a following camera changes nothing, framing, coverage, length, the beat in the frozen prompt, routes, the MCP tools) and `tests/test_plan_ui.py`
+  (hints, words, the beats on the ruler, and the Plan section driven on a stand-in for the DOM, in step with the studio's own validation).
+- Not built: ticking a measured criterion yourself (a measured one is the studio's call: change or remove it), checks of the drawn pictures (the `sequence` hook), a plan per scene, and plan
+  templates.
 
 ## Props that move (`rig.object_at`, `carry.py`, `web/js/props.js`)
 A layout block stands where its `pos` and `rot_y` say until it is given `keys` or `holds`; then it is somewhere at every
