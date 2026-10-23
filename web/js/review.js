@@ -219,7 +219,7 @@ export async function mount(container, ctx) {
   // The frames around a drawing, looked at together: in its shot (opening it first), on its layer.
   async function sequenceAround(job) {
     await gotoShot(ctx, job.shot_id, job.frame);
-    const waiting = (job.type === 'key' || job.type === 'inbetween') && job.status === 'review' && job.result?.blob;   // a drawing waiting for review is shown in place
+    const waiting = ['key', 'inbetween', 'edit'].includes(job.type) && job.status === 'review' && job.result?.blob;   // a drawing waiting for review (an edit too) is shown in place
     if (ctx.state.shot?.id === job.shot_id) ctx.showSequence({ layerId: job.layer_id, frame: job.frame, candidates: waiting ? job.id : undefined });
   }
 

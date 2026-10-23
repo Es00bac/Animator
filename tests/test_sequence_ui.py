@@ -72,6 +72,13 @@ const under = JSON.parse(process.env.UNDER);   // the same run with the redraw w
   assert.match(M.headline(result), /^2 flags in frames 0–11: /);
   assert.match(M.headline({ ...result, flags: [], counts: {} }), /^Nothing flagged in frames 0–11/);
   assert.equal(M.headline(null), '');
+  // what could not be checked is said, with why: nothing is skipped silently
+  assert.equal(M.notChecked([]), ''); assert.equal(M.notChecked(null), '');
+  const unchecked = [{ check: 'pose', reason: 'only 2% of Bob is in the picture' }, { check: 'pose', reason: 'another' }, { check: 'feet', reason: 'none is planted' }];
+  assert.equal(M.notChecked(unchecked), 'pose: only 2% of Bob is in the picture; feet: none is planted');
+  assert.equal(M.headline({ ...result, flags: [], counts: {}, unchecked }),
+    'Nothing flagged in frames 0–11, though not everything could be checked: pose: only 2% of Bob is in the picture; feet: none is planted. Look at it anyway.');
+  assert.match(M.headline({ ...result, unchecked: [{ check: 'size', reason: 'too little shows' }] }), /^2 flags in frames 0–11: .*\. Not checked, and why: size: too little shows\.$/);
   assert.equal(M.framesWord(4, 4), 'frame 4'); assert.equal(M.framesWord(4, 9), 'frames 4–9'); assert.equal(M.plural(1, 'flag'), '1 flag'); assert.equal(M.plural(2, 'flag'), '2 flags');
   for (const k of Object.keys(M.KIND_LABEL)) assert.ok(M.KIND_HINT[k], `${k} has a hint`);
   for (const f of result.flags) assert.ok(M.KIND_LABEL[f.kind] === f.label, 'the label the studio gives is the label the interface uses');
@@ -139,6 +146,13 @@ const under = JSON.parse(process.env.UNDER);   // the same run with the redraw w
   const waiting = { layer_id: 'lyr_2', action: { do: 'redraw', frame: 4, job_id: 'job_9', layer_id: 'lyr_2', under_review: true } };
   assert.equal(M.redrawLabel(waiting), 'Reject it, redraw frame 4 with this note');
   assert.deepEqual(M.redrawRequest('sht_1', waiting, 'arms down'), { path: '/api/jobs/job_9/reject', body: { note: 'arms down', regenerate: true } });
+  // a drawing held while the pose moves on is answered with the in-betweens between it and the next drawing
+  const hold = { layer_id: 'lyr_2', kind: 'hold', action: { do: 'inbetween', frame: 12, between: [0, 25], job_id: null, layer_id: 'lyr_2' } };
+  assert.equal(M.redrawLabel(hold), 'Plan in-betweens between 0 and 25');
+  assert.deepEqual(M.redrawRequest('sht_1', hold, 'draw the middle first'),
+    { path: '/api/shots/sht_1/layers/lyr_2/inbetweens', body: { start: 0, end: 25, direction: 'draw the middle first' } });
+  assert.equal(M.noteOf({ ...hold, frames: [1, 24], frame: 12 }, 40).intent, 'add');
+  assert.ok(M.KIND_LABEL.hold && M.KIND_HINT.hold);
   const n = M.noteOf(pop, 12);
   assert.equal(n.text, pop.text); assert.equal(n.intent, 'conform'); assert.equal(n.range.layerId, pop.layer_id);
   assert.ok(n.range.start <= n.range.primary && n.range.primary <= n.range.end);

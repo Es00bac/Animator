@@ -951,6 +951,26 @@ checks found nothing, and the person (or the director, looking at the sheet) dec
   is its bones drawn as capsules and the head as an ellipse (`rig.bones`, radii by focal length over depth), its soles are
   `rig.sole_corners`. A drawing's silhouette is its alpha above one half with thin features opened away (`imaging.solid`, width 1.2 % of
   the figure, at least 3 px).
+- **A figure the frame cuts off, or that something stands in front of** is the normal case of a close shot (a counter, a pot, the edge of
+  the picture), and is judged by what shows of it. The part of the working canvas the layer is seen in is the picture less the layers
+  above it that hide it as the compositor stacks them (`occluding_layers`: pictures of their own, in the normal blend, at full strength:
+  cut-outs, holdouts, other characters; not glows, shadows or vector shapes); the drawing and its guide are cut by it the same way
+  (`_Review.look`), so a part nobody sees counts for neither. A layer is measured this way when the figure touches the edge or a
+  holdout covers part of it in any frame of the run, whole otherwise. Then: *size* is the square root of the areas in view (drawn over
+  guide), *place* the offset of their centroids, over the height of the guide in view; a pop is the change of those between the two rows
+  at a cut beyond the guide's own, plus the change of the outline (the overlap of the two drawn silhouettes lined up by their centroids,
+  both cut by what shows in both frames, against the guide's); the limits for a change of size are looser here, 8 % between two
+  drawings (`POP_SIZE_CUT`), 12 % off the run's median and 15 % across it (`SCALE_OFF_CUT`, `SCALE_TREND_CUT`), as the area in view
+  is a rougher measure than a height (a raised arm moves it by a few per cent); *pose* is the overlap of the guide laid on the drawing at the size and place that
+  fit best, in the part in view (`_fit`: a cross-correlation over scales, so what fits is searched, not assumed). A drawing that
+  overlaps its guide by less than a quarter as it stands is not measured for size and place (`LIE_MIN`: the pose check says it is off),
+  and less than 5 % of the guide in view is too little to compare at all (`SEEN_MIN`).
+- **What a check could not look at is said.** Every check that cannot run, on some frames or all of them, leaves an entry in the answer's
+  `unchecked` ([{check (pop, size, pose, feet), reason, frames [first, last], count, layer_id, layer, cast}]) and in its `summary`
+  ("Nothing flagged in frames 0–5, though not everything could be checked: pose: Bob is out of the picture, or hidden by what stands in
+  front"; with flags, "Not checked, and why: ..."): the figure is out of the picture or hidden, only a few per cent of it is in view,
+  fewer than three drawings to tell a typical one by, no foot planted on the floor (or out of view). The dialog and the director's
+  words carry the same sentence.
 - **Silhouette continuity (a pop).** At every change of drawing: the drawn silhouette's centroid and bottom move, its height changes, and
   its outline overlaps the last one's, each *beyond what the rig's silhouette does between the same two frames*. Limits: centroid or bottom
   5 % of the figure's height (the bound `shot_qa`'s `jump_bound` has always used), height 5 %, and 20 % of overlap lost (IoU measured with the
@@ -993,11 +1013,24 @@ checks found nothing, and the person (or the director, looking at the sheet) dec
   drawings will vary more (hair, clothes, a style that does not follow the mannequin's capsules), so the reference is the run's own median
   and the flag is advisory; it needs three drawings at their own frames with the figure inside the frame. A drawing flagged as off the guide
   explains the change of shape (and a small change of size) it makes next to its neighbours, which is not said again.
+- **Holds.** A drawing held over frames while the rig moves on from the pose it was made for is flagged (`hold`, from the rig alone, so
+  a figure the frame cuts off is as measurable as any): for each held frame, `qa.pose_error` of the drawing's frame against that frame
+  (the rig's joints at the drawing's frame, carried to the frame as the compositor carries it, against the joints there, over the
+  figure's height: shot_qa's own function, taken over the joints that are in the picture and not hidden at that frame, `pose_gap`: the same
+  number where the whole figure shows, and a shin that swings below the picture, which shot_qa counts, is no slideshow and is said
+  in `unchecked` instead), flagged from `HOLD_POSE` = 0.06, shot_qa's default `pose_bound`, over the frames from the first
+  one past it to the end of the hold; `compose._stale` (the animatic's own test) names the frame from which the animatic stops showing
+  the drawing. Severity is how far the rig moved: the worst error over 0.06, and at least medium once the animatic gives the drawing
+  up. The answer says it plainly ("frames 1–24 hold the drawing of frame 0 while Hana's pose moves on: by frame 24 the rig is 0.31 of
+  the figure's height from it ...; at frame 25 it jumps to the next drawing. Draw in-betweens between 0 and 25") and is `inbetween` (the
+  studio's `plan_inbetweens` between the two drawings) when a drawing follows, else `draw` (the next key). A pop at the cut that ends a
+  hold, and a foot slid by the hold's carry, are the same cause and are not said again. A figure that stands still is not a hold, however
+  long: "held" is a fault only while the rig moves away.
 - **Frames with no drawing** are flagged too (medium at least, high from twelve frames).
-- **A flag** is `{id, kind (silhouette, palette, contact, scale, design, pose, missing), label, severity (high, medium, low: its score, the measure
+- **A flag** is `{id, kind (silhouette, palette, contact, scale, design, pose, hold, missing), label, severity (high, medium, low: its score, the measure
   over its limit, is at least 2.6, 1.6, 1), score, layer_id, layer, cast, frames [first, last], frame (where to look), text (a plain
-  sentence: "The colour of Bob's legs and feet is blue instead of orange from frame 7 to 9"), action {do: redraw | draw, frame (the
-  drawing's own frame), also (the other drawings with the same fault), layer_id, job_id (the job whose approval made it, when there is
+  sentence: "The colour of Bob's legs and feet is blue instead of orange from frame 7 to 9"), action {do: redraw | draw | inbetween,
+  frame (the drawing's own frame), between ([a, b]: the two drawings an `inbetween` goes between), also (the other drawings with the same fault), layer_id, job_id (the job whose approval made it, when there is
   one), pending ({job_id, status} of a newer attempt at that drawing still waiting, queued, running or in review), under_review (the
   drawing is a candidate, see below: reject it with the note, regenerating), note (what to tell the image worker, in plain words)}, numbers}`. A redraw goes through `job_redraw` of that job, else `draw_key` with the note as its direction;
   the review never changes a drawing.
@@ -1005,16 +1038,22 @@ checks found nothing, and the person (or the director, looking at the sheet) dec
   `{start, end, frames, layers: [{id, name, cast, carry, sheet (there was a front sheet), window (the part of the frame to show), checked
   (what the checks had to look at), rows [{f, shown, held, cycle, blob, candidate (the job, when the row shows a candidate), box (the
   figure in frame pixels)}], drawings {frame: {id, blob, job_id, placement, candidate, overlap (with the guide), candidates [{kind
-  earlier|redraw|approved, label, blob, job_id, placement, note}]}}}], flags, counts, summary, limits, thresholds, candidates}`. A drawing's candidates are its earlier approved versions
+  earlier|redraw|approved, label, blob, job_id, placement, note}]}}, unchecked}], flags, counts, summary, limits, thresholds, candidates,
+  unchecked}`. A drawing's candidates are its earlier approved versions
   (`drawing.history`) and the redraws waiting for review (jobs in `review` for that drawing), with the window each was drawn for. Answers
   are kept (six, under a digest of the shot, its drawings, front sheets and waiting redraws), so the interface's and the director's requests
   share one run.
 - **Pictures.** `sequence.cell` is one frame of the layers over the shot's backgrounds (or a plain ground), cut to the figure's window, with
   the mannequins over it when asked (`render_frame`'s rig overlay), or with a candidate in place of a drawing; `sequence.sheet` is the contact
   sheet: the frames side by side in order (at most 48), each numbered ("f12", and "d9" when it shows the drawing of frame 9, held), flagged
-  frames outlined in the colour of their worst flag and tagged with its kind. Neither changes anything.
-- **A drawing under review is a frame of its shot** (`candidate_jobs`, `context`, `strip`). A *candidate* is a key or in-between job in
-  `review` with a picture. `review`, `sheet` and `cell` take candidates and show each at its frame as if it were approved, in place of the
+  frames outlined in the colour of their worst flag and tagged with its kind. Neither changes anything. Every tile of a sheet is the
+  same crop of the picture, so a pop is a pop on the page: the run's `window` (per layer, merged over layers) is the union of the
+  boxes of the guide's figure and of every drawing shown over the range (drawn ones that stick out of the guide included), with some air,
+  and the whole picture when that is most of it (four fifths each way); a tile that differs from its neighbour differs because the
+  picture does (a camera that pushes in shows it), never because it was cut another way.
+- **A drawing under review is a frame of its shot** (`candidate_jobs`, `context`, `strip`). A *candidate* is a key, in-between or edit job (a part
+  of a drawing changed, its colours matched, a part taken from another frame: "Reviewing in the shot") in `review` with a picture; of
+  several for one frame the newest is the one that shows, as in the compositor's own `candidates`. `review`, `sheet` and `cell` take candidates and show each at its frame as if it were approved, in place of the
   drawing there, held over its exposure like any drawing (to the next drawing, or through a cycle). `sequence.drawings_of` is the one place
   that choice is made and it leaves the answer where the compositor reads it (`compose._drawings`' cache entry), so the compositor is not
   touched and nothing is written: the drawing keeps its approved pixels until the job is approved. The review judges a candidate like any
@@ -1037,7 +1076,7 @@ checks found nothing, and the person (or the director, looking at the sheet) dec
   takes the drawing's own pictures: an earlier version, or a redraw waiting); each takes `candidates=<job id>,<job id>` (or `all`).
   `GET /api/jobs/{id}/context?around` (1-6 frames either side, default 3) and `.../context.png?w` are the context and its strip. The MCP tool
   `review_sequence` (at most 48 frames) returns the sheet as image content and the flags in words, each with the `job_redraw`, `job_reject`
-  (a candidate) or `draw_key` that answers it; `job_get` of a key or in-between in review returns the job as before, then the strip as image
+  (a candidate) or `draw_key` that answers it; `job_get` of a key, in-between or edit in review returns the job as before, then the strip as image
   content and the checks in words (any other job is only the job).
 - **In the interface** (`web/js/sequence.js`, arithmetic in `sequence-math.js`, tested by `tests/test_sequence_ui.py`): the dialog *Sequence
   review* opens from the timeline's selected frames (**Review**, beside *Note on frames*; a layer's right-click menu has *Review a sequence
@@ -1055,7 +1094,13 @@ checks found nothing, and the person (or the director, looking at the sheet) dec
 - **What was measured.** These limits were set with synthetic drawings (renders of the mannequin itself, put in the store as approved
   drawings; flat colours, an outline and random placement jitter added): a clean 24-frame walk gives no flags up to a jitter of 0.9 % of the
   figure's height, and low ones from 1.3 %. They have not been measured on real image-model drawings yet: expect to move them once a library
-  of approved runs exists, and read `thresholds` in the answer for the values in use.
+  of approved runs exists, and read `thresholds` in the answer for the values in use. The first real shot it was tried on (a close shot of
+  an old woman at a counter, frames 0-47, a drawing held 25 frames and then another with a different size, pose and place) was rebuilt
+  locally from the shot's own rig, camera and blocks and the layer's pictures over a plain ground: the figure runs off the bottom of the
+  picture and a counter hides her lower body, so the checks that need the whole figure ran on none of the frames and the answer was
+  "nothing flagged". By what shows, the cut at frame 25 is the one outline change of the run that stands out (the two drawings overlap by
+  74 %, once lined up, where the guide's outline overlaps by 99 %; the other changes from one drawing to the next are 87-91 %), and the
+  rig stands still until frame 22 (shot_qa's pose error is 0.003 at frame 24), so it is not a hold.
 
 ## Depth sort (`compose.plate_order`, `web/js/compositor-plate.js` plateOrder)
 With `shot.depth_sort`, the cast's cel layers and the set pieces' cut-out layers (image layers with `object_id`) are

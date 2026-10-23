@@ -177,8 +177,10 @@ export function openSequence(ctx, opts = {}) {
     if (S.error) { flagsBox.replaceChildren(el('div', { class: 'empty error' }, S.error)); return; }
     if (!S.result) { flagsBox.replaceChildren(el('div', { class: 'empty' }, 'Reading the drawings…')); return; }
     if (!flags.length) {
+      const skipped = M.notChecked(S.result.unchecked);
       flagsBox.replaceChildren(el('div', { class: 'sq-none' }, el('b', {}, 'Nothing flagged'),
-        el('p', { class: 'p-hint' }, 'By these numbers the drawings hold together: no pop, colour change, foot slip or size drift. Play it slowly and look: the numbers cannot judge acting or timing.')));
+        el('p', { class: 'p-hint' }, skipped ? `That is less than it seems: not everything could be checked (${skipped}). Play it slowly and look.`
+          : 'By these numbers the drawings hold together: no pop, colour change, foot slip or size drift. Play it slowly and look: the numbers cannot judge acting or timing.')));
       return;
     }
     flagsBox.replaceChildren(el('p', { class: 'sq-limit p-hint' }, S.result.limits), ...flags.map(flagCard));
@@ -193,7 +195,7 @@ export function openSequence(ctx, opts = {}) {
       a.also?.length ? el('p', { class: 'p-hint' }, `The same fault is in the drawings of frames ${a.also.join(', ')}.`) : null,
       el('div', { class: 'p-btns' },
         el('button', { type: 'button', class: 'sm', title: 'Write a note about these frames for the director (the same note as on the timeline), with what is wrong already in it', onclick: (e) => { e.stopPropagation(); noteOn(fl); } }, 'Note on these frames'),
-        el('button', { type: 'button', class: 'sm primary', title: a.do === 'draw' ? 'Ask the image worker for a new drawing here, with this note' : a.under_review ? 'Reject the drawing waiting for review and ask the image worker for another attempt, with this note' : 'Ask the image worker for another attempt at this drawing, with this note: the one in use stays until the new one is approved',
+        el('button', { type: 'button', class: 'sm primary', title: a.do === 'inbetween' ? 'Ask the image worker for the drawings between these two, each made from both neighbours once they are approved' : a.do === 'draw' ? 'Ask the image worker for a new drawing here, with this note' : a.under_review ? 'Reject the drawing waiting for review and ask the image worker for another attempt, with this note' : 'Ask the image worker for another attempt at this drawing, with this note: the one in use stays until the new one is approved',
           onclick: (e) => { e.stopPropagation(); redrawWith(fl); } }, M.redrawLabel(fl))));
   }
   function paintCands(force = false) {
@@ -283,11 +285,12 @@ export function openSequence(ctx, opts = {}) {
   }
   async function redrawWith(fl) {
     stop();
-    const a = fl.action, rev = a.do === 'redraw' && a.under_review && a.job_id;
+    const a = fl.action, rev = a.do === 'redraw' && a.under_review && a.job_id, between = a.do === 'inbetween' && a.between;
     const area = el('textarea', { rows: 6, 'data-fk': 'sq-redraw' }, a.note);
     const body = el('div', { class: 'form' },
-      el('p', {}, a.do === 'draw' ? `Ask the image worker for a new drawing of ${fl.cast} at frame ${a.frame}.`
-        : rev ? `Reject the drawing of frame ${a.frame} that is waiting for review and ask the image worker for another attempt with this note. Nothing else changes.`
+      el('p', {}, between ? `Ask the image worker for the drawings between frame ${a.between[0]} and frame ${a.between[1]} of ${fl.cast}, each made from both neighbours once they are approved.`
+        : a.do === 'draw' ? `Ask the image worker for a new drawing of ${fl.cast} at frame ${a.frame}.`
+          : rev ? `Reject the drawing of frame ${a.frame} that is waiting for review and ask the image worker for another attempt with this note. Nothing else changes.`
           : `Ask the image worker for another attempt at the drawing of frame ${a.frame}. The one in use stays until you approve the new one.`),
       el('label', { class: 'field' }, el('span', {}, 'The note it is given'), area, el('small', {}, 'Say what is wrong and what it should be: it goes to the image worker with the references.')),
       a.pending ? el('p', { class: 'p-hint' }, `Another attempt at this drawing is already ${({ waiting: 'waiting its turn', queued: 'queued', running: 'being drawn', review: 'waiting for review' })[a.pending.status] || a.pending.status}: asking again adds one more.`) : null,
@@ -298,7 +301,7 @@ export function openSequence(ctx, opts = {}) {
     try {
       await api.post(req.path, req.body);
       const held = heldNote(ctx.state.shot);
-      ctx.toast(`${a.do === 'draw' ? 'A drawing was asked for' : rev ? 'The drawing was rejected and another attempt asked for' : 'Another attempt was asked for'} at frame ${a.frame}. It waits in Review when it is ready.${held}`, held ? 'warn' : 'ok', held ? 9000 : 4500);
+      ctx.toast(`${between ? 'In-betweens were planned' : a.do === 'draw' ? 'A drawing was asked for' : rev ? 'The drawing was rejected and another attempt asked for' : 'Another attempt was asked for'} ${between ? `between frames ${a.between[0]} and ${a.between[1]}` : `at frame ${a.frame}`}. ${between ? 'They wait' : 'It waits'} in Review when ${between ? 'they are' : 'it is'} ready.${held}`, held ? 'warn' : 'ok', held ? 9000 : 4500);
       ctx.refresh('jobs'); ctx.refresh('drawings');
     } catch (e) { ctx.toast(e.message, 'error', 6500); }
   }

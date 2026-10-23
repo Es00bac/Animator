@@ -318,8 +318,11 @@ def _view_image(api, a):
 
 
 def _redo(act, layer) -> str:
-    """The call that fixes what a flag found: redraw through the job that made the drawing, reject one still in review, or draw."""
+    """The call that fixes what a flag found: redraw through the job that made the drawing, reject one still in review, plan the
+    in-betweens of a hold, or draw."""
     note = act["note"].rstrip(".")
+    if act["do"] == "inbetween" and act.get("between"):
+        return f"plan_inbetweens {layer} start {act['between'][0]} end {act['between'][1]}, direction: {note}"
     if act["do"] == "redraw" and act["job_id"] and act.get("under_review"):
         return f"job_reject {act['job_id']} regenerate=true (it is waiting for review), note: {note}"
     if act["do"] == "redraw" and act["job_id"]:
@@ -349,7 +352,7 @@ def _context_words(c) -> str:
     """What job_get says next to the strip of a drawing in review: where it stands among its neighbours and what the checks found."""
     nb = "".join([f", after the drawing of frame {c['before']}" if c["before"] is not None else "",
                   f", before the drawing of frame {c['after']}" if c["after"] is not None else ""])
-    lines = [f"In its shot: the drawing of frame {c['frame']} of {c['cast']} (layer {c['layer_id']}), placed as if approved, shown at "
+    lines = [f"In its shot: {'the edit of ' if c['type'] == 'edit' else ''}the drawing of frame {c['frame']} of {c['cast']} (layer {c['layer_id']}), placed as if approved, shown at "
              f"frames {c['shown'][0]}-{c['shown'][1]}{nb}. Strip of frames {c['frames'][0]}-{c['frames'][-1]}: top row as drawn, bottom row "
              f"with the pose guide over it; blue outline = this drawing; dN = the drawing of frame N, held. {c['summary']}"]
     for k in c["checks"]:
@@ -366,7 +369,7 @@ def _context_words(c) -> str:
 def _job_get(api, a):
     jid = urllib.parse.quote(str(a["job_id"]), safe="")
     job = api.get(f"/api/jobs/{jid}")
-    if job.get("type") not in ("key", "inbetween") or job.get("status") != "review" or not (job.get("result") or {}).get("blob"):
+    if job.get("type") not in ("key", "inbetween", "edit") or job.get("status") != "review" or not (job.get("result") or {}).get("blob"):
         return job
     try:   # a drawing waiting for review is judged as a frame of its shot, never alone
         ctx = api.get(f"/api/jobs/{jid}/context")

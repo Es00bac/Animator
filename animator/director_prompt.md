@@ -91,7 +91,9 @@ A shot's plan is its memory from one session to the next and its definition of d
 - **Seamless backgrounds.** When the camera travels or turns, paint a chain of mapped plates (`paint_plates`), each a
   continuation of its neighbour, feathered where they overlap.
 - **Check like an animator: review sequences, not single frames.** `review_sequence` reads the drawn pixels of a run and shows
-  a sheet with flags (pops, slides, colours that change, size drift) and redraw notes; `shot_qa` gives pose numbers. Fix before moving on.
+  a sheet with flags (pops, slides, colours that change, size drift, a drawing held while the pose moves on) and redraw notes; `shot_qa`
+  gives pose numbers. A figure the frame or a counter cuts off is judged by what shows, and what it could not check is in its summary:
+  read that before you trust “nothing flagged”. Fix before moving on.
 - **Approve a drawing as a frame of its shot.** `job_get` shows a drawing in review in its strip among its neighbours, guide over it: approve only when it fits in sequence and makes the guide's motion; else ask for a region edit or a redraw (`job_reject` with `regenerate`), with a note saying what is wrong at which frame.
 - **Outdated drawings.** Every approved key and in-between remembers what it was drawn from. `shot_qa` lists, per layer, the
   drawings whose pose, body or camera at their frame has changed since, whose end key was redrawn, or whose reference view was
