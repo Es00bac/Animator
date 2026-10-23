@@ -2,6 +2,7 @@
 docs/design.md "Audio"). `Studio` inherits these."""
 
 import calendar
+import re
 import time
 
 from . import audio, elevenlabs, lipsync, scenes
@@ -157,6 +158,25 @@ class AudioMixin:
         return {"voices": [self._voice_digest(v) for v in page.get("voices") or []], "has_more": bool(page.get("has_more")),
                 "next_page_token": page.get("next_page_token")}
 
+    def voice_library(self, search: str | None = None, gender: str | None = None, age: str | None = None,
+                      accent: str | None = None, language: str | None = None, use_case: str | None = None,
+                      category: str | None = None, limit: int = 25, page_token: str | None = None) -> dict:
+        """One page of ElevenLabs' public Voice Library (thousands of professional voices made by real voice actors) to cast
+        from: {voices, has_more, next_page_token, total}. A voice is given to a character with assign_voice(voice_id,
+        public_owner_id), which adds it to the account first. The words of the filters are the library's own
+        (elevenlabs.library_query); a choice it does not have is explained."""
+        self._audio_on()
+        try:
+            query = elevenlabs.library_query(search, gender, age, accent, language, use_case, category, limit, page_token)
+        except ValueError as e:
+            raise StudioError(str(e)) from None
+        try:
+            page = self._eleven().shared_voices(**query)
+        except elevenlabs.ElevenLabsError as e:
+            raise self._upstream(e) from None
+        return {"voices": page["voices"], "has_more": page["has_more"], "total": page["total"],
+                "next_page_token": str(query["page"] + 1) if page["has_more"] else None}
+
     def design_voice(self, description: str, text: str | None = None, asset_id: str | None = None, by: str = "user") -> dict:
         """Three voice previews from a description (ElevenLabs voice design), stored as audio takes to audition. Nothing is
         kept in the account until one is chosen (assign_voice)."""
@@ -194,16 +214,37 @@ class AudioMixin:
     def voice_design(self, design_id: str) -> dict:
         return self._get("voice_designs", design_id)
 
+    def _keep_library_voice(self, client, public_owner_id: str, voice_id: str, name: str) -> tuple:
+        """The account's copy of a Voice Library voice, added first when the account does not hold it yet: (voice id, the
+        voice as the account lists it, whether it was added now). ElevenLabs gives the copy the library's own voice id (read on
+        96 copies in the person's account), so a voice added before, here or on elevenlabs.io, is found by that id and not
+        added a second time."""
+        for what, value in (("public_owner_id", public_owner_id), ("voice_id", voice_id)):
+            if not re.fullmatch(r"[A-Za-z0-9]{8,128}", str(value)):
+                raise StudioError(f"{what} of a Voice Library voice is the one voices_list gives with library=true")
+        have = next(iter(client.voices(voice_ids=[voice_id], page_size=1).get("voices") or []), None)
+        if have:
+            return voice_id, have, False
+        try:
+            new_id = client.add_shared_voice(public_owner_id, voice_id, name[:80])
+        except elevenlabs.ElevenLabsError as e:
+            raise Upstream(f"That voice could not be added to the ElevenLabs account from the Voice Library. {e}") from None
+        made = next(iter(client.voices(voice_ids=[new_id], page_size=1).get("voices") or []), None)
+        return new_id, made or {"voice_id": new_id, "name": name}, True
+
     def assign_voice(self, asset_id: str, voice_id: str | None = None, design_id: str | None = None, index: int = 0,
                      name: str | None = None, description: str | None = None, settings: dict | None = None,
-                     model: str | None = None, by: str = "user") -> dict:
-        """Give a character a voice: an existing voice of the account (voice_id), or one of the previews of a voice design
-        (design_id + index), which is first kept as a new voice of the account (it takes a voice slot)."""
+                     model: str | None = None, by: str = "user", public_owner_id: str | None = None) -> dict:
+        """Give a character a voice: an existing voice of the account (voice_id), a voice of the public Voice Library
+        (voice_id + public_owner_id, from voice_library), which is first added to the account under `name` (the character's
+        name when none is given), or one of the previews of a voice design (design_id + index), which is first kept as a new
+        voice of the account (it takes a voice slot). `added` in the answer: the account gained a voice."""
         self._audio_on()
         asset = self.asset(asset_id)
         if asset["kind"] not in ("character", "composite"):
             raise StudioError("only characters speak")
         client = self._eleven()
+        added = False
         try:
             if design_id:
                 doc = self._get("voice_designs", design_id)
@@ -219,13 +260,21 @@ class AudioMixin:
                 doc["saved"][str(int(index))] = voice_id
                 self.store.put("voice_designs", doc)
                 found = {}
+            elif voice_id and public_owner_id:
+                name = (name or "").strip() or None
+                voice_id, found, added = self._keep_library_voice(client, public_owner_id, voice_id, name or asset["name"])
+                name = name or found.get("name")
+                description = description or found.get("description") or ""
             elif voice_id:
                 page = client.voices(voice_ids=[voice_id], page_size=1)
                 found = next(iter(page.get("voices") or []), None)
                 if not found:
-                    raise StudioError("ElevenLabs has no voice with that id (voices_list shows the account's voices)")
+                    raise StudioError("ElevenLabs has no voice with that id (voices_list shows the account's voices; a Voice "
+                                      "Library voice also needs its public_owner_id)")
                 name = name or found.get("name")
                 description = description or found.get("description") or ""
+            elif public_owner_id:
+                raise StudioError("a Voice Library voice needs its voice_id too (voices_list with library=true gives both)")
             else:
                 raise StudioError("give a voice_id (voices_list) or a design_id and index (voice_design)")
         except elevenlabs.ElevenLabsError as e:
@@ -235,9 +284,10 @@ class AudioMixin:
         voice = self._check_voice({"voice_id": voice_id, "name": name, "model": model or "", "settings": merged,
                                    "description": description, "preview_url": (found or {}).get("preview_url")})
         self.update_asset(asset_id, {"voice": voice}, by)
-        self.bus.publish("voice.assigned", f"“{voice['name']}” is now the voice of {asset['name']}", by, asset_id=asset_id,
-                         voice_id=voice["voice_id"])
-        return {"voice": voice, "asset": self.asset(asset_id)}
+        self.bus.publish("voice.assigned", f"“{voice['name']}” {'was added to the ElevenLabs account and ' if added else ''}"
+                                           f"is now the voice of {asset['name']}", by, asset_id=asset_id,
+                         voice_id=voice["voice_id"], added=added)
+        return {"voice": voice, "asset": self.asset(asset_id), "added": added}
 
     def clear_voice(self, asset_id: str, by: str = "user") -> dict:
         return self.update_asset(asset_id, {"voice": None}, by)

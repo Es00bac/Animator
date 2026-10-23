@@ -410,6 +410,92 @@ class VoiceTest(SoundCase):
             s.list_voices()
         self.assertEqual(cm.exception.status, 502)  # the service said no: not the caller's mistake
 
+    def test_the_voice_library_is_searched_in_the_librarys_words(self):
+        s = self.s
+        page = s.voice_library(gender="woman", age="Young", use_case="Characters & Animation", language="English", category="Professional",
+                               limit=2)
+        self.assertEqual((page["total"], page["has_more"], page["next_page_token"]), (3, True, "1"))
+        self.assertEqual([v["name"].split()[0] for v in page["voices"]], ["Lyra", "Ruby"])
+        query = [r for r in self.fake.requests if r["path"] == "/v1/shared-voices"][-1]["query"]
+        self.assertEqual((query["gender"], query["age"], query["use_cases"], query["language"], query["category"], query["page_size"]),
+                         ("female", "young", "characters_animation", "en", "professional", "2"))
+        rest = s.voice_library(gender="female", age="young", use_case="characters_animation", language="en", category="professional",
+                               limit=2, page_token=page["next_page_token"])
+        self.assertEqual(([v["name"].split()[0] for v in rest["voices"]], rest["has_more"], rest["next_page_token"]), (["Mina"], False, None))
+        self.assertEqual(s.voice_library(search="nobody sounds like this")["voices"], [])   # nothing matches: an empty page
+
+    def test_a_library_voice_is_added_to_the_account_and_given_to_a_character_in_one_step(self):
+        s = self.s
+        bob, ann, carl = (s.create_asset("character", n, "a character") for n in ("Bob", "Ann", "Carl"))
+        lyra, ruby = s.voice_library(gender="female", use_case="characters_animation", language="en", limit=2)["voices"]
+        seen = s.bus.seq
+        out = s.assign_voice(bob["id"], lyra["voice_id"], name=lyra["name"], public_owner_id=lyra["public_owner_id"])
+        self.assertTrue(out["added"])
+        voice = out["voice"]
+        self.assertEqual((voice["voice_id"], voice["name"], voice["model"]), (lyra["voice_id"], "Lyra - Character", ""))
+        self.assertEqual((voice["description"], voice["preview_url"], voice["settings"]["stability"]),
+                         ("A great voice for a female character.", lyra["preview_url"], 0.5))
+        self.assertEqual(s.asset(bob["id"])["voice"]["voice_id"], lyra["voice_id"])
+        adds = [r for r in self.fake.requests if r["path"].startswith("/v1/voices/add/")]
+        self.assertEqual([(r["path"].split("/")[-2:], r["body"]) for r in adds],
+                         [([lyra["public_owner_id"], lyra["voice_id"]], {"new_name": "Lyra - Character"})])   # added first, once
+        mine = [v for v in s.list_voices(limit=100)["voices"] if v["voice_id"] == lyra["voice_id"]]
+        self.assertEqual([v["name"] for v in mine], ["Lyra - Character"])   # now one of the account's own voices
+        self.assertTrue(s.voice_library(search="Lyra")["voices"][0]["in_account"])
+        event = [e for e in s.bus.since(seen) if e["type"] == "voice.assigned"][-1]
+        self.assertEqual((event["data"]["added"], event["data"]["voice_id"], "added to the ElevenLabs account" in event["message"]),
+                         (True, lyra["voice_id"], True))
+        # the account holds it now: another character takes the same voice and nothing is added a second time
+        again = s.assign_voice(ann["id"], lyra["voice_id"], public_owner_id=lyra["public_owner_id"])
+        self.assertEqual((again["added"], again["voice"]["name"]), (False, "Lyra - Character"))
+        self.assertEqual(len([r for r in self.fake.requests if r["path"].startswith("/v1/voices/add/")]), 1)
+        # no name given (or only blanks): the voice joins the account under the character's name
+        out = s.assign_voice(carl["id"], ruby["voice_id"], name="   ", public_owner_id=ruby["public_owner_id"], settings={"speed": 0.9})
+        self.assertEqual((out["added"], out["voice"]["name"], out["voice"]["settings"]["speed"]), (True, "Carl", 0.9))
+        self.assertEqual([r["body"] for r in self.fake.requests if r["path"].startswith("/v1/voices/add/")][-1], {"new_name": "Carl"})
+
+    def test_bad_library_requests_are_explained(self):
+        s = self.s
+        bob = s.create_asset("character", "Bob", "courier")
+        lyra = s.voice_library(search="Lyra")["voices"][0]
+        for call, pattern in ((lambda: s.voice_library(age="ancient"), r"age is young, middle_aged or old \(not 'ancient'\)"),
+                              (lambda: s.voice_library(gender="robot"), "gender is male, female or neutral"),
+                              (lambda: s.voice_library(use_case="poetry"), "use_case is characters_animation"),
+                              (lambda: s.voice_library(category="cheap"), "category is professional, high_quality or famous"),
+                              (lambda: s.voice_library(language="klingon!"), "language is a code such as en"),
+                              (lambda: s.voice_library(limit="lots"), "limit is a number of voices"),
+                              (lambda: s.voice_library(page_token="-3"), "page_token is the next_page_token"),
+                              (lambda: s.assign_voice(bob["id"], public_owner_id=lyra["public_owner_id"]), "needs its voice_id too"),
+                              (lambda: s.assign_voice(bob["id"], "short", public_owner_id=lyra["public_owner_id"]),
+                               "voice_id of a Voice Library voice"),
+                              (lambda: s.assign_voice(bob["id"], lyra["voice_id"], public_owner_id="not valid!"),
+                               "public_owner_id of a Voice Library voice"),
+                              (lambda: s.assign_voice(bob["id"], lyra["voice_id"]), "also needs its public_owner_id")):
+            with self.assertRaisesRegex(StudioError, pattern):
+                call()
+        # a voice the library does not have under that owner: the service's own words, as a failure of the service
+        with self.assertRaisesRegex(StudioError, "could not be added to the ElevenLabs account.*voice_not_found") as cm:
+            s.assign_voice(bob["id"], lyra["voice_id"], public_owner_id="f" * 64)
+        self.assertEqual(cm.exception.status, 502)
+        # a plan whose account cannot add library voices
+        self.fake.library_closed = True
+        with self.assertRaisesRegex(StudioError, "could not be added to the ElevenLabs account.*Free users cannot add") as cm:
+            s.assign_voice(bob["id"], lyra["voice_id"], public_owner_id=lyra["public_owner_id"])
+        self.assertEqual(cm.exception.status, 502)
+        self.assertNotIn("voice", s.asset(bob["id"]))   # nothing was given to the character
+        self.fake.library_closed = False
+        # the service refusing the key, and sound switched off
+        self.fake.mode = "bad_key"
+        with self.assertRaisesRegex(StudioError, "refused the API key") as cm:
+            s.voice_library()
+        self.assertEqual(cm.exception.status, 502)
+        self.fake.mode = "ok"
+        s.update_settings({"audio_enabled": False})
+        with self.assertRaisesRegex(StudioError, "Sound is switched off"):
+            s.voice_library()
+        with self.assertRaisesRegex(StudioError, "Sound is switched off"):
+            s.assign_voice(bob["id"], lyra["voice_id"], public_owner_id=lyra["public_owner_id"])
+
     def test_the_allowance_counts_voice_designs(self):
         s = self.s
         s.update_settings({"elevenlabs_month_chars": 150})
@@ -533,6 +619,30 @@ class RoutesTest(SoundCase):
         self.assertEqual(self.call("DELETE", f"/api/shots/{sid}/audio/{cue['id']}")[0], 428)
         self.assertEqual(self.call("DELETE", f"/api/shots/{sid}/audio/{cue['id']}", why=why)[1], {"removed": cue["id"]})
         self.assertEqual(self.call("PATCH", f"/api/shots/{sid}/audio/cue_nope", {"loop": True}, why=why)[0], 404)
+
+    def test_the_voice_library_routes(self):
+        bob = self.s.create_asset("character", "Bob", "courier")
+        base = "/api/voices/library?use_case=characters_animation&age=young&gender=female&category=professional&limit=2"
+        code, page = self.call("GET", base)
+        self.assertEqual((code, page["total"], page["has_more"], page["next_page_token"]), (200, 4, True, "1"))
+        self.assertEqual([v["name"].split()[0] for v in page["voices"]], ["Lyra", "Ruby"])
+        self.assertEqual(set(page["voices"][0]), {"voice_id", "public_owner_id", "name", "description", "gender", "age", "accent", "language",
+                                                   "use_case", "category", "preview_url", "cloned_by_count", "descriptive", "in_account"})
+        code, rest = self.call("GET", f"{base}&page_token={page['next_page_token']}")
+        self.assertEqual((code, [v["name"].split()[0] for v in rest["voices"]], rest["has_more"]), (200, ["Mina", "Zofia"], False))
+        code, err = self.call("GET", "/api/voices/library?age=ancient")
+        self.assertEqual(code, 400)
+        self.assertIn("age is young, middle_aged or old", err["error"])
+        self.assertEqual(self.call("GET", "/api/voices/library?limit=many")[0], 400)
+        lyra = page["voices"][0]
+        code, done = self.call("POST", f"/api/assets/{bob['id']}/voice",
+                               {"voice_id": lyra["voice_id"], "public_owner_id": lyra["public_owner_id"], "name": lyra["name"]})
+        self.assertEqual((code, done["added"], done["voice"]["name"], done["asset"]["voice"]["voice_id"]), (200, True, "Lyra - Character", lyra["voice_id"]))
+        self.assertEqual(self.call("GET", "/api/voices/library?search=lyra")[1]["voices"][0]["in_account"], True)
+        code, err = self.call("POST", f"/api/assets/{bob['id']}/voice", {"public_owner_id": lyra["public_owner_id"]})
+        self.assertEqual(code, 400)
+        self.fake.mode = "bad_key"
+        self.assertEqual(self.call("GET", "/api/voices/library")[0], 502)
 
     def test_voices_quota_and_settings(self):
         bob = self.s.create_asset("character", "Bob", "courier")

@@ -357,12 +357,81 @@ class ReviewClassesTest(unittest.TestCase):
         self.assertEqual(set(got["hints"]), classes)   # and every row says in words what it decides
 
 
+LIBRARY_SCRIPT = r"""
+import { pathToFileURL } from 'node:url';
+const M = await import(pathToFileURL(`${process.env.WEB_JS}/voice-library-model.js`).href);
+const voice = { voice_id: 'v1', name: 'Lyra', gender: 'female', age: 'young', accent: 'american', language: 'en', use_case: 'characters_animation',
+  descriptive: 'cute', category: 'professional', cloned_by_count: 1234 };
+const words = (list) => list.map(([v]) => v);
+process.stdout.write(JSON.stringify({
+  words: { gender: words(M.GENDERS), age: words(M.AGES), use_case: words(M.USES), category: words(M.KINDS), language: words(M.LANGUAGES), accent: M.ACCENTS },
+  page: M.PAGE, start: M.startFilters(),
+  query: [M.libraryQuery({ ...M.startFilters(), search: ' warm  ', gender: 'female', accent: '' }), M.libraryQuery(M.startFilters(), '2'), M.libraryQuery({})],
+  key: [M.libraryKey({ ...M.startFilters(), gender: 'male' }), M.libraryKey({ ...M.startFilters(), gender: 'male' }), M.libraryKey(M.startFilters())],
+  chips: [M.voiceChips(voice, { language: 'en' }),
+    M.voiceChips({ ...voice, language: 'pl', accent: 'standard', category: 'high_quality', descriptive: 'soft_spoken' }, { language: 'en' }),
+    M.voiceChips({ gender: 'neutral' }, {}), M.voiceChips({ accent: 'new zealand' }, {})],
+  pop: [M.popularity(voice), M.popularity({ cloned_by_count: 1 }), M.popularity({ cloned_by_count: 0 }), M.popularity({})],
+  lines: [M.countLine({ loading: true }), M.countLine({ error: 'boom' }), M.countLine({ shown: 0 }), M.countLine({ shown: 12, total: 117, more: true }),
+    M.countLine({ shown: 5, total: 5 }), M.countLine({ shown: 1, total: 1 }), M.countLine({ shown: 12, total: null, more: true })],
+}));
+"""
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class VoiceLibraryModelTest(unittest.TestCase):
+    """The Voice Library search of a character's Voice tab (web/js/voice-library-model.js) under node: the question it asks of
+    GET /api/voices/library, the words its filters offer (the studio must accept every one) and how a voice is told in words."""
+
+    @classmethod
+    def setUpClass(cls):
+        run = subprocess.run([NODE, "--no-warnings", "--input-type=module", "-e", LIBRARY_SCRIPT], env=dict(os.environ, WEB_JS=str(ROOT / "web" / "js")),
+                             capture_output=True, text=True, timeout=60)
+        assert run.returncode == 0, run.stderr[:800]
+        cls.got = json.loads(run.stdout)
+
+    def test_every_word_the_filters_offer_is_one_the_studio_accepts(self):
+        from animator import elevenlabs
+        words = self.got["words"]
+        for key in ("gender", "age", "use_case", "category", "language", "accent"):
+            for word in (w for w in words[key] if w):
+                self.assertEqual(elevenlabs.library_query(**{key: word})[key], word, f"{key} {word}")
+        self.assertEqual(sorted(w for w in words["use_case"] if w), sorted(elevenlabs.LIBRARY_USES))   # and no word is missing
+        self.assertEqual(sorted(w for w in words["gender"] if w), sorted(elevenlabs.LIBRARY_GENDERS))
+        self.assertEqual(sorted(w for w in words["age"] if w), sorted(elevenlabs.LIBRARY_AGES))
+        self.assertLessEqual({w for w in words["category"] if w}, set(elevenlabs.LIBRARY_CATEGORIES))
+        start = self.got["start"]
+        self.assertEqual(start, {"search": "", "gender": "", "age": "", "accent": "", "language": "en", "use_case": "characters_animation",
+                                 "category": "professional"})
+        self.assertEqual(elevenlabs.library_query(**start, limit=self.got["page"])["page_size"], 12)
+
+    def test_the_question_it_asks_has_only_what_was_chosen(self):
+        a, b, c = self.got["query"]
+        self.assertEqual(a, "limit=12&search=warm&gender=female&language=en&use_case=characters_animation&category=professional")
+        self.assertEqual(b, "limit=12&language=en&use_case=characters_animation&category=professional&page_token=2")
+        self.assertEqual(c, "limit=12")
+        one, two, other = self.got["key"]
+        self.assertEqual(one, two)           # the same filters keep the same answer
+        self.assertNotEqual(one, other)
+
+    def test_a_voice_is_told_in_words(self):
+        first, second, bare, accent = self.got["chips"]
+        self.assertEqual(first, ["Female", "Young", "American accent", "Characters & animation", "Cute"])   # (English was asked for)
+        self.assertEqual(second, ["Female", "Young", "Polish", "Characters & animation", "Soft spoken", "High quality"])
+        self.assertEqual(bare, ["Neutral"])
+        self.assertEqual(accent, ["New Zealand accent"])
+        self.assertEqual(self.got["pop"], ["Added by 1,234 people", "Added by 1 person", "", ""])
+        self.assertEqual(self.got["lines"], ["Asking ElevenLabs…", "Could not search the Voice Library: boom",
+                                             "No voice matches. Try fewer filters or other words.", "117 voices match. Showing 12.",
+                                             "5 voices match.", "1 voice matches.", "12 voices so far."])
+
+
 @unittest.skipUnless(NODE, "node is not installed")
 class SoundModulesParseTest(unittest.TestCase):
     """The sound modules need a browser to run, but they must at least be valid modules."""
 
     def test_every_sound_module_parses(self):
-        names = ["sound.js", "sound-math.js", "sound-player.js", "sound-actions.js", "sound-editor.js", "timeline-sound.js", "review-sound.js", "voices.js", "settings.js",
+        names = ["sound.js", "sound-math.js", "sound-player.js", "sound-actions.js", "sound-editor.js", "timeline-sound.js", "review-sound.js", "voices.js", "voice-library.js", "voice-library-model.js", "settings.js",
                  "review.js", "timeline.js", "timeline-model.js", "timeline-draw.js", "timeline-actions.js", "ws-center.js", "workspaces.js", "agents.js", "app.js",
                  "director.js", "rig3d.js", "compositor.js", "viewport.js", "stage.js", "shotpanel.js", "shotpanel-export.js"]
         with tempfile.TemporaryDirectory() as tmp:

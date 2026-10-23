@@ -114,8 +114,11 @@ from, so when you change a line it shows what is out of date and what to update.
 - **Takes.** In the editor a cue lists its takes with play buttons and waveforms: approve, reject, redo with a note, bring an
   earlier one back, or **A/B** a new take against the one in use (both play together and one button switches which you hear). The
   same cards, with the same A/B, wait in the Review tab.
-- **Voices.** A character's **Voice** tab (Characters workspace) explains what a voice is for and sets it: search the account's
-  voices and hear each one, or describe a voice, hear the three ElevenLabs makes, and keep the one you like.
+- **Voices.** A character's **Voice** tab (Characters workspace) explains what a voice is for and sets it: search ElevenLabs'
+  public **Voice Library** (thousands of voices made by real voice actors; filter by gender, age, accent, language and what it is
+  for, hear each one, and use it, which adds it to your ElevenLabs account), or search the account's own voices, or describe a
+  voice, hear the three ElevenLabs makes, and keep the one you like. The director can cast from the library too and gives you one
+  pick per role, with the reason.
 - **Playing it.** Approved takes play with the picture from the playhead, with the levels, fades and cuts the export will mix.
   Exports list any sound that has no approved take and will be silent.
 

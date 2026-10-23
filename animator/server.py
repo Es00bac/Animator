@@ -620,6 +620,13 @@ def _voices(s, a, q, b, by):
     return s.list_voices(q.get("search"), q.get("category"), _int(q, "limit", 25), q.get("page_token"))
 
 
+@route("GET", "/api/voices/library")
+def _voice_library(s, a, q, b, by):
+    """ElevenLabs' public Voice Library: ?search&gender&age&accent&language&use_case&category&limit&page_token."""
+    return s.voice_library(q.get("search"), q.get("gender"), q.get("age"), q.get("accent"), q.get("language"),
+                           q.get("use_case"), q.get("category"), q.get("limit") or 25, q.get("page_token"))
+
+
 @route("POST", "/api/voices/design")
 def _voice_design(s, a, q, b, by):
     return s.design_voice(b.get("description", ""), b.get("text"), b.get("asset_id"), by)
@@ -638,7 +645,7 @@ def _voice_design_get(s, a, q, b, by):
 @route("POST", "/api/assets/{id}/voice")
 def _asset_voice(s, a, q, b, by):
     return s.assign_voice(a["id"], b.get("voice_id"), b.get("design_id"), int(b.get("index") or 0), b.get("name"),
-                          b.get("description"), b.get("settings"), b.get("model"), by)
+                          b.get("description"), b.get("settings"), b.get("model"), by, b.get("public_owner_id"))
 
 
 @route("DELETE", "/api/assets/{id}/voice")

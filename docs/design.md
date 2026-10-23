@@ -1581,7 +1581,8 @@ that the export mixes. Characters get voices, shots get cues, cues become takes.
   `model` means the studio's `tts_model` (default `eleven_v3`). Eleven v3 reads `stability` as one of three presets (0 creative,
   0.5 natural, 1 robust), so other values snap to the nearest; it also reads audio tags, so a dialogue cue's `direction` is sent as
   `[whispering] [urgent] text` (models before v3 get the plain text). A designed voice comes as three previews
-  (`voice_designs` collection, each an audio blob to audition); keeping one creates it in the account (one voice slot).
+  (`voice_designs` collection, each an audio blob to audition); keeping one creates it in the account (one voice slot). A voice can
+  also be cast from ElevenLabs' public Voice Library ("The Voice Library" below), which adds it to the account first.
   `Studio.voice_of` finds a character's voice, else its parents' (composites and variants speak with their character's).
 - **Blobs**: audio keeps its real extension, content-addressed: `/blobs/<sha256>.mp3` or `.wav` (`audio/mpeg`, `audio/wav`,
   `Range` requests answered, immutable); images are `.png` as before. `Store.put_audio` sniffs the bytes.
@@ -1600,12 +1601,49 @@ JSON line `{status, type, headers, length}` and then the body. The key is in no 
 (the script removes it from anything it says). `elevenlabs_url` points the proxy at `tests/fake_elevenlabs.py`. Used endpoints:
 text-to-speech with timestamps (`POST /v1/text-to-speech/{voice_id}/with-timestamps`: `audio_base64` and a character `alignment`;
 a model without timestamps falls back to the plain endpoint and the lip sync is estimated from the text), voices
-(`GET /v2/voices`), voice design (`POST /v1/text-to-voice/design`, `POST /v1/text-to-voice`), sound effects
+(`GET /v2/voices`), the public Voice Library (`GET /v1/shared-voices`, `POST /v1/voices/add/{public_owner_id}/{voice_id}`),
+voice design (`POST /v1/text-to-voice/design`, `POST /v1/text-to-voice`), sound effects
 (`POST /v1/sound-generation`: `duration_seconds` 0.5-30, `loop`), music (`POST /v1/music`: `prompt`, `music_length_ms` 3000-600000,
 `force_instrumental`) and `GET /v1/user/subscription`. Transient failures (429, 5xx, a dropped ssh) are retried twice by the engine.
 Measured 2026-10-22 on the real service: eleven_v3 answers with timestamps (mono mp3, 44.1 kHz) and bills one credit per character
 (the `character-cost` header); a 2 s effect was billed 20 and arrived as 2.000 s of stereo mp3; 10 s of music arrived as 10.03 s
 with no cost header (the account's counter, which lags a call behind, moved by 382).
+
+### The Voice Library (`elevenlabs.library_query`, `Client.shared_voices`, `Client.add_shared_voice`, `Studio.voice_library`, `Studio.assign_voice`)
+ElevenLabs' public library of voices made by real voice actors (20,189 of them are `professional`; the account's own list shows only
+what it already holds). Casting from it is search, hear, use:
+- **Search** (`GET /api/voices/library?search&gender&age&accent&language&use_case&category&limit&page_token`; `voices_list` with
+  `library: true`): one page `{voices, has_more, next_page_token, total}`. `page_token` is the number of the next page (`next_page_token`
+  of the last answer); `limit` 1-100. A voice is `{voice_id, public_owner_id, name, description (200 characters), gender, age, accent,
+  language, use_case, category, preview_url, cloned_by_count (how many accounts hold it), descriptive (its mood: "cute", "raspy"),
+  in_account}`: what to pick it by, how to hear it, and the two ids that add it. The filters are the library's own words (`gender`
+  male|female|neutral, `age` young|middle_aged|old, `use_case` characters_animation|narrative_story|conversational|advertisement|
+  entertainment_tv|informative_educational|social_media, `category` professional|high_quality|famous, `language` a code such as `en`,
+  `accent` such as american, british, australian, `search` a name or mood); `elevenlabs.library_query` folds what people say into them
+  ("Characters & Animation", woman, Middle-aged, English, an `en_US`) and answers a word the library does not have in plain words,
+  because the library itself answers one with an empty page and no error. Measured read-only 2026-10-23: the use case is the query
+  parameter `use_cases` (a `use_case` is ignored without a word: young female professional voices were 3,344 with it, as with no
+  use case, and 200 with `use_cases=characters_animation`); `category` and `page_size` are refused when wrong (400 with the allowed
+  values; a `professional` search still let one `high_quality` voice through, so a voice's own `category` is shown); without a
+  `language` the results are in every language (an English film asks for `en`); `sort=cloned_by_count` would rank by popularity
+  but is not used. A search is free and a trip over ssh, so the interface keeps answers for five minutes.
+- **Use** (`POST /api/assets/{id}/voice {voice_id, public_owner_id, name?, ...}`; `voice_save` with `public_owner_id`): `Studio.assign_voice`
+  looks for the voice in the account (`GET /v2/voices?voice_ids=`); when it is not there it is added (`POST /v1/voices/add/{public_owner_id}/
+  {voice_id}` `{new_name}`: `name`, else the character's name) and read back, then it is the character's voice like any other
+  (`settings` start from the account's, the preview is the account's `preview_url`). The answer has `added` (the account gained a voice)
+  and `voice.assigned` carries it. ElevenLabs gives the copy the library's own voice id (read on 96 copies in the person's account), so a
+  voice added before, here or on elevenlabs.io, is found by its id and never added twice, and the studio does not need to remember which
+  library voice became which. Library copies are not counted in the subscription's `voice_slots_used` (30 used of 660 beside 96
+  copies), so there is no slot check as there is for a designed voice; a refusal (a plan without library voices, a voice that left the
+  library) is ElevenLabs' own sentence, behind "That voice could not be added to the ElevenLabs account", as a 502. Not tried live
+  (a check adds nothing to the account): the add call's own answer is read from the API reference and the fake, `tests/fake_elevenlabs.py`,
+  which refuses a second add of the same voice so that a test shows the studio asks first.
+- **The director** casts from the library by role (age, gender, accent, language, use case `characters_animation`), prefers
+  professional voices, asks for a handful of results, and gives the person one pick per role with a reason and its `preview_url`
+  (`director_prompt.md`, "Sound"); it cannot hear, so the person decides. Both tools are the ones that were there: the manual
+  of `tests/test_mcp.py` stays under its 60,000 characters (what the new arguments cost came out of descriptions that the guide
+  or `rig_info` already repeat).
+- **The interface** (`voice-library.js`, `voice-library-model.js`): see "In the interface" below.
 
 ### Songs: composition plans (`audio.clean_plan`, `Client.music(plan=...)`)
 A music cue may carry `plan`, ElevenLabs Music's composition plan: `{positive_global_styles, negative_global_styles,
@@ -1660,9 +1698,11 @@ padded and cut to the picture's length, limited at 0.95 (`alimiter`, only to sto
 approved take. A PNG sequence has no sound.
 
 ### Routes
-`GET /api/audio/quota[?live=0]`; `GET /api/voices?search&category&limit&page_token`; `POST /api/voices/design`
+`GET /api/audio/quota[?live=0]`; `GET /api/voices?search&category&limit&page_token`; `GET /api/voices/library?search&gender&age&accent&
+language&use_case&category&limit&page_token` (the public Voice Library); `POST /api/voices/design`
 `{description, text?, asset_id?}`; `GET /api/voices/designs[?asset=]`, `GET /api/voices/designs/{id}`;
-`POST /api/assets/{id}/voice` `{voice_id | design_id + index, name?, description?, settings?, model?}`, `DELETE` the same;
+`POST /api/assets/{id}/voice` `{voice_id | voice_id + public_owner_id | design_id + index, name?, description?, settings?, model?}`
+(answer: `{voice, asset, added}`), `DELETE` the same;
 `GET /api/shots/{id}/audio` (cues with `takes_info`, `end`, `stale`, `label`, speaker and voice, plus `voices` of the cast and the
 `usage`); `POST /api/shots/{id}/audio` `{kind, text, start, cast_id?, direction?, length?, volume_db?, fade_in?, fade_out?, loop?, source?}` (`source`: the script line it comes from, "Script");
 `PATCH` / `DELETE /api/shots/{id}/audio/{cue}`; `POST …/{cue}/take` `{count?, note?}`; `POST …/{cue}/use` `{job_id}`; takes are
@@ -1749,7 +1789,7 @@ when the studio answers 428, and offers *Keep what I typed* or *Use the new vers
 **Right**: the scoped conversation with the shortcuts *Write the opening scene from my idea*, *Break down this scene* and *Update what
 changed*. Every control has a hint.
 
-### In the interface (`web/js/sound*.js`, `timeline-sound.js`, `review-sound.js`, `voices.js`)
+### In the interface (`web/js/sound*.js`, `timeline-sound.js`, `review-sound.js`, `voices.js`, `voice-library.js`, `voice-library-model.js`)
 Everything the person does with sound is in the browser, through the routes above; `ctx.state.audio` is the shot's
 `GET /api/shots/{id}/audio`, refreshed by `app.js` on `job.*` events with `job_type: "audio"`, on `shot.updated` carrying `cue_id`
 (the picture's own refreshes, which are costly, are not repeated for sound) and on `voice.*`.
@@ -1771,9 +1811,17 @@ Everything the person does with sound is in the browser, through the routes abov
   "Ask the director" sends the request as a sentence to the Studio's own conversation (`director.sendToDirector`; a design
   workspace's conversation is reached through its own `send`, so opening a workspace never takes the Studio's place).
 - **Voices** (`voices.js`, the Voice tab of a character): the voice in use with a sample (the design preview it was kept from, else
-  the voice's `preview_url`), `GET /api/voices` searched by words and kind (a trip to ElevenLabs over ssh, so results are kept for five
-  minutes), `POST /api/assets/{id}/voice` to use one, and `POST /api/voices/design` then `{design_id, index, name}` to keep one of the
-  three previews (which takes a voice slot).
+  the voice's `preview_url`); the **Voice Library** card (`voice-library.js`, first below the voice in use): a search box and filters
+  (gender, age, accent with suggestions, language, what it is made for, kind) that start as English, professional, made for characters
+  and animation, a row per voice with a play button for its `preview_url`, its name and description, small labels (female, young,
+  American accent, characters & animation, cute, high quality) and how many people added it, **Use for this character** (it says it
+  adds the voice to the ElevenLabs account; the voice in use says **In use**) and **Show more voices**; a new character starts the
+  search again with its own gender, age and accent open and the language, kind and use kept. `voice-library-model.js` holds the words
+  the filters offer, the query they make and how a voice is told, so node can run it (`tests/test_sound_ui.py` checks every word
+  against `elevenlabs.library_query`). Below it, the account's own voices: `GET /api/voices` searched by words and kind (a trip to
+  ElevenLabs over ssh, so results are kept for five minutes; asked again when a library voice joined the account),
+  `POST /api/assets/{id}/voice` to use one, and `POST /api/voices/design` then `{design_id, index, name}` to keep one of the three
+  previews (which takes a voice slot).
 - **Playing** (`sound-player.js`): when playback starts, every cue with an approved take is scheduled on the audio clock from the
   playhead with `sound-math.playPlan`, which makes the same slice as `audio.mix_tracks` (start, the part of the take, its length
   or the rest of the shot when it loops, level, fade in and out; a cue that runs past the end of the shot is not faded out) and

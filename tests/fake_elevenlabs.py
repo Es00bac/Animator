@@ -10,6 +10,11 @@ It speaks the same JSON and returns real audio (a sine tone as mp3 through ffmpe
 fake.mode: ok | no_timestamps (with-timestamps answers 400) | rate_limit_once (the next call gets 429 once) |
 quota (every paid call answers 401 quota_exceeded) | bad_key (everything answers 401 invalid_api_key) |
 redirect (everything answers 302 to fake.redirect_to).
+
+The public Voice Library (LIBRARY, `GET /v1/shared-voices`, `POST /v1/voices/add/{public_owner_id}/{voice_id}`) answers as the
+real one did when it was read (2026-10-23): the use case filter is `use_cases` (a `use_case` is ignored without a word), a word
+that matches nothing is an empty page and no error, category and page_size are checked, and a voice added to the account keeps the
+library's voice id. `fake.library_closed = True`: adding is refused as for an account whose plan has no library voices.
 """
 import base64
 import io
@@ -39,6 +44,49 @@ VOICES = [
     {"voice_id": "voiceHarry0000000004", "name": "Harry - Fierce Warrior", "category": "premade",
      "description": "A fierce, rough man.", "labels": {"gender": "male", "age": "young", "descriptive": "rough"},
      "preview_url": "https://example.invalid/harry.mp3", "settings": None},
+]
+
+
+def _lib(n, name, gender, age, accent, language, use_case, category, descriptive, description, cloned=0):
+    """One entry of the fake Voice Library, with the fields the real one has (and a few the studio must leave out)."""
+    voice_id = f"lib{n:017d}"
+    preview = f"https://example.invalid/library/{voice_id}.mp3"
+    return {"public_owner_id": f"{n:064x}", "voice_id": voice_id, "date_unix": 1_790_000_000 + n, "name": name,
+            "accent": accent, "gender": gender, "age": age, "descriptive": descriptive, "use_case": use_case,
+            "category": category, "language": language, "locale": f"{language}-XX", "description": description,
+            "preview_url": preview, "usage_character_count_1y": 100 * n, "cloned_by_count": cloned, "rate": 1.0,
+            "free_users_allowed": False, "live_moderation_enabled": True, "featured": False,
+            "verified_languages": [{"language": language, "model_id": "eleven_v3", "accent": accent, "preview_url": preview}]}
+
+
+LIBRARY = [
+    _lib(1, "Lyra - Character", "female", "young", "american", "en", "characters_animation", "professional", "cute",
+         "A great voice for a female character.", 12),
+    _lib(2, "Ruby - Authentic Cockney Girl", "female", "young", "british", "en", "characters_animation", "professional",
+         "confident", "A sharp, quick East End girl.", 431),
+    _lib(3, "Mina - Bright Sidekick", "female", "young", "american", "en", "characters_animation", "professional", "upbeat",
+         "Bright and eager, always one step ahead of the hero.", 207),
+    _lib(4, "Zofia - Quirky Fairy", "female", "young", "standard", "pl", "characters_animation", "professional", "cute",
+         "A fairy voice in Polish.", 44),
+    _lib(5, "Konomi - Soft & Friendly", "female", "young", "standard", "ja", "characters_animation", "high_quality", "calm",
+         "Soft and friendly, in Japanese.", 772),
+    _lib(6, "Gerald - Exciting Older Character", "male", "old", "british", "en", "characters_animation", "professional",
+         "mature", "An older British gentleman with a twinkle: wizards, grandfathers, retired colonels.", 806),
+    _lib(7, "Lex - Sinister Whispering Goblin", "male", "middle_aged", "american", "en", "characters_animation", "professional",
+         "whispery", "A whispering goblin who schemes in the dark.", 4184),
+    _lib(8, "Valf - Goblin, Raspy, Fantasy Monster", "male", "young", "american", "en", "narrative_story", "professional",
+         "raspy", "A raspy fantasy monster for stories.", 1113),
+    _lib(9, "Dusty Miller - Expressive", "male", "old", "british", "en", "conversational", "professional", "calm",
+         "Expressive and calm.", 41),
+    _lib(10, "Cheryl - Older & Polished", "female", "old", "american", "en", "narrative_story", "professional", "mature",
+         "A polished older narrator.", 90),
+    _lib(11, "Suyasu - Mid-Pitched Expressive", "neutral", "middle_aged", "standard", "ja", "narrative_story", "professional",
+         "calm", "Mid-pitched and expressive, in Japanese.", 5),
+    _lib(12, "Marta - Warm Ad Voice", "female", "middle_aged", "spanish", "es", "advertisement", "professional", "warm",
+         "Warm and inviting for advertising, in Spanish.", 3),
+    _lib(13, "Jack - Sarcastic Teen", "male", "young", "american", "en", "characters_animation", "professional", "sassy",
+         "A sarcastic teenager who rolls his eyes at everything the grown-ups say, drags out his vowels, and still turns up "
+         "when it matters. Great for coming-of-age comedies, cartoons and games, with a lot of range.", 59),
 ]
 
 
@@ -98,6 +146,7 @@ class FakeElevenLabs:
         self.voice_slots = 5
         self.voices = [dict(v) for v in VOICES]
         self.designs = 0
+        self.library_closed = False   # adding a library voice is refused (the plan has none)
         self.redirect_to = ""   # where mode "redirect" sends the caller
         self._limited = False
         self._lock = threading.Lock()
@@ -178,6 +227,10 @@ class FakeElevenLabs:
                                     "next_character_count_reset_unix": 1_900_000_000})
         if method == "GET" and path == "/v2/voices":
             return self._voices(query)
+        if method == "GET" and path == "/v1/shared-voices":
+            return self._shared_voices(query)
+        if method == "POST" and path.startswith("/v1/voices/add/"):
+            return self._add_shared_voice(path[len("/v1/voices/add/"):].split("/"), body or {})
         m = path.startswith("/v1/text-to-speech/") and path[len("/v1/text-to-speech/"):].split("/")
         if method == "POST" and m:
             voice, stamped = unquote(m[0]), m[1:] == ["with-timestamps"]
@@ -219,6 +272,56 @@ class FakeElevenLabs:
         more = start + size < len(voices)
         return self._json(200, {"voices": page, "has_more": more, "total_count": len(voices),
                                 "next_page_token": str(start + size) if more else None})
+
+    def _shared_voices(self, query):
+        """GET /v1/shared-voices as the real library answers it: `use_cases` filters (a `use_case` does not), an unknown word
+        gives an empty page, category and page_size are refused when wrong."""
+        if query.get("category") and query["category"] not in ("professional", "generated", "high_quality", "famous"):
+            return self._json(400, {"detail": {"type": "validation_error", "code": "invalid_parameters", "status": "invalid_category",
+                                               "message": f"Invalid category received: {query['category']}, must be one of: "
+                                                          "['professional', 'generated', 'high_quality', 'famous'].",
+                                               "param": "category"}})
+        try:
+            size = int(query.get("page_size") or 30)
+            page = int(query.get("page") or 0)
+        except ValueError:
+            return self._error(400, "invalid_page_size", "page_size and page are whole numbers")
+        if not 1 <= size <= 100:
+            return self._json(400, {"detail": {"type": "validation_error", "code": "invalid_page_size", "status": "invalid_page_size",
+                                               "message": f"Invalid page_size received: {size}, must be in range <1, 100>.",
+                                               "param": "page_size"}})
+        found = []
+        for v in LIBRARY:
+            if any(query.get(k) and query[k] != v[k] for k in ("gender", "age", "accent", "language", "category")):
+                continue
+            if query.get("use_cases") and query["use_cases"] != v["use_case"]:
+                continue
+            if query.get("search") and query["search"].lower() not in (v["name"] + " " + v["description"] + " " + v["descriptive"]).lower():
+                continue
+            found.append(v)
+        held = {v["voice_id"] for v in self.voices}
+        voices = [{**v, "is_added_by_user": v["voice_id"] in held, "is_bookmarked": False} for v in found[page * size:(page + 1) * size]]
+        return self._json(200, {"voices": voices, "has_more": (page + 1) * size < len(found), "last_sort_id": None,
+                                "total_count": len(found)})
+
+    def _add_shared_voice(self, ids, body):
+        """POST /v1/voices/add/{public_owner_id}/{voice_id} {new_name}: the voice joins the account under the library's id."""
+        entry = next((v for v in LIBRARY if len(ids) == 2 and (v["public_owner_id"], v["voice_id"]) == tuple(ids)), None)
+        if entry is None:
+            return self._error(404, "voice_not_found", "A voice with that id was not found in the Voice Library.")
+        if not str(body.get("new_name") or "").strip():
+            return self._error(422, "invalid_request", "new_name is required")
+        if self.library_closed:
+            return self._error(403, "paid_plan_required", "Free users cannot add voices from the Voice Library through the API.")
+        if any(v["voice_id"] == entry["voice_id"] for v in self.voices):
+            return self._error(400, "voice_already_added", "This voice is already in your voices.")
+        self.voices.append({"voice_id": entry["voice_id"], "name": body["new_name"], "category": entry["category"],
+                            "description": entry["description"],
+                            "labels": {k: entry[k] for k in ("gender", "age", "accent", "use_case", "language")},
+                            "preview_url": entry["preview_url"], "settings": None,
+                            "sharing": {"status": "copied", "public_owner_id": entry["public_owner_id"],
+                                        "original_voice_id": entry["voice_id"]}})
+        return self._json(200, {"voice_id": entry["voice_id"]})
 
     def _speech(self, voice, stamped, body, fmt):
         if voice not in {v["voice_id"] for v in self.voices}:

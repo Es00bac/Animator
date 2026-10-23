@@ -232,7 +232,10 @@ instead.
 ### Sound
 
 The director makes sound from text (docs/design.md "Audio"): `voices_list` / `voice_design` / `voice_save` cast a voice for
-each speaking character, `audio_cue_add` writes dialogue, effects, music and ambience on the timeline, `audio_take` asks
+each speaking character (`voices_list` with `library: true` searches ElevenLabs' public Voice Library of real voice actors by
+`gender`, `age`, `accent`, `language`, `use_case` and `category`, and `voice_save` with the voice's `public_owner_id` adds the voice
+to the person's account and makes it the character's; the director gives the person one pick per role with a reason and a
+preview link), `audio_cue_add` writes dialogue, effects, music and ambience on the timeline, `audio_take` asks
 ElevenLabs for takes, which wait in the review queue (class `audio`, default policy: the person) like drawings, and
 `audio_list` shows a shot's cues with their takes. Takes are heard, not seen: an agent cannot judge them and should leave
 that to the person, who plays them in the interface (the timeline's sound lanes, the cue editor and the Review tab, with an A/B

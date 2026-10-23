@@ -15,7 +15,7 @@ from audio_helpers import SoundCase
 
 from animator import audio, config, elevenlabs, lipsync, server
 from animator.store import sniff_audio
-from fake_elevenlabs import FakeElevenLabs, tone
+from fake_elevenlabs import LIBRARY, FakeElevenLabs, tone
 
 
 class StoreAudioTest(SoundCase):
@@ -186,6 +186,64 @@ class ClientTest(SoundCase):
         self.assertEqual((len(rest["voices"]), rest["has_more"]), (1, False))
         self.assertEqual([v["name"].split()[0] for v in self.client().voices(search="harry")["voices"]], ["Harry"])
 
+    def test_the_voice_library_is_searched_with_its_own_filters_a_page_at_a_time(self):
+        c = self.client()
+        page = c.shared_voices(use_case="characters_animation", age="young", gender="female", category="professional", page_size=2)
+        self.assertEqual((page["total"], page["has_more"], [v["name"].split()[0] for v in page["voices"]]), (4, True, ["Lyra", "Ruby"]))
+        query = self.fake.requests[-1]["query"]
+        self.assertEqual(self.fake.requests[-1]["path"], "/v1/shared-voices")
+        # the use case travels as `use_cases`: the library ignores a `use_case` without a word (measured on the real one)
+        self.assertEqual((query["use_cases"], "use_case" in query, query["page_size"], query["page"]),
+                         ("characters_animation", False, "2", "0"))
+        rest = c.shared_voices(use_case="characters_animation", age="young", gender="female", category="professional", page_size=2, page=1)
+        self.assertEqual(([v["name"].split()[0] for v in rest["voices"]], rest["has_more"]), (["Mina", "Zofia"], False))
+        # a voice is told in the fields to pick it by, not the forty of the library's entry
+        self.assertEqual(set(page["voices"][0]), {"voice_id", "public_owner_id", "name", "description", "gender", "age", "accent",
+                                                   "language", "use_case", "category", "preview_url", "cloned_by_count", "descriptive",
+                                                   "in_account"})
+        lyra = page["voices"][0]
+        self.assertEqual((lyra["voice_id"], lyra["public_owner_id"], lyra["descriptive"], lyra["cloned_by_count"], lyra["in_account"]),
+                         (LIBRARY[0]["voice_id"], LIBRARY[0]["public_owner_id"], "cute", 12, False))
+        teen = c.shared_voices(search="sarcastic")["voices"][0]
+        self.assertTrue(len(teen["description"]) <= 200 and teen["description"].endswith("…"))
+        # the other filters, and a word the library does not know: nothing matches, no error
+        self.assertEqual([v["name"].split()[0] for v in c.shared_voices(language="pl")["voices"]], ["Zofia"])
+        self.assertEqual([v["name"].split()[0] for v in c.shared_voices(accent="british", gender="male")["voices"]], ["Gerald", "Dusty"])
+        self.assertEqual([v["name"].split()[0] for v in c.shared_voices(search="goblin")["voices"]], ["Lex", "Valf"])
+        self.assertEqual((c.shared_voices(age="ancient")["voices"], c.shared_voices(age="ancient")["total"]), ([], 0))
+        self.assertEqual(c.shared_voices()["total"], len(LIBRARY))
+        # what the library itself refuses comes back in its words
+        with self.assertRaisesRegex(elevenlabs.ElevenLabsError, "Invalid category received: bogus"):
+            c.shared_voices(category="bogus")
+        c.shared_voices()
+        self.assertEqual(self.fake.requests[-1]["query"]["page_size"], "25")
+        c.shared_voices(page_size=500)
+        self.assertEqual(self.fake.requests[-1]["query"]["page_size"], "100")   # kept to what the library takes
+        self.fake.mode = "bad_key"
+        with self.assertRaisesRegex(elevenlabs.ElevenLabsError, "refused the API key"):
+            c.shared_voices()
+
+    def test_a_library_voice_is_added_to_the_account_under_the_librarys_id(self):
+        c = self.client()
+        lyra = LIBRARY[0]
+        new_id = c.add_shared_voice(lyra["public_owner_id"], lyra["voice_id"], "Lyra for Bob")
+        self.assertEqual(new_id, lyra["voice_id"])
+        request = self.fake.requests[-1]
+        self.assertEqual((request["method"], request["path"], request["body"]),
+                         ("POST", f"/v1/voices/add/{lyra['public_owner_id']}/{lyra['voice_id']}", {"new_name": "Lyra for Bob"}))
+        mine = c.voices(voice_ids=[new_id])["voices"][0]
+        self.assertEqual((mine["name"], mine["category"], mine["sharing"]["original_voice_id"]), ("Lyra for Bob", "professional", new_id))
+        self.assertTrue(c.shared_voices(search="Lyra")["voices"][0]["in_account"])
+        # refusals say why: the same voice twice, a voice the library does not have, a plan without library voices
+        with self.assertRaisesRegex(elevenlabs.ElevenLabsError, "already in your voices"):
+            c.add_shared_voice(lyra["public_owner_id"], lyra["voice_id"], "Again")
+        with self.assertRaisesRegex(elevenlabs.ElevenLabsError, "voice_not_found"):
+            c.add_shared_voice(lyra["public_owner_id"], "lib99999999999999999", "Nobody")
+        self.fake.library_closed = True
+        with self.assertRaisesRegex(elevenlabs.ElevenLabsError, "Free users cannot add"):
+            c.add_shared_voice(LIBRARY[1]["public_owner_id"], LIBRARY[1]["voice_id"], "Ruby")
+        self.assertEqual(len([v for v in self.fake.voices if v["voice_id"] == LIBRARY[1]["voice_id"]]), 0)
+
     def test_errors_say_what_happened(self):
         self.fake.mode = "quota"
         with self.assertRaises(elevenlabs.ElevenLabsError) as cm:
@@ -199,6 +257,37 @@ class ClientTest(SoundCase):
         self.assertEqual(self.client().sound("x", 1.0)["ext"], "mp3")  # and the second try goes through
         with self.assertRaisesRegex(elevenlabs.ElevenLabsError, "voice_not_found"):
             self.client().speak("nosuchvoice", "Hi", "eleven_v3")
+
+
+class LibraryQueryTest(unittest.TestCase):
+    def test_what_people_say_becomes_the_librarys_words(self):
+        q = elevenlabs.library_query("  warm   grandmother ", "Woman", "Middle-aged", " British ", "English", "Characters & Animation",
+                                     "Professional", "40", "2")
+        self.assertEqual(q, {"gender": "female", "age": "middle_aged", "use_case": "characters_animation", "category": "professional",
+                             "language": "en", "accent": "british", "search": "warm grandmother", "page_size": 40, "page": 2})
+        self.assertEqual(elevenlabs.library_query(), {"gender": None, "age": None, "use_case": None, "category": None, "language": None,
+                                                       "accent": None, "search": None, "page_size": 25, "page": 0})
+        more = elevenlabs.library_query(gender="men", age="older", use_case="narration", language="pt_BR", accent="New-Zealand",
+                                        limit=500, page_token=None)
+        self.assertEqual((more["gender"], more["age"], more["use_case"], more["language"], more["accent"], more["page_size"]),
+                         ("male", "old", "narrative_story", "pt", "new zealand", 100))
+        self.assertEqual(elevenlabs.library_query(limit=0)["page_size"], 1)
+
+    def test_a_word_the_library_does_not_have_is_explained(self):
+        for kwargs, pattern in (({"age": "ancient"}, r"age is young, middle_aged or old \(not 'ancient'\)"),
+                                ({"gender": "robot"}, "gender is male, female or neutral"),
+                                ({"use_case": "poetry"}, "use_case is characters_animation, narrative_story"),
+                                ({"category": "cheap"}, "category is professional, high_quality or famous"),
+                                ({"language": "klingon!"}, "language is a code such as en"),
+                                ({"limit": "lots"}, "limit is a number of voices"),
+                                ({"page_token": "next"}, "page_token is the next_page_token")):
+            with self.assertRaisesRegex(ValueError, pattern):
+                elevenlabs.library_query(**kwargs)
+        # and every word it offers is one it accepts
+        for words, key in ((elevenlabs.LIBRARY_GENDERS, "gender"), (elevenlabs.LIBRARY_AGES, "age"),
+                           (elevenlabs.LIBRARY_USES, "use_case"), (elevenlabs.LIBRARY_CATEGORIES, "category")):
+            for word in words:
+                self.assertEqual(elevenlabs.library_query(**{key: word})[key], word)
 
 
 class CueModelTest(unittest.TestCase):

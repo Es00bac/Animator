@@ -1,5 +1,6 @@
 // The Voice tab of a character (design workspace): what the character sounds like when a line of dialogue is recorded.
 //   the voice they have now, with a sample to play (or the voice they borrow from the character they are made from)
+//   a search of ElevenLabs' public Voice Library (voice-library.js): voices made by real voice actors, with filters and a preview each
 //   a search through the voices of the ElevenLabs account, each with a preview, and "Use for <name>"
 //   a voice designed from a description: ElevenLabs makes three previews, they are auditioned here and one is kept
 // Everything is explained where it is used: the person is not a sound engineer. A voice is kept on the character
@@ -9,6 +10,7 @@ import { el } from './ui.js';
 import { playButton } from './sound.js';
 import { plain } from './sound-actions.js';
 import { voiceOfAsset } from './sound-math.js';
+import { mountVoiceLibrary } from './voice-library.js';
 
 const CATEGORIES = [['', 'Any kind'], ['premade', 'Ready-made voices'], ['generated', 'Voices designed for you'], ['cloned', 'Cloned voices'], ['professional', 'Professional voices']];
 const CACHE = new Map();   // 'search|category' -> {at, voices, more}: the account's voices change rarely, and each look is a trip over ssh
@@ -43,9 +45,9 @@ export function mountVoice(host, ctx, hooks = {}) {
         el('div', { class: 'vc-main' }, el('b', {}, v.name), v.description ? el('div', { class: 'vc-desc' }, v.description) : null,
           el('div', { class: 'p-hint' }, own ? (sample ? 'This is its sample. Press play to hear it.' : 'No sample of this voice is kept here. Make a take of one of their lines to hear it.') : `${a.name} has no voice of their own: they speak with ${got.from.name}’s voice.`)),
         own ? el('button', { class: 'sm ghost danger', title: `${a.name} will have no voice until you choose another`, onclick: removeVoice }, 'Remove this voice') : null));
-    } else kids.push(el('div', { class: 'ws-warn' }, `${a.name} has no voice yet, so their lines cannot be recorded. Choose a voice below, design one from the description, or ask the director.`));
+    } else kids.push(el('div', { class: 'ws-warn' }, `${a.name} has no voice yet, so their lines cannot be recorded. Choose a voice from the Voice Library below, design one from the description, or ask the director.`));
     kids.push(el('div', { class: 'p-btns' }, el('button', { class: 'sm', title: 'Send this to the director conversation on the right: it will search the voices and tell you which ones fit',
-      onclick: () => hooks.ask?.(`Pick a voice for ${a.name} that fits how they look and sound: search the account’s voices (or design one from their description) and let me audition the options. Keep it as their voice once I choose.`) }, 'Ask the director to cast a voice')));
+      onclick: () => hooks.ask?.(`Pick a voice for ${a.name} that fits how they look and sound: search the Voice Library (or the account’s voices, or design one from their description) and give me one pick with the reason, so I can hear it. Keep it as their voice once I agree.`) }, 'Ask the director to cast a voice')));
     return el('section', { class: 'ws-card' }, el('header', {}, el('h3', {}, 'Voice'), el('span', { class: 'spacer' }),
       got ? el('span', { class: 'p-pill', title: 'The voice used for their dialogue' }, got.voice.name) : el('span', { class: 'p-pill' }, 'No voice yet')), el('div', { class: 'ws-card-body' }, kids));
   }
@@ -162,7 +164,10 @@ export function mountVoice(host, ctx, hooks = {}) {
   const currentSlot = el('div');
   const drawCurrent = () => { if (P.asset) currentSlot.replaceChildren(currentCard()); };
 
-  root.append(currentSlot, chooseCard, designCard, earlier);
+  // A voice taken from the library joins the account: the account's own list (kept for five minutes) is asked for again.
+  const libraryDone = async (msg, res) => { if (res?.added) { CACHE.clear(); loadVoices(false); } await done(msg); };
+  const library = mountVoiceLibrary({ asset: () => P.asset, voiceId: () => voiceOf(P.asset)?.voice?.voice_id, soundOff, done: libraryDone, fail: (m) => ctx.toast(m, 'error', 8000) });
+  root.append(currentSlot, library.node, chooseCard, designCard, earlier);
 
   // ---- what the workspace calls ------------------------------------------------------------------------------------------------------------
   const signature = () => JSON.stringify([P.asset?.voice, P.asset?.parents, ctx.state.assets.length, soundOff()]);
@@ -177,6 +182,7 @@ export function mountVoice(host, ctx, hooks = {}) {
     }
     drawCurrent();
     drawList();
+    if (fresh) library.reset(); else library.redraw();
     if (fresh) { await loadDesigns(); loadVoices(false); }
   }
   return {
