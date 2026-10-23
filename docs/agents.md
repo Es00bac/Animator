@@ -202,6 +202,13 @@ frames held beside it want drawings of their own). Approve it only when it fits 
 `job_reject` with `regenerate` (or `job_redraw`) and a note that says what is wrong at which frame. Any other job comes back as the job
 only.
 
+Reviewing in the shot (docs/design.md "Reviewing in the shot"): the person judges a drawing where it sits, so every drawing waiting for review is shown in place in
+their Composite view; do the same: `render_frame` with `candidates` true shows the drawings awaiting review in place (outlined, marked IN REVIEW; finished renders and exports never
+hold one) so you can judge fit, scale and holds before you approve or reject. To change one part of a drawing, `job_redraw` with a `region` ({x, y, w, h} or a polygon [[x, y], ...], in
+frame pixels as `render_frame` shows them) redraws only that part: the studio gives the image model a crop and pastes its answer back under the mark, so everything outside it stays
+byte for byte; the `note` is the sentence (what the part should look like) and the result is a new job in review (type `edit`) that replaces the drawing only when it is approved, under the
+review policy of the drawing's class. What the person said was wrong with a drawing is kept on its job (`job_get`: `feedback`) and as a note; read it before you redraw.
+
 List results are digests (jobs and assets without prompts or history) and failures come back as `isError` results with the
 studio's own message. Agents cannot delete library items or shots, approve a previs or change settings; the review policy decides whether an
 agent may approve an image or a take (`review_queue` shows `you_may_approve`); when it may not, the agent leaves a note

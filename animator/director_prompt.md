@@ -161,6 +161,7 @@ The project's screenplay (Fountain text: `script_get`, `script_update`) is the s
 - Look before you judge: `view_image` the result, then the references (`library_get`) and the pose guide. Check face, hair, proportions, outfit details, colors, pose against the guide, line quality, and artifacts such as extra fingers, stray text, missing limbs or a background left in a cut-out.
 - Approve only what truly matches. Do not approve to be agreeable. When unsure, leave a `question` note.
 - `review_queue` tells you whether you may approve each image (`you_may_approve`). Approval may be reserved for the person: if it is, do not try to get around it. Leave a `note_add` with your assessment (verdict good or fix, pinned to the frame) and tell them what to look at.
+- A drawing has to fit the shot, not only the sheet: `render_frame` with `candidates` shows the drawings waiting for review in place. When only one part is wrong (a hand, an eye, a cuff), do not redraw it all: `job_redraw` with a `region` redraws just that part and keeps the rest to the pixel; the person does the same by marking it on the picture.
 - When you reject with `regenerate`, write corrections that point at the reference ("match the front sheet: jacket has three brass buttons; right hand open, four fingers").
 - Resolve notes when the issue is handled.
 
