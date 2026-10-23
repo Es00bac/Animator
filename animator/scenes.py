@@ -122,7 +122,11 @@ def resolve(store, shot: dict | None) -> dict | None:
 
 def split(store, view: dict) -> dict:
     """Write a resolved view back: the action to its scene, the rest to the shot. Returns the stored shot document.
-    Every other shot of the scene gets a cel layer for any cast member it does not have yet."""
+    Every other shot of the scene gets a cel layer for any cast member it does not have yet.
+
+    The scene is written only when its action changed: a change to the shot's own layers or notes leaves the scene (an
+    episode scene is a megabyte of pose keys) and everything kept under its revision alone. What goes into the scene is
+    serialised at once and nothing holds it afterwards, so the view's parts are not copied for it."""
     ln = link(view)
     if not ln:
         store.put("shots", view)
@@ -134,7 +138,7 @@ def split(store, view: dict) -> dict:
     start = int(ln.get("start") or 0)
     cast, cast_layers = [], {}
     for m in view.get("cast") or []:
-        m = copy.deepcopy(m)
+        m = dict(m)
         lid = m.pop("layer_id", None)
         if lid:
             cast_layers[m["id"]] = lid
@@ -142,21 +146,25 @@ def split(store, view: dict) -> dict:
         if m.get("blinks"):
             m["blinks"] = [b + start for b in m["blinks"]]
         cast.append(m)
-    sc["cast"] = cast
-    sc["objects"] = _shift_objects(copy.deepcopy(view.get("objects") or []), start)
-    sc["lights"] = _shift_lights(copy.deepcopy(view.get("lights") or []), start)
+    action = {"cast": cast, "objects": _shift_objects(view.get("objects") or [], start),
+              "lights": _shift_lights(view.get("lights") or [], start), "environment_id": view.get("environment_id")}
     if "audio" in view:  # a view built without sound must not wipe the scene's
-        sc["audio"] = _shift_cues(copy.deepcopy(view["audio"]), start)
-    sc["environment_id"] = view.get("environment_id")
+        action["audio"] = _shift_cues(view["audio"], start)
+    changed = any(sc.get(k) != v for k, v in action.items())
+    sc.update(action)
     if view.get("camera3d"):
         for c in sc.get("cameras") or []:
             if c["id"] == ln.get("camera_id"):
-                c["keys"] = _shift_keys(copy.deepcopy(view["camera3d"]["keys"]), start)
-    store.put("scenes", sc)
+                keys = _shift_keys(view["camera3d"]["keys"], start)
+                changed = changed or c.get("keys") != keys
+                c["keys"] = keys
+    if changed:
+        store.put("scenes", sc)
     shot = {k: copy.deepcopy(v) for k, v in view.items() if k not in SCENE_FIELDS and k != "camera3d"}
     shot["cast_layers"] = cast_layers
     store.put("shots", shot)
-    sync_layers(store, sc, skip=shot["id"])
+    if changed:
+        sync_layers(store, sc, skip=shot["id"])
     return shot
 
 

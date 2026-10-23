@@ -74,6 +74,19 @@ class SceneTest(unittest.TestCase):
         self.assertIn("Ann", names)
         self.assertTrue(all(scenes.link(self.s.store.get("shots", x)) for x in out["shots"]))
 
+    def test_a_change_to_a_shots_own_layers_leaves_the_scene_unwritten(self):
+        """An episode scene is a megabyte of pose keys: showing or hiding a layer of one cut must not write it again (nor put
+        out of date what every cut keeps under its revision); a change to the action does write it."""
+        sc = self.s.scene_from_shot(self.shot["id"])
+        rev = self.s.store.rev("scenes", sc["id"])
+        layer = self.s.shot(self.shot["id"])["layers"][0]
+        self.s.update_layer(self.shot["id"], layer["id"], {"visible": False})
+        self.assertEqual(self.s.store.rev("scenes", sc["id"]), rev)
+        self.assertFalse(next(l for l in self.s.shot(self.shot["id"])["layers"] if l["id"] == layer["id"])["visible"])
+        self.s.set_pose_key(self.shot["id"], self.cast["id"], 6, joints={"neck": [20, 0, 0]})
+        self.assertGreater(self.s.store.rev("scenes", sc["id"]), rev)
+        self.assertEqual(rig.evaluate(self.s.scene(sc["id"])["cast"][0]["keys"], 6)["joints"]["neck"][0], 20.0)
+
     def test_a_view_shares_nothing_with_the_shot_or_the_stored_scene(self):
         """resolve uses the scene it has just read without copying it (an episode scene is a megabyte of pose keys): what a
         caller does to the view never reaches the shot it passed or the next view."""
