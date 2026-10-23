@@ -1168,3 +1168,72 @@ button.ws-mq-img { cursor: zoom-in; }
 .ws-plan-host { min-height: 260px; display: grid; }
 .ws-plan-ph { display: grid; gap: 8px; justify-items: start; align-content: center; padding: 28px; border: 2px dashed var(--line-2); border-radius: var(--radius); background: var(--panel); }
 .ws-plan-ph p { margin: 0; max-width: 62ch; }
+
+/* === scenes with several cameras (scene-cams.js, scene-edit.js, timeline-cuts.js, focus.js) === */
+/* Each camera of a scene has its own colour, the same in the viewport, on the Cuts row and in the badges. --cam-0 is the staging camera's. */
+:root {
+  --cam-0: var(--tl-cam); --cam-1: #d9822b; --cam-2: #8a5bd5; --cam-3: #4a9d3f; --cam-4: #d6578f; --cam-5: #3b7bd9; --cam-6: #c9a227; --cam-7: #a5552d;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --cam-1: #f0a458; --cam-2: #b394f2; --cam-3: #77c46b; --cam-4: #ee86b2; --cam-5: #6ea3f0; --cam-6: #e3c34f; --cam-7: #d98a5f;
+  }
+}
+:root[data-theme="dark"] {
+  --cam-1: #f0a458; --cam-2: #b394f2; --cam-3: #77c46b; --cam-4: #ee86b2; --cam-5: #6ea3f0; --cam-6: #e3c34f; --cam-7: #d98a5f;
+}
+
+/* Top bar: the production-focus chip. */
+.focus-chip { display: inline-flex; align-items: center; gap: 7px; flex: none; max-width: 260px; padding: 2px 11px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--line-2); color: var(--muted); font-size: 12px; white-space: nowrap; }
+.focus-chip[hidden] { display: none; }
+.focus-chip .fc-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; }
+.focus-chip .fc-label { overflow: hidden; text-overflow: ellipsis; }
+.focus-chip.on { color: var(--text); border-color: var(--accent); background: var(--accent-weak); font-weight: 600; }
+.focus-chip.on .fc-dot { background: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
+/* The two chips give way (with an ellipsis) before the queue buttons are pushed off the bar. */
+#topbar > .focus-chip { flex: 0 1 auto; min-width: 72px; }
+#topbar > .why-chip { flex: 0 1 auto; min-width: 90px; }
+
+/* Composite: the camera live in the picture. */
+.stg-chip.cam { background: rgba(20,20,24,.78); box-shadow: inset 3px 0 0 var(--chip-cam, #178a99); padding-left: 10px; }
+.stg-chip.cam i { background: var(--chip-cam, #178a99); border-radius: 2px; }
+
+/* Rig & staging: the picker, the live line of the HUD, the list of the scene's cameras. */
+.rg-camsel { max-width: 220px; font-weight: 600; }
+.rg-hud-live { display: flex; align-items: center; gap: 7px; color: #fff; font-size: 11.5px; }
+.rg-hud-live i { width: 9px; height: 9px; border-radius: 2px; flex: none; box-shadow: 0 0 0 2px rgba(255,255,255,.35); }
+.rg-sec-count { margin-left: auto; font-size: 11px; font-weight: 600; color: var(--muted); }
+.rg-sec-count:empty { display: none; }
+.rg-cams { display: grid; gap: 4px; }
+.rg-cams:empty { display: none; }
+.rg-cam { display: flex; align-items: center; gap: 7px; padding: 5px 7px; border: 1px solid var(--line-2); border-radius: 7px; background: var(--panel-2); cursor: pointer; font-size: 12px; min-width: 0; }
+.rg-cam:hover { border-color: var(--accent); }
+.rg-cam.on { border-color: var(--accent); background: var(--accent-weak); }
+.rg-cam i { width: 11px; height: 11px; border-radius: 3px; flex: none; }
+.rg-cam-name { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rg-cam em { font-style: normal; color: var(--muted); font-size: 11px; white-space: nowrap; }
+.rg-cam-live { font-size: 9.5px; letter-spacing: .06em; text-transform: uppercase; padding: 1px 7px; border-radius: 999px; background: var(--accent); color: var(--accent-text); }
+.rg-cam-x { padding: 1px 7px; font-size: 11px; border-radius: 5px; background: transparent; }
+
+/* Timeline: the Cuts row, Play scene, and the menu of cameras. */
+.tl-btn.tl-scene { width: auto; padding: 0 10px; margin-left: 6px; display: inline-flex; gap: 6px; align-items: center; font-size: 12px; color: var(--text); border-color: var(--line-2); }
+.tl-btn.tl-scene[hidden] { display: none; }
+.tl-btn.tl-scene.on { background: var(--accent-weak); color: var(--accent); border-color: var(--accent); }
+.tl-head.cuts .tl-kind { color: var(--accent); }
+.tl-cut { flex: none; display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; font-size: 12px; border-radius: 6px; }
+.tl-menu { max-width: 340px; }
+.tl-menu-note { padding: 4px 10px 6px; font-size: 12px; line-height: 1.4; color: var(--muted); }
+.tl-menu-item.dot { grid-template-columns: 12px 1fr; column-gap: 9px; align-items: center; }
+.tl-menu-item.dot .tl-menu-dot { grid-row: 1 / span 2; width: 12px; height: 12px; border-radius: 3px; display: block; }
+.tl-menu-item.dot em { grid-column: 2; }
+
+/* Shot tab: the scene section. */
+.sc-explain p { margin: 0 0 10px; line-height: 1.5; }
+.sp-scuts { display: grid; gap: 3px; }
+.sp-scut { display: flex; align-items: center; gap: 7px; padding: 4px 7px; text-align: left; font-size: 12px; border-radius: 7px; min-width: 0; }
+.sp-scut.on { border-color: var(--accent); background: var(--accent-weak); }
+.sp-scut i { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+.sp-scut b { color: var(--muted); font-variant-numeric: tabular-nums; min-width: 1.2em; }
+.sp-scut span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sp-scut em { font-style: normal; color: var(--muted); font-size: 11px; white-space: nowrap; }
+/* === end scenes with several cameras === */

@@ -185,8 +185,24 @@ class Studio:
         return self.set_camera3d_key(shot_id, int(f), pos=cam["pos"], target=cam["target"], fov=cam["fov"], by=by)
 
     # Scenes (one continuous action, several cameras, a cut list) -----------------------------------------------------
+    def _why_data(self, by: str) -> dict:
+        """The reason the person gave for the request being handled (X-Animator-Why), as event data."""
+        why = getattr(self._why, "value", "") if by == "user" else ""
+        return {"why": why} if why else {}
+
+    def _act(self, by: str, message: str, **data):
+        """Record the person's own change (with their reason) for the director to read at the start of its next turn, as
+        _save_shot does for edits of a shot."""
+        if by == "user":
+            self.store.put("actions", {"id": new_id("act"), "ts": now(), "by": by, "message": message,
+                                       "why": getattr(self._why, "value", ""), **data})
+
     def scene(self, id: str) -> dict:
         return self._get("scenes", id)
+
+    def scene_view(self, id: str) -> dict:
+        """The scene with the shot behind every cut, its shots in order and the ones kept aside (scenes.view)."""
+        return scenes.view(self.store, self.scene(id))
 
     def list_scenes(self, project_id: str | None = None) -> list:
         return self.store.list("scenes", project_id=project_id)
@@ -223,7 +239,9 @@ class Studio:
                 shot.pop(k, None)
             self.store.put("shots", shot)
         self.bus.publish("scene.created", f"“{shot['name']}” is now a scene with one camera", by, scene_id=sc["id"],
-                         shot_id=shot_id)
+                         shot_id=shot_id, project_id=shot["project_id"], **self._why_data(by))
+        self._act(by, f"Made shot “{shot['name']}” a scene: one action, filmed by {cam['name']} so far (more cameras and "
+                      f"cuts can follow)", shot_id=shot_id, scene_id=sc["id"], project_id=shot["project_id"])
         return self.scene(sc["id"])
 
     def update_scene(self, scene_id: str, changes: dict, by: str = "user") -> dict:
@@ -235,65 +253,144 @@ class Studio:
                     raise StudioError(f"cannot change {k} (cameras and cuts have their own calls)")
                 sc[k] = int(v) if k == "duration" else v
             self.store.put("scenes", sc)
-        self.bus.publish("scene.updated", f"Updated scene “{sc['name']}”", by, scene_id=scene_id)
+        self.bus.publish("scene.updated", f"Updated scene “{sc['name']}”", by, scene_id=scene_id,
+                         project_id=sc["project_id"], **self._why_data(by))
+        self._act(by, f"Changed scene “{sc['name']}”: {', '.join(changes)}", scene_id=scene_id, project_id=sc["project_id"])
         return sc
 
-    def add_camera(self, scene_id: str, name: str = "", copy_from: str | None = None, by: str = "user") -> dict:
-        """Another camera on the scene (keys copied from `copy_from`, or a default view)."""
+    @staticmethod
+    def _vec3(v, what: str) -> list:
+        try:
+            out = [float(c) for c in v]
+        except (TypeError, ValueError):
+            out = []
+        if len(out) != 3 or not all(math.isfinite(c) for c in out):
+            raise StudioError(f"{what} must be three numbers [x, y, z]")
+        return out
+
+    def add_camera(self, scene_id: str, name: str = "", copy_from: str | None = None, by: str = "user", pos=None,
+                   target=None, fov=None, roll=None) -> dict:
+        """Another camera on the scene. Given `pos` and/or `target` (a camera placed by hand, say from the editor view)
+        it is one key at the scene's first frame, so it films from there throughout, with the lens of `fov` (else of the
+        camera it copies, else 35); otherwise it copies the keys of `copy_from`, or looks from a default three-quarter view."""
         with self.lock:
             sc = self.scene(scene_id)
             src = next((c for c in sc["cameras"] if c["id"] == copy_from), None)
-            letter = chr(ord("A") + len(sc["cameras"])) if len(sc["cameras"]) < 26 else str(len(sc["cameras"]) + 1)
-            cam = {"id": new_id("cam"), "name": name or f"Camera {letter}",
-                   "keys": [dict(k) for k in src["keys"]] if src else
-                   [{"f": 0, "pos": [3.0, 1.5, 5.0], "target": [0, 1.0, 0], "fov": 35, "ease": "ease_in_out"}]}
+            try:
+                nm = scenes.camera_name(sc, name)
+            except ValueError as e:
+                raise StudioError(str(e)) from None
+            if pos is not None or target is not None:
+                base = src["keys"][0] if src else {"pos": [3.0, 1.5, 5.0], "target": [0, 1.0, 0], "fov": 35}
+                keys = [{"f": 0, "pos": self._vec3(pos if pos is not None else base["pos"], "pos"),
+                         "target": self._vec3(target if target is not None else base["target"], "target"),
+                         "fov": float(fov if fov is not None else base.get("fov", 35)), "roll": float(roll or 0),
+                         "ease": "ease_in_out"}]
+            elif src:
+                keys = [dict(k) for k in src["keys"]]
+            else:
+                keys = [{"f": 0, "pos": [3.0, 1.5, 5.0], "target": [0, 1.0, 0], "fov": 35, "ease": "ease_in_out"}]
+            cam = {"id": new_id("cam"), "name": nm, "keys": keys}
             sc["cameras"].append(cam)
             self.store.put("scenes", sc)
         self.bus.publish("scene.updated", f"Added {cam['name']} to “{sc['name']}”", by, scene_id=scene_id,
-                         camera_id=cam["id"])
+                         camera_id=cam["id"], project_id=sc["project_id"], **self._why_data(by))
+        self._act(by, f"Added {cam['name']} to scene “{sc['name']}”" + (f", placed at {keys[0]['pos']} looking at "
+                  f"{keys[0]['target']}" if pos is not None or target is not None else ""),
+                  scene_id=scene_id, project_id=sc["project_id"])
+        return cam
+
+    def update_camera(self, scene_id: str, camera_id: str, changes: dict, by: str = "user") -> dict:
+        """Rename a camera of the scene (the only thing about a camera that is not a key)."""
+        bad = set(changes) - {"name"}
+        if bad:
+            raise StudioError(f"cannot change {', '.join(sorted(bad))} of a camera (only its name; keys have their own call)")
+        with self.lock:
+            sc = self.scene(scene_id)
+            cam = self._find(sc["cameras"], camera_id, "camera")
+            old = cam["name"]
+            if "name" in changes:
+                if not str(changes["name"] or "").strip():
+                    raise StudioError("a camera needs a name")
+                others = {**sc, "cameras": [c for c in sc["cameras"] if c["id"] != camera_id]}
+                try:
+                    cam["name"] = scenes.camera_name(others, changes["name"])
+                except ValueError as e:
+                    raise StudioError(str(e)) from None
+            self.store.put("scenes", sc)
+        self.bus.publish("scene.updated", f"Renamed {old} to {cam['name']}", by, scene_id=scene_id, camera_id=camera_id,
+                         project_id=sc["project_id"], **self._why_data(by))
+        self._act(by, f"Renamed camera {old} to {cam['name']} in scene “{sc['name']}”", scene_id=scene_id,
+                  project_id=sc["project_id"])
         return cam
 
     def set_scene_camera_key(self, scene_id: str, camera_id: str, f: int, pos=None, target=None, fov=None, roll=None,
-                             ease=None, by: str = "user") -> dict:
-        """Key one of the scene's cameras at scene frame f (every shot cut from that camera follows)."""
+                             ease=None, by: str = "user", look_at=None, follow=None) -> dict:
+        """Key one of the scene's cameras at scene frame f (every shot cut from that camera follows). look_at / follow:
+        {cast_id, joint, offset} to aim at, or ride along with, a character's joint (None keeps the key's current setting,
+        False clears it), as for the staging camera of a shot."""
         with self.lock:
             sc = self.scene(scene_id)
             cam = self._find(sc["cameras"], camera_id, "camera")
             base = rig.camera_at({"camera3d": {"keys": cam["keys"]}, "cast": sc.get("cast") or []}, f)
+            existing = next((k for k in cam["keys"] if k["f"] == int(f)), {})
             key = {"f": int(f), "pos": [float(c) for c in (pos or base["pos"])],
                    "target": [float(c) for c in (target or base["target"])],
                    "fov": float(fov if fov is not None else base.get("fov", 35)),
                    "roll": float(roll if roll is not None else base.get("roll", 0)),
-                   "ease": ease or next((k.get("ease") for k in cam["keys"] if k["f"] == int(f)), "ease_in_out")}
+                   "ease": ease or existing.get("ease") or "ease_in_out"}
+            for name, rel in (("look_at", look_at), ("follow", follow)):
+                rel = existing.get(name) if rel is None else rel
+                if rel:
+                    member = self._find(sc.get("cast") or [], rel.get("cast_id", ""), "cast member")
+                    joint = rel.get("joint") or ("chest" if name == "look_at" else "pelvis")
+                    if joint not in rig.JOINT_INDEX:
+                        raise StudioError(f"unknown joint {joint!r}")
+                    key[name] = {"cast_id": member["id"], "joint": joint,
+                                 "offset": [float(c) for c in (rel.get("offset") or [0, 0, 0])][:3]}
             cam["keys"] = timing.upsert_key(cam["keys"], key)
             self.store.put("scenes", sc)
         self.bus.publish("scene.updated", f"Keyed {cam['name']} at scene frame {f}", by, scene_id=scene_id,
-                         camera_id=camera_id, f=int(f))
+                         camera_id=camera_id, f=int(f), project_id=sc["project_id"], **self._why_data(by))
+        self._act(by, f"Keyed {cam['name']} at scene frame {f} in scene “{sc['name']}”", scene_id=scene_id,
+                  project_id=sc["project_id"], f=int(f))
         return cam
 
-    def set_cuts(self, scene_id: str, cuts: list, by: str = "user") -> dict:
-        """The scene's edit: [{camera_id, start, end}] in scene frames, in order, covering stretches of the scene. Each
-        cut is a shot (kept when a cut with the same camera and start exists, created otherwise, with a cel layer per
-        cast member); the project's shot order follows the cuts. Shots no longer cut are kept but leave the order."""
+    def delete_scene_camera_key(self, scene_id: str, camera_id: str, f: int, by: str = "user") -> dict:
+        """Remove a key of a scene camera (it keeps at least one)."""
         with self.lock:
             sc = self.scene(scene_id)
-            cams = {c["id"] for c in sc["cameras"]}
-            norm = []
-            for c in cuts:
-                a, b = int(c["start"]), int(c["end"])
-                if c["camera_id"] not in cams:
-                    raise StudioError(f"no camera {c['camera_id']} in this scene")
-                if not 0 <= a < b <= sc["duration"]:
-                    raise StudioError(f"a cut must lie within the scene's 0..{sc['duration']} frames")
-                norm.append({"camera_id": c["camera_id"], "start": a, "end": b})
+            cam = self._find(sc["cameras"], camera_id, "camera")
+            if not any(k["f"] == int(f) for k in cam["keys"]):
+                raise NotFound(f"{cam['name']} has no key at scene frame {f}")
+            if len(cam["keys"]) <= 1:
+                raise StudioError("a camera keeps at least one key")
+            cam["keys"] = [k for k in cam["keys"] if k["f"] != int(f)]
+            self.store.put("scenes", sc)
+        self.bus.publish("scene.updated", f"Removed {cam['name']}'s key at scene frame {f}", by, scene_id=scene_id,
+                         camera_id=camera_id, f=int(f), project_id=sc["project_id"], **self._why_data(by))
+        self._act(by, f"Removed {cam['name']}'s key at scene frame {f} in scene “{sc['name']}”", scene_id=scene_id,
+                  project_id=sc["project_id"], f=int(f))
+        return {"removed": int(f)}
+
+    def set_cuts(self, scene_id: str, cuts: list, by: str = "user") -> dict:
+        """The scene's edit: [{camera_id, start, end}] in scene frames, in order of time and not overlapping (gaps are
+        allowed: frames no shot shows). Each cut is a shot: kept when a shot of the scene has the cut's camera and start
+        (its drawings were made for those frames), created otherwise, with a cel layer per cast member. The project's shot
+        order follows the cuts. Shots no longer cut are kept, with their drawings, but leave the order: a cut with their
+        camera and start brings them back. Returns {scene, shots (ids in order), created, aside}."""
+        with self.lock:
+            sc = self.scene(scene_id)
+            try:
+                norm = scenes.normalize_cuts(cuts, sc)
+            except ValueError as e:
+                raise StudioError(str(e)) from None
             sc["cuts"] = norm
             self.store.put("scenes", sc)
             p = self.project(sc["project_id"])
             existing = scenes.shots_of(self.store, scene_id)
-            used, order = set(), []
-            for i, c in enumerate(norm):
-                sh = next((x for x in existing if x["id"] not in used and x["scene"]["camera_id"] == c["camera_id"]
-                           and int(x["scene"]["start"]) == c["start"]), None)
+            order, created = [], []
+            for i, (c, sh) in enumerate(zip(norm, scenes.match_shots(existing, norm))):
                 cam = next(x for x in sc["cameras"] if x["id"] == c["camera_id"])
                 if sh is None:
                     sh = model.new_shot(p, f"{sc['name']} · {i + 1} ({cam['name']})", "", c["end"] - c["start"])
@@ -303,21 +400,33 @@ class Studio:
                     sh["layers"] = [model.new_layer("background", "Background", step=0)]
                     sh["cast_layers"] = {}
                     sh["scene"] = {"id": scene_id, "camera_id": c["camera_id"], "start": c["start"]}
+                    created.append(sh["id"])
                 else:
                     sh["duration"] = c["end"] - c["start"]
-                    sh["scene"]["start"] = c["start"]
                 self.store.put("shots", sh)
-                used.add(sh["id"])
                 order.append(sh["id"])
             scenes.sync_layers(self.store, sc)
-            old = [s for s in p["shots"] if s in {x["id"] for x in existing} or s in used]
+            old = [s for s in p["shots"] if s in {x["id"] for x in existing} or s in order]
             at = min((p["shots"].index(s) for s in old if s in p["shots"]), default=len(p["shots"]))
             rest = [s for s in p["shots"] if s not in old]
             p["shots"] = rest[:at] + order + rest[at:]
+            lifted = bool(p.get("focus_shot_id")) and p["focus_shot_id"] not in p["shots"]   # the shot in production was cut away
+            if lifted:
+                p["focus_shot_id"] = None
             self.store.put("projects", p)
-        self.bus.publish("scene.cuts", f"“{sc['name']}” cut into {len(norm)} shots", by, scene_id=scene_id,
-                         project_id=sc["project_id"])
-        return {"scene": self.scene(scene_id), "shots": order}
+            view = scenes.view(self.store, sc)
+        names = {c["id"]: c["name"] for c in sc["cameras"]}
+        edit = ", ".join(f"{names[c['camera_id']]} {c['start']}–{c['end']}" for c in norm)
+        self.bus.publish("scene.cuts", f"“{sc['name']}” cut into {len(norm)} shot{'s' if len(norm) != 1 else ''}", by,
+                         scene_id=scene_id, project_id=sc["project_id"], **self._why_data(by))
+        if lifted:
+            self.bus.publish("project.focus", "The shot in production left the edit: every shot runs", by,
+                             project_id=sc["project_id"], shot_id=None)
+            if self.engine:
+                self.engine.wake()
+        self._act(by, f"Changed the edit of scene “{sc['name']}” to {len(norm)} cut{'s' if len(norm) != 1 else ''} "
+                      f"(scene frames): {edit}", scene_id=scene_id, project_id=sc["project_id"])
+        return {"scene": view, "shots": order, "created": created, "aside": view["aside"]}
 
     def set_focus(self, project_id: str, shot_id: str | None, by: str = "user") -> dict:
         """The one shot of a project in production: the image queue only runs that shot's drawings and plates (library
@@ -332,7 +441,10 @@ class Studio:
             self.store.put("projects", p)
         name = self.store.get("shots", shot_id)["name"] if shot_id else None
         self.bus.publish("project.focus", f"In production: {name}" if name else "No shot in focus: every shot runs",
-                         by, project_id=project_id, shot_id=shot_id)
+                         by, project_id=project_id, shot_id=shot_id, **self._why_data(by))
+        self._act(by, f"Now drawing only “{name}”: the image queue runs this shot's drawings (library sheets still run)"
+                  if name else "Now drawing every shot again: the image queue has no focus", project_id=project_id,
+                  shot_id=shot_id)
         if self.engine:
             self.engine.wake()
         return p
@@ -696,6 +808,10 @@ class Studio:
             for k, v in changes.items():
                 if k not in allowed:
                     raise StudioError(f"cannot change {k} here")
+                if k == "duration" and shot.get("scene") and int(v) != int(shot["duration"]):
+                    # The cut list is the edit: a later set_cuts would put the length back, and the next shot would overlap.
+                    raise StudioError("This shot is a cut of a scene, so its length is the length of its cut: move the cut "
+                                      "point on the timeline's Cuts row (scene_cuts) instead.")
                 shot[k] = v
             return self._save_shot(shot, by, f"Updated shot “{shot['name']}”: {', '.join(changes)}")
 
@@ -705,11 +821,20 @@ class Studio:
         with self.lock:
             shot = self.shot(id)
             p = self.store.get("projects", shot["project_id"])
+            lifted = False
             if p:
                 p["shots"] = [s for s in p["shots"] if s != id]
+                lifted = p.get("focus_shot_id") == id   # the shot in production is gone: the queue must not wait on it
+                if lifted:
+                    p["focus_shot_id"] = None
                 self.store.put("projects", p)
             self.store.delete("shots", id)
         self.bus.publish("shot.deleted", f"Deleted shot “{shot['name']}”", by, shot_id=id)
+        if lifted:
+            self.bus.publish("project.focus", "The shot in production was deleted: every shot runs", by, project_id=p["id"],
+                             shot_id=None)
+            if self.engine:
+                self.engine.wake()
         return {"deleted": id}
 
     # Cast and rig ----------------------------------------------------------------------------

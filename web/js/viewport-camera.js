@@ -2,24 +2,35 @@
 // shot frame's aspect), the floor it covers, the path it travels over the shot and where it looks; plus the guides drawn over
 // the look-through view. Everything draws in "view space" like viewport-scene.js: a W x H pixel space shared with rig3d.project.
 //
-// A shot has one staging camera today (shot.camera3d). Everything here works on a camera from shotCameras(shot): {id, name, keys,
-// live, at(f), deps}. The phase-3 roadmap gives a scene several cameras, each with its own keys and one of them live: they only
-// need more entries in that list, and the drawing below already tells the live camera from the others.
+// The cameras of a shot. A plain shot has one staging camera (shot.camera3d); a shot that belongs to a scene shows every camera of the
+// scene (scene-cams.js sceneCameras), each with its own keys in shot frames. Everything here works on a camera from shotCameras():
+// {id, name, index (its color), keys, live (the cut list makes it live at the playhead), own (the shot's own camera), selected, at(f),
+// deps}. The drawing below tells the live camera from the others and the picked one from the rest.
 import { cameraAt, cameraBasis, project } from './rig3d.js';
+import * as SC from './scene-cams.js';
 import { clamp, depthOf, projPoly, projSeg, rad, v3 } from './viewport-math.js';
 
 const LIGHT = v3.norm([-0.406, 0.767, 0.496]);   // the same light as the blocks and the pose guide
 const rgba = (c, a = 1, k = 1) => `rgba(${Math.min(255, c[0] * k) | 0},${Math.min(255, c[1] * k) | 0},${Math.min(255, c[2] * k) | 0},${a})`;
 const CORNERS = [[-1, 1], [1, 1], [1, -1], [-1, -1]];   // frame corners: top left, top right, bottom right, bottom left
 
-export function shotCameras(shot) {
-  const keys = shot?.camera3d?.keys || [];
+export function shotCameras(shot, scene = null, opts = {}) {
+  const cast = shot?.cast || [];
+  const list = SC.sceneCameras(shot, scene, opts);
   // deps: what a camera's path depends on besides its keys. A chase or tracking key reads the cast's poses.
-  const reads = keys.some((k) => k.follow || k.look_at);
-  const deps = reads ? [keys, ...(shot?.cast || []).flatMap((m) => [m.keys, m.body])] : [keys];
-  return [{ id: 'main', name: 'Shot camera', keys, live: true, at: (f) => cameraAt(shot, f), deps }];
+  const depsOf = (keys) => (keys.some((k) => k.follow || k.look_at) ? [keys, ...cast.flatMap((m) => [m.keys, m.body])] : [keys]);
+  if (!list) {
+    const keys = shot?.camera3d?.keys || [];
+    return [{ id: 'main', name: 'Shot camera', index: 0, keys, live: true, own: true, selected: false, scene: false, at: (f) => cameraAt(shot, f), deps: depsOf(keys) }];
+  }
+  return list.map((c) => {
+    const view = { camera3d: { keys: c.keys }, cast };
+    return { ...c, at: (f) => cameraAt(view, f), deps: depsOf(c.keys) };
+  });
 }
 export const liveCamera = (cams) => cams.find((c) => c.live) || cams[0] || null;
+// The camera to look through: the picked one, else the shot's own (the one its drawings are made from).
+export const lookCamera = (cams) => cams.find((c) => c.selected) || cams.find((c) => c.own) || liveCamera(cams);
 
 // The camera's frame as points in the world: at(d, sx, sy) is the point d meters ahead of the lens, sx and sy in -1..1 across the
 // frame. The field of view is vertical (docs/design.md "Staging camera projection"); `aspect` is the shot frame's width / height.
@@ -32,22 +43,23 @@ export function frameAt(cam, aspect) {
 export const coneDepth = (cam) => clamp(v3.len(v3.sub(cam.target, cam.pos)), 3, 24);
 
 // Sampling -----------------------------------------------------------------------------------------------
-// Where the camera is over the shot: every frame up to ~160 samples (every few frames beyond that), and always the keys.
-export function sampleCamera(c, duration) {
-  const last = Math.max(0, duration - 1), step = Math.max(1, Math.ceil(last / 160));
-  const frames = new Set([0, last]);
-  for (let f = 0; f <= last; f += step) frames.add(f);
-  for (const k of c.keys) if (k.f >= 0 && k.f <= last) frames.add(k.f);
+// Where the camera is over `duration` frames from frame `first` (the shot's, 0; a scene's trail starts before it, at minus the shot's
+// start): every frame up to ~160 samples (every few frames beyond that), and always the keys.
+export function sampleCamera(c, duration, first = 0) {
+  const span = Math.max(0, duration - 1), last = first + span, step = Math.max(1, Math.ceil(span / 160));
+  const frames = new Set([first, last]);
+  for (let f = first; f <= last; f += step) frames.add(f);
+  for (const k of c.keys) if (k.f >= first && k.f <= last) frames.add(k.f);
   return [...frames].sort((a, b) => a - b).map((f) => ({ f, ...c.at(f) }));
 }
 
 // The samples are kept until the camera's keys (or the poses a tracking camera reads) are replaced.
 const memo = new Map();
-function sampled(c, duration) {
+function sampled(c, duration, first = 0) {
   const hit = memo.get(c.id);
-  if (hit && hit.duration === duration && hit.deps.length === c.deps.length && hit.deps.every((d, i) => d === c.deps[i])) return hit.pts;
-  const pts = sampleCamera(c, duration);
-  memo.set(c.id, { deps: c.deps, duration, pts });
+  if (hit && hit.duration === duration && hit.first === first && hit.deps.length === c.deps.length && hit.deps.every((d, i) => d === c.deps[i])) return hit.pts;
+  const pts = sampleCamera(c, duration, first);
+  memo.set(c.id, { deps: c.deps, duration, first, pts });
   return pts;
 }
 
@@ -77,10 +89,12 @@ export function floorFootprint(cam, aspect, far) {
 }
 
 // Drawing ----------------------------------------------------------------------------------------------------
-// o: {px, rgb, color, halo, live, far, aspect, duration, unit}: px is the size of one screen pixel in view space, rgb/color the
-// camera's color, halo the color behind its small labels, far the cone's reach, unit the camera body's size in meters. A camera that
-// is not the live one is drawn fainter.
-const fade = (o) => (o.live ? 1 : 0.5);
+// o: {px, rgb, color, halo, live, selected, dim, far, aspect, duration, first, offset, unit}: px is the size of one screen pixel in view
+// space, rgb/color the camera's color, halo the color behind its small labels, far the cone's reach, unit the camera body's size in
+// meters. A camera that is not the live one is drawn fainter (dim, default one half); the picked one gets a pale outline under its
+// lines. duration and first: the frames its path covers (the shot's, or the whole scene's, which starts before the shot does);
+// offset: added to a key's frame in its label (the shot's start in the scene, so the labels are scene frames).
+const fade = (o) => (o.live ? 1 : o.dim ?? 0.5);
 const fillPoly = (g, V, pts, fill) => {
   const sp = projPoly(V.cam, V.basis, pts, V.W, V.H);
   if (!sp) return;
@@ -89,25 +103,25 @@ const fillPoly = (g, V, pts, fill) => {
 
 // What the camera sees, lying under the figures: the floor it covers and a light wash on the cone with the frame at its far end.
 export function drawConeWash(g, V, cam, o) {
-  const k = fade(o), { at } = frameAt(cam, o.aspect);
+  const k = fade(o), { at } = frameAt(cam, o.aspect), w = o.live && o.multi ? 1.8 : 1;   // among several cameras the live one's floor is the strongest
   g.save();
   const foot = floorFootprint(cam, o.aspect, o.far);
   const sp = foot && projPoly(V.cam, V.basis, foot.map((p) => [p[0], 0.003, p[2]]), V.W, V.H);
   if (sp) {
     g.beginPath(); sp.forEach((p, i) => (i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1]))); g.closePath();
-    g.fillStyle = rgba(o.rgb, 0.12 * k); g.fill();
+    g.fillStyle = rgba(o.rgb, 0.12 * k * w); g.fill();
     g.strokeStyle = rgba(o.rgb, 0.55 * k); g.lineWidth = 1.2 * o.px; g.setLineDash([5 * o.px, 4 * o.px]); g.stroke();
   }
   const far = CORNERS.map(([sx, sy]) => at(o.far, sx, sy));
-  for (let i = 0; i < 4; i++) fillPoly(g, V, [cam.pos, far[i], far[(i + 1) % 4]], rgba(o.rgb, 0.045 * k));
-  fillPoly(g, V, far, rgba(o.rgb, 0.08 * k));
+  for (let i = 0; i < 4; i++) fillPoly(g, V, [cam.pos, far[i], far[(i + 1) % 4]], rgba(o.rgb, 0.045 * k * w));
+  fillPoly(g, V, far, rgba(o.rgb, 0.08 * k * w));
   g.restore();
 }
 
 // The path over the shot: the camera's position as a line with an arrowhead, a fainter dotted line for where it looks, a diamond and
 // a frame label on every key, and a faint aim line from each key to what it looks at.
 export function drawTrail(g, V, c, o) {
-  const pts = sampled(c, o.duration), first = pts[0];
+  const pts = sampled(c, o.duration, o.first || 0), first = pts[0];
   const roams = pts.some((p) => v3.len(v3.sub(p.pos, first.pos)) > 0.01), aims = pts.some((p) => v3.len(v3.sub(p.target, first.target)) > 0.01);
   if (!roams && !aims && c.keys.length < 2) return;
   const k = fade(o), px = o.px;
@@ -153,8 +167,9 @@ export function drawTrail(g, V, c, o) {
     g.fillStyle = rgba(o.rgb, k); g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 1.2 * px; g.stroke();
     if (c.keys.length > 1) {
       const tx = p[0] + r + 3 * px, ty = p[1] - 7 * px;
-      g.lineWidth = 3 * px; g.strokeStyle = o.halo; g.strokeText(`f${key.f}`, tx, ty);
-      g.fillStyle = o.color; g.fillText(`f${key.f}`, tx, ty);
+      const text = `f${key.f + (o.offset || 0)}`;
+      g.lineWidth = 3 * px; g.strokeStyle = o.halo; g.strokeText(text, tx, ty);
+      g.fillStyle = o.color; g.fillText(text, tx, ty);
     }
   }
   g.restore();
@@ -182,10 +197,16 @@ export function drawCone(g, V, cam, o) {
   const far = CORNERS.map(([sx, sy]) => at(o.far, sx, sy)), gate = CORNERS.map(([sx, sy]) => at(near, sx, sy));
   const line = (a, c2) => { const s = projSeg(V.cam, V.basis, a, c2, V.W, V.H); if (s) { g.moveTo(s[0][0], s[0][1]); g.lineTo(s[1][0], s[1][1]); } };
   g.save(); g.lineJoin = 'round'; g.lineCap = 'round';
-  g.strokeStyle = rgba(o.rgb, 0.9 * k); g.lineWidth = 1.4 * px; g.beginPath();
+  if (o.selected) {   // the picked camera: a soft band of its color under its lines
+    g.strokeStyle = rgba(o.rgb, 0.3 * k); g.lineWidth = 6 * px; g.beginPath();
+    far.forEach((p, i) => { line(cam.pos, p); line(p, far[(i + 1) % 4]); });
+    gate.forEach((p, i) => line(p, gate[(i + 1) % 4]));
+    g.stroke();
+  }
+  g.strokeStyle = rgba(o.rgb, 0.9 * k); g.lineWidth = (o.selected ? 2 : 1.4) * px; g.beginPath();
   far.forEach((p, i) => { line(cam.pos, p); line(p, far[(i + 1) % 4]); });
   g.stroke();
-  g.lineWidth = 1.7 * px; g.beginPath();
+  g.lineWidth = (o.selected ? 2.3 : 1.7) * px; g.beginPath();
   gate.forEach((p, i) => line(p, gate[(i + 1) % 4]));
   g.stroke();
   fillPoly(g, V, [at(near, -0.22, 1.08), at(near, 0.22, 1.08), at(near, 0, 1.36)], rgba(o.rgb, 0.95 * k));

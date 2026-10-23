@@ -1,8 +1,45 @@
-// Inspector sections for staging: the 3D staging camera and the layout blocks.
+// Inspector sections for staging: the cameras of a scene, the 3D staging camera and the layout blocks.
 import { el } from './ui.js';
 import { rigDef } from './rig3d.js';
 import { FRAMINGS, SHAPE_DEFAULT, SHAPE_LABEL, framing } from './viewport-data.js';
 import { button, confirmBox, fmt, numField, section, sliderField } from './viewport-ui.js';
+import * as SC from './scene-cams.js';
+
+// The scene's cameras as a list: which one is live at the playhead (by the cut list), which one is picked, and the way into scenes for
+// a shot that is not in one yet. Click a camera to work on it (Look through, Set camera from view and the timeline's camera row follow).
+export function camerasSection(H) {
+  const note = el('div', { class: 'rg-sub' });
+  const list = el('div', { class: 'rg-cams' });
+  const make = button('Make this a scene…', { ico: 'camera', cls: 'primary', title: 'Turn this shot into a scene so that several cameras can film its action. Nothing is redrawn or lost: this shot becomes the first cut of the scene.', onclick: () => H.ctx.sceneOps.makeScene() });
+  const add = button('Camera from this view', { ico: 'plus', title: 'Add a camera at the angle you are looking from now (in Look through, where that camera is)', onclick: () => H.addCamera() });
+  const body = el('div', { class: 'rg-stack' }, note, list, el('div', { class: 'rg-row wrap' }, make, add));
+  let sig = '';
+  const d = section('cameras', 'Cameras', body, { hint: 'The cameras that film this shot’s action, and which one is live' });
+  const count = el('span', { class: 'rg-sec-count' });
+  d.querySelector('summary').append(count);
+  return {
+    el: d,
+    update() {
+      const cams = H.cameras(), scene = H.scene, n = cams.length;
+      make.hidden = !!scene || !!H.shot?.scene;   // (a shot in a scene whose document is still loading is not offered to be made one)
+      count.textContent = scene ? String(n) : '';
+      note.textContent = scene
+        ? 'Every camera films the same action. The one marked live is on at the playhead, by the Cuts row of the timeline. Click a camera to work on it; click it again, or double-click it here, to look through it.'
+        : 'This shot has one camera. In a scene, several cameras film the same action from different directions and you cut between them: the action is staged once, each shot is a stretch of it through one camera.';
+      const s = JSON.stringify(cams.map((c) => [c.id, c.name, c.live, c.selected, c.own, c.keys.length]));   // (the list is rebuilt only when this changes, not at every frame)
+      if (s === sig) return;
+      sig = s;
+      list.replaceChildren(...cams.map((c) => el('div', { class: `rg-cam${c.selected ? ' on' : ''}`, role: 'button', tabindex: '0', title: `${c.name}: click to work on it, double-click to look through it`,
+        onclick: () => H.pickCamera(c.id), ondblclick: () => H.lookThrough(c.id), onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); H.pickCamera(c.id); } } },
+      el('i', { style: { background: `var(--cam-${c.index % 8})` } }),
+      el('span', { class: 'rg-cam-name' }, c.name),
+      c.live ? el('b', { class: 'rg-cam-live', title: 'On at the playhead, by the cut list' }, 'live') : null,
+      c.own ? el('em', { title: 'The camera this shot’s drawings are made from' }, 'this shot') : null,
+      el('em', {}, `${c.keys.length} key${c.keys.length === 1 ? '' : 's'}`),
+      el('button', { type: 'button', class: 'rg-cam-x', title: 'Rename this camera', 'aria-label': `Rename ${c.name}`, onclick: (e) => { e.stopPropagation(); H.ctx.sceneOps.renameCamera(c.id); } }, 'Rename'))));
+    },
+  };
+}
 
 export function cameraSection(H) {
   const status = el('div', { class: 'rg-status' });
@@ -44,25 +81,33 @@ export function cameraSection(H) {
   } }));
   const del = button('Delete camera key here', { ico: 'trash', cls: 'danger', onclick: async () => {
     const f = H.frame;
-    if (await confirmBox(H.ctx, 'Delete camera key?', `Remove the staging camera key at frame ${f}? The camera will move smoothly between its other keys instead.`)) H.act.deleteCameraKey(f);
+    const scene = H.scene, cam = scene ? SC.cameraOf(scene, H.ctx.activeCameraId()) : null;
+    if (await confirmBox(H.ctx, 'Delete camera key?', `Remove ${cam ? `${cam.name}’s` : 'the staging camera'} key at ${cam ? `scene frame ${f + SC.sceneStart(H.shot)}` : `frame ${f}`}? The camera will move smoothly between its other keys instead.`)) H.act.deleteCameraKey(f);
   } });
   const body = el('div', { class: 'rg-stack' }, status, readout, fov.el, roll.el, followRow,
     setFromView,
     el('div', { class: 'rg-field' }, el('span', {}, 'Quick framing of the selected character'), el('div', { class: 'rg-row' }, frameBtns)),
     del);
+  const sec = section('camera', 'Staging camera', body, { hint: 'The 3D camera the pose guides (and so the drawings) are drawn from' });
+  const titleEl = sec.querySelector('.rg-sec-title');
   return {
-    el: section('camera', 'Staging camera', body, { hint: 'The 3D camera the pose guides (and so the drawings) are drawn from' }),
+    el: sec,
     update() {
       const s = H.shot;
       if (!s) return;
+      // In a scene this section works on the picked camera (the shot's own until another is picked); its keys are shown by scene frame.
+      const scene = H.scene, named = scene ? SC.cameraOf(scene, H.ctx.activeCameraId()) : null, start = scene ? SC.sceneStart(s) : 0;
+      const title = named ? `Camera: ${named.name}` : 'Staging camera';
+      if (titleEl.textContent !== title) titleEl.textContent = title;
       const keys = s.camera3d?.keys || [];
       const key = keys.find((k) => k.f === H.frame);
       const prev = [...keys].reverse().find((k) => k.f < H.frame), next = keys.find((k) => k.f > H.frame);
-      const sk = JSON.stringify([!!key, keys.length, prev?.f, next?.f, key ? H.frame : null]);
+      const sk = JSON.stringify([!!key, keys.length, prev?.f, next?.f, key ? H.frame : null, named?.name, start]);
       if (sk !== shown) {
         shown = sk;
-        status.replaceChildren(el('b', {}, key ? `◆ Camera key at frame ${H.frame}` : '◇ In between camera keys'),
-          el('span', { class: 'rg-muted' }, key ? ` · ${keys.length} key${keys.length === 1 ? '' : 's'} in this shot` : prev && next ? ` · frames ${prev.f} → ${next.f}` : ' · holds its nearest key'));
+        const at = (f) => (named ? `scene frame ${f + start}` : `frame ${f}`);
+        status.replaceChildren(el('b', {}, key ? `◆ ${named ? `${named.name} key` : 'Camera key'} at ${at(H.frame)}` : `◇ In between ${named ? `${named.name}’s ` : 'camera '}keys`),
+          el('span', { class: 'rg-muted' }, key ? ` · ${keys.length} key${keys.length === 1 ? '' : 's'} in this ${named ? 'scene' : 'shot'}` : prev && next ? ` · ${named ? 'scene ' : ''}frames ${prev.f + start} → ${next.f + start}` : ' · holds its nearest key'));
       }
       const cam = H.effectiveCamera();
       const p = (v) => v.map((c) => fmt(c, 2)).join(', ');

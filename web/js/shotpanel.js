@@ -5,6 +5,7 @@ import { cameraValues } from './compositor.js';
 import { section, row, note, btn, iconBtn, numInput, textInput, selectInput, fmt, EASE_OPTIONS, timeLabel } from './shotpanel-ui.js';
 import { layerInspector } from './shotpanel-layer.js';
 import { createExports } from './shotpanel-export.js';
+import { sceneSection } from './shotpanel-scene.js';
 
 const KIND_TAG = { background: 'BG', cel: 'CEL', vector: 'VEC', image: 'IMG', guide: 'GUIDE' };
 const CAM_FIELDS = [
@@ -60,6 +61,9 @@ export function mount(container, ctx) {
     const frames = numInput({ key: 'shot-frames', value: shot.duration, step: 1, min: 1, title: 'Length in frames', width: '58px', onCommit: (v) => patch({ duration: Math.max(1, Math.round(v)) }) });
     secs.addEventListener('input', () => { frames.value = Math.max(1, Math.round((parseFloat(secs.value) || 0) * fps)); });
     frames.addEventListener('input', () => { secs.value = fmt((parseFloat(frames.value) || 0) / fps); });
+    // A cut of a scene is as long as its cut: the length is changed by moving the cut point (the studio would refuse it here).
+    const cut = !!shot.scene;
+    if (cut) { secs.disabled = frames.disabled = true; secs.title = frames.title = 'This shot is a cut of a scene, so its length is the length of its cut. Move the cut point on the timeline’s Cuts row to change it'; }
     const trans = (which) => {
       const t = shot[which] || { type: 'cut', frames: 0 };
       const n = numInput({ key: `${which}-f`, value: t.frames, step: 1, min: 0, width: '56px', title: 'Frames the fade lasts', onCommit: (v) => patch({ [which]: { type: t.type, frames: Math.max(0, Math.round(v)) } }) });
@@ -70,7 +74,7 @@ export function mount(container, ctx) {
       row('Name', '', textInput({ key: 'shot-name', value: shot.name, onCommit: (v) => { if (v.trim()) patch({ name: v.trim() }); } })),
       el('label', { class: 'sp-block' }, el('span', { class: 'sp-bl' }, 'What happens', el('small', {}, 'in plain words — used when drawing frames')),
         textInput({ tag: 'textarea', key: 'shot-action', value: shot.action, rows: 3, placeholder: 'e.g. Bob walks in from the left, spots the door and stops.', onCommit: (v) => patch({ action: v }) })),
-      row('Length', 'How long the shot runs', secs, 's =', frames, 'frames'),
+      row('Length', cut ? 'The length of its cut: move the cut point on the timeline' : 'How long the shot runs', secs, 's =', frames, 'frames'),
       row('Frame rate', 'Frames per second. Changing it keeps the frame count, so keys and drawings stay put.',
         numInput({ key: 'shot-fps', value: fps, step: 1, min: 1, max: 120, width: '64px', onCommit: (v) => patch({ fps: Math.max(1, Math.round(v)) }) }), `fps · ${timeLabel(shot.duration, fps)}`),
       row('Environment', 'The place this shot happens (from the library) — guides the painted background',
@@ -215,7 +219,7 @@ export function mount(container, ctx) {
       root.replaceChildren(el('div', { class: 'empty' }, ctx.state.project ? 'This project has no shots yet. Use + Shot above, or ask the director to stage one.' : 'No shot to inspect yet. Ask the director to start a project, or use + Project above.'));
       return;
     }
-    root.replaceChildren(shotSection(), castSection(), layersSection(), layerInspector(kit), cameraSection());
+    root.replaceChildren(shotSection(), sceneSection(kit), castSection(), layersSection(), layerInspector(kit), cameraSection());
   }
 
   // Rebuild only when the data behind the panel changed, keep the scroll position and the field being edited.
@@ -223,7 +227,8 @@ export function mount(container, ctx) {
     if (pointerDown) { deferred = true; return; }
     const s = ctx.state, sel = s.selection;
     const sig = JSON.stringify([s.shot, sel.layerId, sel.castId, (s.assets || []).map((a) => [a.id, a.name, a.kind, a.views && Object.values(a.views).every((v) => v.approved)]),
-      (s.drawings || []).map((d) => [d.layer_id, d.frame, !!d.blob, d.status]), !!s.project]);
+      (s.drawings || []).map((d) => [d.layer_id, d.frame, !!d.blob, d.status]), !!s.project,
+      s.scene && [s.scene.id, s.scene.name, s.scene.cuts, s.scene.cameras.map((c) => c.name), s.scene.aside]]);
     if (sig === lastSig) { liveUpdate(); return; }
     lastSig = sig;
     const a = document.activeElement;
@@ -257,6 +262,7 @@ export function mount(container, ctx) {
   window.addEventListener('blur', release);
 
   ctx.on('shot', render);
+  ctx.on('scene', render);
   ctx.on('assets', render);
   ctx.on('drawings', render);
   ctx.on('project', render);

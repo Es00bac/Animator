@@ -1,7 +1,11 @@
 // Timeline / x-sheet footer: transport, ruler, camera rows and one row per layer. Rows are painted on a
 // single canvas (timeline-draw.js); the row headers are ordinary buttons so they stay accessible.
+// A shot that belongs to a scene gets a Cuts row above the rest (timeline-cuts.js) and the scene's own frame axis: this shot's rows sit
+// where the shot is in the scene, and the playhead can cross into the other shots.
 import { el } from './ui.js';
+import * as SC from './scene-cams.js';
 import { createTimelineActions, legendNode } from './timeline-actions.js';
+import { cutHereMenu, cutMenu } from './timeline-cuts.js';
 import { drawTimeline, readTheme } from './timeline-draw.js';
 import { jobAt } from './timeline-frames.js';
 import { icon } from './timeline-icons.js';
@@ -20,15 +24,19 @@ export function mount(container, ctx) {
   let M = buildModel({ shot: null });
   const S = {
     geo, frame: 0, fps: 24, notes: [], noteHits: [], hover: null, selectedNote: null,
+    cutDrag: null,   // a cut point being moved on the Cuts row: {index, to, from}
     get M() { return M; },
     isSelected: (r) => !!r.layer && (ctx.state.selection.layerId === r.id || (!ctx.state.selection.layerId && !!r.cast && r.cast.id === ctx.state.selection.castId)),
   };
   let loop = load('loop', true), autoFit = true, theme = null, raf = 0, animTimer = 0, scrub = null, dpr = 1;
+  ctx.state.loop = loop;
 
   // Transport -------------------------------------------------------------------------------------------
   const tbtn = (name, title, onclick, cls = '') => el('button', { type: 'button', class: `tl-btn ${cls}`.trim(), title, 'aria-label': title, onclick, onmousedown: (e) => e.preventDefault() }, icon(name));
   const playBtn = tbtn('play', 'Play (Space)', () => togglePlay(), 'play');
-  const loopBtn = tbtn('loop', 'Loop playback', () => { loop = !loop; save('loop', loop); syncTransport(); }, 'toggle');
+  const loopBtn = tbtn('loop', 'Loop playback', () => { loop = !loop; ctx.state.loop = loop; save('loop', loop); syncTransport(); }, 'toggle');
+  // A scene: play the whole of it through its cuts, switching cameras (and shots) where the edit does.
+  const sceneBtn = el('button', { type: 'button', class: 'tl-btn tl-scene', hidden: true, onclick: () => playScene(), onmousedown: (e) => e.preventDefault() }, icon('scene'), el('span', {}, 'Play scene'));
   const timecode = el('div', { class: 'tl-time', title: 'Frame · seconds into the shot / shot length @ frames per second' });
   const selBox = el('div', { class: 'tl-sel' });
   const zoomOut = tbtn('minus', 'Zoom out (Ctrl + wheel)', () => zoomBy(1 / 1.4));
@@ -43,7 +51,7 @@ export function mount(container, ctx) {
       playBtn,
       tbtn('next', 'Forward one frame (→ or .)', () => step(1)),
       tbtn('last', 'Jump to the last frame (End)', () => ctx.setFrame(1e9)),
-      loopBtn),
+      loopBtn, sceneBtn),
     timecode, selBox, el('span', { class: 'tl-spacer' }), legendBtn, el('div', { class: 'tl-zoom' }, zoomOut, zoomIn, zoomFit));
 
   // Layout -------------------------------------------------------------------------------------------------
@@ -58,6 +66,7 @@ export function mount(container, ctx) {
   side.style.width = `${HEAD_W}px`;
   container.replaceChildren(el('div', { class: 'tl-root' }, bar, main));
   const g = canvas.getContext('2d');
+  ctx.timeline = { geo, state: S, canvas, get model() { return M; } };   // handy for debugging in the console
 
   // The selected range of frames (shift-drag) and the floating "Note on frames A–B" action that belongs to it.
   const rangeAct = createRangeAction(ctx, S, side, () => openRangeNote(), () => range.clear());
@@ -77,6 +86,7 @@ export function mount(container, ctx) {
     S.notes = ctx.state.notes || [];
     S.fps = shot?.fps || 24;
     geo.duration = shot?.duration || 0;
+    geo.origin = M.origin || 0; geo.total = M.scene ? M.span : 0;   // a scene's shot: the axis is the scene's, this shot starts at origin
     if (S.shotId !== shot?.id) { S.shotId = shot?.id; range.clear(); } else range.fit();
     main.classList.toggle('none', !shot);
     buildHeads();
@@ -162,10 +172,20 @@ export function mount(container, ctx) {
 
   function rowHeader(row) {
     const style = { height: `${row.h}px` };
+    if (row.type === 'cuts') {
+      const sc = row.scene, n = row.cuts.length;
+      return el('div', { class: 'tl-head cuts', style, title: 'The edit of this scene: which camera is live when. Each stretch of colour is one cut, and each cut is a shot filmed by one camera. Drag the edge between two cuts to move the cut point; click a cut to choose another camera for it; “Cut here” cuts at the playhead.' },
+        el('span', { class: 'tl-kind' }, icon('cuts', 15)),
+        el('span', { class: 'tl-text' }, el('span', { class: 'tl-name' }, 'Cuts'), el('em', { class: 'tl-sub' }, `${n} cut${n === 1 ? '' : 's'} · ${sc.cameras.length} camera${sc.cameras.length === 1 ? '' : 's'}`)),
+        el('button', { type: 'button', class: 'tl-cut', title: 'Cut to another camera at the playhead: from there on, the camera you choose films the scene',
+          onmouseenter: (e) => { e.currentTarget.title = `Cut to another camera at the playhead (scene frame ${ctx.sceneNow()}): from there on, the camera you choose films the scene, to the end of this cut`; },
+          onclick: (e) => { e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(); cutHereMenu(ctx, theme || readTheme(canvas), r.left, r.bottom + 4); } }, icon('cut', 14), 'Cut here'));
+    }
     if (row.type === 'cam2d' || row.type === 'cam3d') {
-      const is3 = row.type === 'cam3d';
-      return el('div', { class: `tl-head cam ${is3 ? 'c3' : 'c2'}`, style, title: is3 ? 'Staging camera (3D): the viewpoint the pose guides, and so the drawings, are made from' : 'Camera move (2D): pans, zooms and roll applied over the finished layers' },
-        el('span', { class: 'tl-kind' }, icon(is3 ? 'camera' : 'move', 15)), el('span', { class: 'tl-name' }, is3 ? 'Staging camera' : 'Camera move'), el('em', { class: 'tl-sub' }, is3 ? '3D' : '2D'));
+      const is3 = row.type === 'cam3d', cam = is3 ? row.camera : null;
+      const title = is3 ? (cam ? `${cam.name}: the camera being worked on (picked in Rig & staging). Its keys over the whole scene are shown; the pose guides, and so the drawings of ${cam.own ? 'this shot' : 'the shots cut from it'}, are made from it` : 'Staging camera (3D): the viewpoint the pose guides, and so the drawings, are made from') : 'Camera move (2D): pans, zooms and roll applied over the finished layers';
+      return el('div', { class: `tl-head cam ${is3 ? 'c3' : 'c2'}`, style, title },
+        el('span', { class: 'tl-kind', style: cam ? { color: `var(--cam-${cam.index % 8})` } : null }, icon(is3 ? 'camera' : 'move', 15)), el('span', { class: 'tl-name' }, is3 ? (cam ? cam.name : 'Staging camera') : 'Camera move'), el('em', { class: 'tl-sub' }, is3 ? (cam ? (cam.own ? 'this shot’s camera' : 'picked camera') : '3D') : '2D'));
     }
     const l = row.layer, hidden = l.visible === false, cel = row.type === 'cel';
     const sub = cel ? `${row.counts.approved} of ${row.counts.total} approved` : (KIND_LABEL[l.kind] || l.kind);
@@ -223,22 +243,52 @@ export function mount(container, ctx) {
     playBtn.title = s.playing ? 'Pause (Space)' : 'Play (Space)';
     playBtn.classList.toggle('on', !!s.playing);
     loopBtn.classList.toggle('on', loop); loopBtn.setAttribute('aria-pressed', String(loop));
-    timecode.textContent = shot ? `f ${s.frame} · ${(s.frame / fps).toFixed(2)} s / ${(shot.duration / fps).toFixed(2)} s @ ${fps} fps` : 'No shot';
+    const sc = ctx.sceneDoc(), playingScene = !!(s.playing && s.scenePlay);
+    if (!s.playing && s.scenePlay) ctx.scenePlayer.stop();   // something else stopped playback: the scene player lets go of what it loaded
+    sceneBtn.hidden = !sc;
+    sceneBtn.classList.toggle('on', playingScene);
+    sceneBtn.querySelector('span').textContent = playingScene ? 'Stop scene' : 'Play scene';
+    sceneBtn.title = playingScene ? 'Stop playing the scene' : 'Play the whole scene through its cuts, switching cameras where you cut, from the playhead. The live camera shows in the picture and in Rig & staging';
+    timecode.title = sc ? 'Scene frame · seconds into the scene / scene length, then the open shot’s own frame @ frames per second' : 'Frame · seconds into the shot / shot length @ frames per second';
+    if (!shot) timecode.textContent = 'No shot';
+    else if (sc) timecode.textContent = `scene f ${s.frame + geo.origin} · ${((s.frame + geo.origin) / fps).toFixed(2)} s / ${(sc.duration / fps).toFixed(2)} s · shot f ${s.frame} @ ${fps} fps`;
+    else timecode.textContent = `f ${s.frame} · ${(s.frame / fps).toFixed(2)} s / ${(shot.duration / fps).toFixed(2)} s @ ${fps} fps`;
   }
   function togglePlay() {
     const s = ctx.state;
     if (!s.shot) return;
+    if (s.scenePlay && s.playing) { ctx.scenePlayer.stop(); syncTransport(); return; }   // Space pauses a scene being played too
+    s.scenePlay = false;
     if (!s.playing && s.frame >= s.shot.duration - 1) ctx.setFrame(0);
     s.playing = !s.playing;
     ctx.emit('playing', s.playing);
     syncTransport();
   }
+  async function playScene() {
+    const s = ctx.state;
+    if (s.scenePlay && s.playing) { ctx.scenePlayer.stop(); syncTransport(); return; }
+    if (s.playing) { s.playing = false; ctx.emit('playing', false); }
+    closeMenu(); hideTip();
+    sceneBtn.disabled = true;
+    await ctx.scenePlayer.start();   // loads every shot of the scene first, so the cuts switch pictures at once
+    sceneBtn.disabled = false;
+    syncTransport();
+  }
   const step = (n) => { ctx.state.playing = false; ctx.setFrame(ctx.state.frame + n); syncTransport(); };
 
+  // Keep the playhead in view (frames are the shot's own; the axis is the scene's).
   function ensureVisible(f) {
     if (scrub || !geo.viewW) return;
     const x = geo.x(f);
-    if (x < 24 || x + geo.ppf > geo.viewW - 24) scroller.scrollLeft = Math.max(0, PAD + f * geo.ppf - geo.viewW * 0.25);
+    if (x < 24 || x + geo.ppf > geo.viewW - 24) scroller.scrollLeft = Math.max(0, PAD + (f + geo.origin) * geo.ppf - geo.viewW * 0.25);
+  }
+  // The playhead to wherever the pointer is: in this shot, or (in a scene) across a cut, into the shot that holds that stretch.
+  function scrubTo(x) {
+    if (M.scene) {
+      const sf = Math.max(0, Math.min(geo.span - 1, geo.axisAt(x)));
+      if (sf - geo.origin >= 0 && sf - geo.origin < geo.duration) ctx.setFrame(sf - geo.origin);
+      else ctx.sceneOps.gotoSceneFrame(sf);
+    } else ctx.setFrame(geo.clampFrame(geo.frameAt(x)));
   }
 
   // Pointer interaction on the canvas ------------------------------------------------------------------------------
@@ -259,9 +309,16 @@ export function mount(container, ctx) {
     if (hit.area === 'ruler' && hit.note) { openNote(hit.note); if (hit.notePin) return; }   // a note's band selects it and still moves the playhead
     if (hit.area === 'row') {
       selectRow(hit.row);
+      // The Cuts row: the edge between two cuts moves; a click on a cut (not a drag) opens the menu of cameras for it, on release.
+      if (hit.row.type === 'cuts' && hit.edge) {
+        S.cutDrag = { index: hit.edge.index, to: hit.edge.at, from: hit.edge.at };
+        canvas.setPointerCapture(e.pointerId); hideTip(); draw();
+        return;
+      }
+      cutClick = hit.row.type === 'cuts' && hit.cut ? { index: hit.cut.index, x, y, cx: e.clientX, cy: e.clientY, moved: false } : null;
       if (hit.diamond) {
         if (e.altKey) { act.deleteKey(hit.diamond, hit.row); return; }
-        ctx.state.playing = false; ctx.setFrame(hit.diamond.f); syncTransport(); return;
+        ctx.state.playing = false; jumpTo(hit.diamond.f); syncTransport(); return;
       }
       const job = hit.strip && hit.strip.job_id;   // a cell of the frame strip: its frame, and the job behind it
       if (job && ctx.state.selection.jobId !== job) ctx.select('jobId', job);
@@ -269,30 +326,46 @@ export function mount(container, ctx) {
     ctx.state.playing = false;
     scrub = { id: e.pointerId };
     canvas.setPointerCapture(e.pointerId);
-    ctx.setFrame(geo.clampFrame(geo.frameAt(x)));
+    scrubTo(x);
     syncTransport();
   });
+  let cutClick = null;
+  // A shot frame: here, or (in a scene) in whichever shot holds it.
+  const jumpTo = (f) => { if (M.scene && (f < 0 || f >= geo.duration)) ctx.sceneOps.gotoSceneFrame(f + geo.origin); else ctx.setFrame(f); };
 
   canvas.addEventListener('pointermove', (e) => {
     const [x, y] = local(e);
     if (range.dragging() && !e.buttons) { range.up(); return; }   // the button was let go where no pointerup reached us
+    if (S.cutDrag) {   // a cut point follows the pointer, one frame at a time; nothing is sent until it is let go
+      if (x < 30) scroller.scrollLeft -= 14; else if (x > geo.viewW - 30) scroller.scrollLeft += 14;
+      const to = Math.round((x + geo.scrollX - PAD) / geo.ppf);
+      if (to !== S.cutDrag.to) { S.cutDrag.to = to; draw(); }
+      return;
+    }
+    if (cutClick && Math.hypot(x - cutClick.x, y - cutClick.y) > 4) cutClick.moved = true;
     if (range.dragging() || scrub) {
       if (x < 30) scroller.scrollLeft -= 14; else if (x > geo.viewW - 30) scroller.scrollLeft += 14;
-      const f = geo.clampFrame(geo.frameAt(x));
-      if (scrub) ctx.setFrame(f); else range.move(f);
+      if (scrub) scrubTo(x); else range.move(geo.clampFrame(geo.frameAt(x)));
       return;
     }
     const hit = hitTest(M, geo, x, y, S.noteHits);
-    const key = JSON.stringify([hit.area, hit.row?.id, hit.frame, hit.diamond && [hit.diamond.kind, hit.diamond.f], hit.drawing?.id, hit.note, !!hit.strip]);
+    const key = JSON.stringify([hit.area, hit.row?.id, hit.frame, hit.diamond && [hit.diamond.kind, hit.diamond.f], hit.drawing?.id, hit.note, !!hit.strip, hit.cut?.index, hit.edge?.index, hit.gap]);
     if (key !== S.hoverKey) {
       S.hoverKey = key;
-      S.hover = hit.area === 'row' ? { row: hit.row, frame: hit.frame, diamond: hit.diamond, drawing: hit.drawing, strip: !!hit.strip, cx: hit.diamond ? geo.cx(hit.diamond.f) : 0 } : null;
+      S.hover = hit.area === 'row' ? { row: hit.row, frame: hit.frame, diamond: hit.diamond, drawing: hit.drawing, strip: !!hit.strip, cx: hit.diamond ? geo.cx(hit.diamond.f) : 0, cut: hit.cut, edge: hit.edge, gap: hit.gap } : null;
       draw();
     }
-    canvas.style.cursor = e.shiftKey && (hit.area === 'ruler' || hit.area === 'row') ? 'crosshair' : hit.diamond || hit.note ? 'pointer' : 'default';
+    canvas.style.cursor = e.shiftKey && (hit.area === 'ruler' || hit.area === 'row') ? 'crosshair' : hit.edge ? 'ew-resize' : hit.diamond || hit.note || hit.cut ? 'pointer' : 'default';
     showTip(describe(hit, M, ctx.state), e.clientX, e.clientY);
   });
-  const endScrub = () => { scrub = null; range.up(); };
+  const endScrub = (e) => {
+    if (S.cutDrag) {
+      const d = S.cutDrag;
+      S.cutDrag = null; draw();
+      if (e?.type === 'pointerup' && d.to !== d.from) ctx.sceneOps.moveCut(d.index, d.to);
+    } else if (cutClick && !cutClick.moved && e?.type === 'pointerup') cutMenu(ctx, theme || readTheme(canvas), cutClick.index, cutClick.cx, cutClick.cy);
+    cutClick = null; scrub = null; range.up();
+  };
   canvas.addEventListener('pointerup', endScrub);
   canvas.addEventListener('pointercancel', endScrub);
   canvas.addEventListener('pointerleave', () => { hideTip(); if (S.hover) { S.hover = null; S.hoverKey = ''; draw(); } });
@@ -307,6 +380,7 @@ export function mount(container, ctx) {
     const [x, y] = local(e);
     const hit = hitTest(M, geo, x, y, S.noteHits);
     if (hit.area !== 'row') return;
+    if (hit.row.type === 'cuts') { if (hit.cut) cutMenu(ctx, theme || readTheme(canvas), hit.cut.index, e.clientX, e.clientY); return; }
     selectRow(hit.row);
     if (!hit.outside) { ctx.state.playing = false; ctx.setFrame(hit.frame); }
     const items = layerItems(hit.row);
@@ -333,6 +407,7 @@ export function mount(container, ctx) {
     else if (e.key === 'ArrowRight' || e.key === '.' || e.key === '>') step(big);
     else if (e.key === 'Home') ctx.setFrame(0);
     else if (e.key === 'End') ctx.setFrame(1e9);
+    else if (e.key === 'Escape' && S.cutDrag) { S.cutDrag = null; draw(); }   // let go of a cut point: it stays where it was
     else if (e.key === 'Escape' && S.range) range.clear();
     else return;
     e.preventDefault();
@@ -343,10 +418,11 @@ export function mount(container, ctx) {
   ctx.on('frame', (f) => {
     range.follow(f);
     syncTransport(); syncSelection(); draw();
-    if (ctx.state.playing && !loop && f >= (ctx.state.shot?.duration || 1) - 1) { ctx.state.playing = false; ctx.emit('playing', false); syncTransport(); }
+    if (ctx.state.playing && !ctx.state.scenePlay && !loop && f >= (ctx.state.shot?.duration || 1) - 1) { ctx.state.playing = false; ctx.emit('playing', false); syncTransport(); }
     ensureVisible(f);
   });
   ctx.on('shot', rebuild);
+  ctx.on('scene', rebuild);   // the cuts or a camera's keys changed
   ctx.on('drawings', rebuild);
   ctx.on('jobs', rebuild);
   ctx.on('frames', () => {   // only the strips changed: no need to rebuild the row headers
@@ -354,7 +430,7 @@ export function mount(container, ctx) {
     keepAnimating(); draw();
   });
   ctx.on('notes', () => { S.notes = ctx.state.notes || []; draw(); });
-  ctx.on('select', () => { buildHeads(); syncSelection(); draw(); });
+  ctx.on('select', ({ kind } = {}) => { if (kind === 'cameraId') { rebuild(); return; } buildHeads(); syncSelection(); draw(); });   // another camera picked: the camera row holds its keys
   ctx.on('tab', draw);
   setInterval(() => { if (!document.hidden) syncTransport(); }, 400);   // another module may start or stop playback
   matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => { theme = null; draw(); });

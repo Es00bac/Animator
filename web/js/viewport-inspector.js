@@ -5,7 +5,7 @@ import { el } from './ui.js';
 import { evaluatePose, rigDef } from './rig3d.js';
 import { EASE_LABEL, JOINT_GROUPS, JOINT_LABEL, PRESET_GROUPS, axisInfo, keyState, nice } from './viewport-data.js';
 import { button, confirmBox, icon, numField, section, sliderField } from './viewport-ui.js';
-import { blocksSection, cameraSection } from './viewport-stage.js';
+import { blocksSection, cameraSection, camerasSection } from './viewport-stage.js';
 
 function characterSection(H) {
   const pick = el('select', { class: 'rg-full', title: 'The character you are posing' });
@@ -175,7 +175,7 @@ function positionSection(H) {
 }
 
 export function mountInspector(root, H) {
-  const sections = [characterSection(H), presetSection(H), jointSection(H), positionSection(H), cameraSection(H), blocksSection(H)];
+  const sections = [characterSection(H), presetSection(H), jointSection(H), positionSection(H), camerasSection(H), cameraSection(H), blocksSection(H)];
   const title = el('b', {}), line1 = el('p', {}), line2 = el('p', {});
   const none = el('div', { class: 'rg-nocast' }, title, line1, line2);
   let mode = '';

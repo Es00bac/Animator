@@ -20,13 +20,15 @@ export function closeMenu() {
   if (menuOff) { menuOff(); menuOff = null; }
 }
 
-// items: [{label, hint, run, disabled}] or {sep: true}
+// items: [{label, hint, run, disabled, color}], {sep: true} or {note: 'text'} (a paragraph that explains the choices below it). color puts
+// a dot of that colour before the label (the cameras of a scene).
 export function showMenu(items, x, y, title) {
   closeMenu(); hideTip();
   menu = el('div', { class: 'tl-menu', role: 'menu' },
     title ? el('div', { class: 'tl-menu-title' }, title) : null,
-    items.map((it) => (it.sep ? el('div', { class: 'tl-menu-sep' }) : el('button', { type: 'button', class: 'tl-menu-item', role: 'menuitem', disabled: !!it.disabled, onclick: () => { closeMenu(); it.run?.(); } },
-      el('span', {}, it.label), it.hint ? el('em', {}, it.hint) : null))));
+    items.map((it) => (it.sep ? el('div', { class: 'tl-menu-sep' }) : it.note ? el('div', { class: 'tl-menu-note' }, it.note)
+      : el('button', { type: 'button', class: `tl-menu-item${it.color ? ' dot' : ''}`, role: 'menuitem', disabled: !!it.disabled, onclick: () => { closeMenu(); it.run?.(); } },
+        it.color ? el('i', { class: 'tl-menu-dot', style: { background: it.color } }) : null, el('span', {}, it.label), it.hint ? el('em', {}, it.hint) : null))));
   document.body.append(menu);
   const w = menu.offsetWidth, h = menu.offsetHeight;
   menu.style.left = `${Math.max(6, Math.min(innerWidth - w - 6, x))}px`;

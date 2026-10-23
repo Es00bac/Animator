@@ -572,17 +572,18 @@ tool("scene_create", "Create a scene: one continuous action filmed by several ca
      http=("POST", "/api/projects/{project_id}/scenes"))
 tool("scene_from_shot", "Turn a shot into a scene (its action and camera become the scene's; the shot is cut 1).",
      {"shot_id": SHOT}, ["shot_id"], http=("POST", "/api/shots/{shot_id}/to-scene"))
-tool("scene_get", "A scene: action, cameras, cuts, shots.", {"scene_id": STR("Scene id")},
+tool("scene_get", "A scene: action, cameras, cuts, shots.", {"scene_id": STR()},
      ["scene_id"], http=("GET", "/api/scenes/{scene_id}"))
-tool("camera_add", "Add a camera to a scene (optionally copying another's keys).",
-     {"scene_id": STR("Scene id"), "name": STR(), "copy_from": STR("Camera id to copy")}, ["scene_id"],
-     http=("POST", "/api/scenes/{scene_id}/cameras"))
+tool("camera_add", "Add a scene camera at pos/target (one key, all scene long) or copying another's keys.",
+     {"scene_id": STR(), "name": STR(), "copy_from": STR("Camera id to copy"), "pos": VEC(), "target": VEC()},
+     ["scene_id"], http=("POST", "/api/scenes/{scene_id}/cameras"))
 tool("scene_camera_key", "Key a scene camera at a scene frame.",
-     {"scene_id": STR("Scene id"), "camera_id": STR("Camera id"), "f": INT("Scene frame"),
-      "pos": ARR("[x, y, z]", NUM()), "target": ARR("[x, y, z]", NUM()), "fov": NUM(), "roll": NUM(), "ease": EASE},
+     {"scene_id": STR(), "camera_id": STR(), "f": INT("Scene frame"),
+      "pos": ARR("[x, y, z]", NUM()), "target": ARR("[x, y, z]", NUM()), "fov": NUM(), "roll": NUM(), "ease": EASE,
+      "look_at": OBJ("as camera3d_key"), "follow": OBJ("as camera3d_key")},
      ["scene_id", "camera_id", "f"], http=("PUT", "/api/scenes/{scene_id}/cameras/{camera_id}/keys"))
 tool("scene_cuts", "Set a scene's edit: [{camera_id, start, end}] scene frames in order; each cut is a shot.",
-     {"scene_id": STR("Scene id"), "cuts": ARR("Cuts", OBJ())}, ["scene_id", "cuts"],
+     {"scene_id": STR(), "cuts": ARR("Cuts", OBJ())}, ["scene_id", "cuts"],
      http=("PUT", "/api/scenes/{scene_id}/cuts"))
 tool("depth_order", "Stack cast and set-piece layers by camera depth at `frame` (farthest first).",
      {"shot_id": SHOT, "frame": FRAME}, ["shot_id"], http=("POST", "/api/shots/{shot_id}/depth-order"))

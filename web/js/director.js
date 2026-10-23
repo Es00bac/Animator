@@ -27,6 +27,9 @@ function studioPills(ctx) {
   const st = ctx.state, sel = st.selection, bits = [];
   if (st.project) bits.push(['Project', st.project.name]);
   if (st.shot) bits.push(['Shot', st.shot.name], ['Frame', st.frame]);
+  if (st.shot?.scene && st.scene) bits.push(['Scene', st.scene.name]);
+  const camera = st.scene?.cameras.find((c) => c.id === sel.cameraId);
+  if (camera) bits.push(['Camera', camera.name]);
   const cast = st.shot?.cast.find((c) => c.id === sel.castId), layer = st.shot?.layers.find((l) => l.id === sel.layerId), asset = st.assets.find((a) => a.id === sel.assetId);
   if (cast) bits.push(['Character', cast.name]);
   if (layer) bits.push(['Layer', layer.name]);
@@ -92,13 +95,15 @@ export const sendToDirector = (text) => (sender ? sender(text) : Promise.resolve
 
 // The Studio's Director tab: every conversation, the open project and shot as context.
 export async function mount(container, ctx) {
-  return createChat(container, ctx, {
+  const chat = await createChat(container, ctx, {
     key: 'animator.director',
     // Conversations made in a design workspace carry its name and are never opened here on their own: their director may
     // only design its kind of item, so it could not do the Studio's work. They stay in the picker for anyone who wants one.
     label: (d, title) => (d.workspace ? `${WORKSPACES[d.workspace]?.label || d.workspace} · ${title}` : title),
     auto: (list) => list.filter((d) => !d.workspace),
   });
+  ctx.directorChat = chat;   // so the tools' "Ask the director" buttons can put a request in its message box (ctx.askDirector)
+  return chat;
 }
 
 // opts (all optional; the defaults are the Studio tab):
@@ -234,7 +239,7 @@ export async function createChat(container, ctx, opts = {}) {
   const payload = () => {
     if (cfg.payload) return cfg.payload();
     const st = ctx.state;
-    return { project_id: st.project?.id || null, shot_id: st.shot?.id || null, frame: st.frame, selection: { ...st.selection } };
+    return { project_id: st.project?.id || null, shot_id: st.shot?.id || null, scene_id: st.shot?.scene?.id || null, frame: st.frame, selection: { ...st.selection } };
   };
   // external: the text did not come from the message box (another module asks), so a draft being typed there is left alone.
   async function send(text = input.value, { external = false } = {}) {

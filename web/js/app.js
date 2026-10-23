@@ -1,6 +1,8 @@
 // Studio shell: shared state (ctx), selection, live events, tabs and module mounting.
 import { api, listen, onReason, askReason, currentReason } from './api.js';
 import { el, toast, modal, form } from './ui.js';
+import { initScene } from './scene-edit.js';
+import { mountFocus } from './focus.js';
 
 const ctx = {
   api,
@@ -9,6 +11,7 @@ const ctx = {
     assets: [],         // library
     project: null,      // current project (with shot_docs)
     shot: null,         // current shot document
+    scene: null,        // the scene the current shot belongs to (GET /api/scenes/{id}: cameras, cuts, the shot behind each cut), or null
     drawings: [],       // drawings of the current shot
     frames: {},         // per cel layer of the current shot: {name, states: [state per frame], jobs: {frame: job id}}
     range: null,        // the frame range selected on the timeline: {start, end, primary, layerId}
@@ -17,10 +20,12 @@ const ctx = {
     agents: [],
     frame: 0,           // playhead
     playing: false,
-    selection: { assetId: null, castId: null, layerId: null, jobId: null, noteId: null },
+    scenePlay: false,   // playing the whole scene through its cuts (scene-play.js) rather than looping the open shot
+    loop: true,         // playback starts over at the end (the timeline's Loop button)
+    selection: { assetId: null, castId: null, layerId: null, jobId: null, noteId: null, cameraId: null },   // cameraId: a camera of the scene picked in the viewport (null: the open shot's own)
   },
   _handlers: {},
-  // Local pub/sub between modules. Events: 'frame', 'select', 'shot', 'assets', 'drawings', 'frames', 'jobs',
+  // Local pub/sub between modules. Events: 'frame', 'select', 'shot', 'scene', 'assets', 'drawings', 'frames', 'jobs',
   // 'notes', 'agents', 'overview', 'range', 'event' (raw studio event), 'tab' ({area, tab}).
   on(name, fn) { (this._handlers[name] ||= []).push(fn); },
   emit(name, data) { (this._handlers[name] || []).forEach((fn) => { try { fn(data); } catch (e) { console.error(e); } }); },
@@ -45,14 +50,29 @@ const ctx = {
   toast, modal, form, el,
   async refresh(what) {
     const s = this.state;
+    const shotId = s.shot?.id;
+    const same = () => s.shot?.id === shotId;   // the answer for a shot we have left is dropped
     try {
       if (what === 'overview' || what === 'all') { s.overview = await api.get('/api/state'); s.agents = s.overview.agents; this.emit('overview', s.overview); this.emit('agents', s.agents); }
       if (what === 'assets' || what === 'all') { s.assets = await api.get('/api/assets'); this.emit('assets', s.assets); }
       if (what === 'jobs' || what === 'all') { s.jobs = await api.get('/api/jobs?limit=400'); this.emit('jobs', s.jobs); }
       if ((what === 'project' || what === 'all') && s.project) { s.project = await api.get(`/api/projects/${s.project.id}`); this.emit('project', s.project); }
-      if ((what === 'shot' || what === 'all') && s.shot) { s.shot = await api.get(`/api/shots/${s.shot.id}`); this.emit('shot', s.shot); }
-      if ((what === 'drawings' || what === 'all') && s.shot) { s.drawings = await api.get(`/api/shots/${s.shot.id}/drawings`); this.emit('drawings', s.drawings); }
-      if ((what === 'notes' || what === 'all') && s.shot) { s.notes = await api.get(`/api/notes?shot=${s.shot.id}`); this.emit('notes', s.notes); }
+      if ((what === 'shot' || what === 'all') && s.shot) {
+        const shot = await api.get(`/api/shots/${shotId}`);
+        if (same()) {
+          s.shot = shot;
+          if ((shot.scene?.id || null) !== (s.scene?.id || null)) await this.refresh('scene');   // the shot joined or left a scene
+          this.emit('shot', s.shot);
+        }
+      }
+      if ((what === 'drawings' || what === 'all') && s.shot) { const d = await api.get(`/api/shots/${shotId}/drawings`); if (same()) { s.drawings = d; this.emit('drawings', s.drawings); } }
+      if ((what === 'notes' || what === 'all') && s.shot) { const n = await api.get(`/api/notes?shot=${shotId}`); if (same()) { s.notes = n; this.emit('notes', s.notes); } }
+      // The scene of the open shot: its cameras and cuts. A shot that is not in a scene has none.
+      if ((what === 'scene' || what === 'all') && s.shot) {
+        const sid = s.shot.scene?.id || null;
+        const sc = sid ? await api.get(`/api/scenes/${sid}`) : null;
+        if (same() && (sc || s.scene)) { s.scene = sc; this.emit('scene', sc); }
+      }
     } catch (e) { console.error(e); }
     if ((what === 'frames' || what === 'all') && s.shot) await this.refreshFrames();
   },
@@ -84,18 +104,30 @@ const ctx = {
     const shots = this.state.project.shots;
     await this.openShot(shots.includes(last) ? last : shots[0] || null);
   },
-  async openShot(id) {
-    const s = this.state;
-    s.shot = id ? await api.get(`/api/shots/${id}`) : null;
+  // Open a shot at `frame`. keep: the person stays on the same cast member (and its layer) as they move between the shots of a scene.
+  async openShot(id, { frame = 0, keep = false } = {}) {
+    const s = this.state, token = (this._opening = (this._opening || 0) + 1);
+    const was = s.shot, wasLayer = was?.layers.find((l) => l.id === s.selection.layerId);
+    const shot = id ? await api.get(`/api/shots/${id}`) : null;
+    if (token !== this._opening) return;   // a later open took over while this one was loading
+    s.shot = shot;
+    if (!shot && s.scene) { s.scene = null; this.emit('scene', null); }
     if (id) localStorage.setItem('animator.shot', id);
-    s.frame = 0;
+    s.frame = shot ? Math.max(0, Math.min(shot.duration - 1, Math.round(frame) || 0)) : 0;
     s.frames = {};
-    s.selection.castId = s.shot?.cast[0]?.id || null;
-    s.selection.layerId = null;
+    if (keep && shot) {
+      const member = shot.cast.find((c) => c.id === s.selection.castId) || shot.cast[0];
+      s.selection.castId = member?.id || null;
+      s.selection.layerId = wasLayer?.cast_id ? shot.cast.find((c) => c.id === wasLayer.cast_id)?.layer_id || null : null;
+    } else {
+      s.selection.castId = shot?.cast[0]?.id || null;
+      s.selection.layerId = null;
+    }
     this.refresh('frames');   // started now, not waited for: on a long shot it takes a moment, and the timeline fills its strips in when it arrives
-    await Promise.all([this.refresh('drawings'), this.refresh('notes')]);
+    await Promise.all([this.refresh('drawings'), this.refresh('notes'), this.refresh('scene')]);
+    if (token !== this._opening) return;
     this.emit('shot', s.shot);
-    this.emit('frame', 0);
+    this.emit('frame', s.frame);
   },
 };
 window.animator = ctx; // handy for debugging in the console
@@ -116,8 +148,15 @@ function onEvent(ev) {
   if (t.startsWith('asset.')) schedule('assets');
   if (t.startsWith('job.') || t === 'plan.inbetweens') { schedule('jobs'); schedule('overview'); if (ev.data.shot_id === shotId) { schedule('drawings'); schedule('frames'); } }
   if (t.startsWith('job.approved') || t === 'asset.view_approved') schedule('assets');
-  if (t === 'shot.updated' && ev.data.shot_id === shotId) { schedule('shot'); schedule('frames'); }   // a pose or camera edit can make a held drawing stale
+  if (t === 'shot.updated' && ev.data.shot_id === shotId) { schedule('shot'); schedule('frames'); if (ctx.state.shot?.scene) schedule('scene'); }   // a pose or camera edit can make a held drawing stale
   if (t.startsWith('drawings.') && ev.data.shot_id === shotId) { schedule('drawings'); schedule('frames'); }
+  // A scene's cameras and cuts changed: the cuts reshape the project's shots, a camera's keys are the keys of the shots cut from it.
+  if (t.startsWith('scene.')) {
+    schedule('project');
+    const mine = ev.data.scene_id && ev.data.scene_id === ctx.state.shot?.scene?.id;
+    if (mine) { schedule('scene'); schedule('frames'); }
+    if (mine || (ev.data.shot_id && ev.data.shot_id === shotId)) schedule('shot');   // a shot just made a scene has a new link
+  }
   if (t.startsWith('shot.') || t.startsWith('project.')) schedule('project');
   if (t.startsWith('project.') || t.startsWith('shot.created') || t.startsWith('shot.deleted')) { schedule('overview'); renderProjects(); }
   if (t.startsWith('note.')) { schedule('notes'); schedule('overview'); }
@@ -139,7 +178,8 @@ function renderShots() {
   const sel = $('#shot-select');
   const p = ctx.state.project;
   const shots = p?.shot_docs || [];
-  sel.replaceChildren(...(shots.length ? shots.map((s, i) => el('option', { value: s.id, selected: s.id === ctx.state.shot?.id }, `${i + 1}. ${s.name}`)) : [el('option', { value: '' }, 'No shots')]));
+  const drawing = p?.focus_shot_id;   // the shot in production (the chip beside this list says so too)
+  sel.replaceChildren(...(shots.length ? shots.map((s, i) => el('option', { value: s.id, selected: s.id === ctx.state.shot?.id }, `${s.id === drawing ? '● ' : ''}${i + 1}. ${s.name}`)) : [el('option', { value: '' }, 'No shots')]));
 }
 
 function renderQueue() {
@@ -152,7 +192,11 @@ function renderQueue() {
   if (j.waiting) parts.push(`${j.waiting} waiting`);
   if (j.review) parts.push(`${j.review} to review`);
   if (j.failed) parts.push(`${j.failed} failed`);
-  $('#queue-status').textContent = parts.join(' · ') || 'Queue idle';
+  // With a shot in production, the drawings of this project's other shots wait for their turn: say so, or the queue looks stuck.
+  const p = ctx.state.project, focus = p?.focus_shot_id, mine = new Set(p?.shots || []);
+  const held = focus ? (ctx.state.jobs || []).filter((x) => x.shot_id && x.shot_id !== focus && mine.has(x.shot_id) && (x.status === 'queued' || x.status === 'waiting')).length : 0;
+  $('#queue-status').title = held ? 'Some of these drawings belong to other shots. Only the shot in production is drawn (the chip in the top bar); they start when you pick their shot or choose All shots.' : '';
+  $('#queue-status').textContent = (parts.join(' · ') || 'Queue idle') + (held ? ` (${held} held for other shots)` : '');
   $('#queue-toggle').textContent = o.settings.queue_paused ? 'Resume queue' : 'Pause queue';
   $('#queue-toggle').classList.toggle('warn', !!o.settings.queue_paused);
   $('#review-count').textContent = j.review || '';
@@ -214,6 +258,8 @@ ctx.on('project', (p) => {
 });
 ctx.on('shot', renderShots);
 ctx.on('overview', renderQueue);
+ctx.on('jobs', renderQueue);       // (the count of drawings held back by the production focus follows the jobs and the focus)
+ctx.on('project', renderQueue);
 
 // Modules ---------------------------------------------------------------------------------------
 // Each module exports mount(container, ctx). A module that fails to load shows its error in place.
@@ -234,6 +280,8 @@ const MODULES = [
 
 async function boot() {
   wireTopbar();
+  initScene(ctx);     // scenes with several cameras: the helpers every module shares (scene-edit.js)
+  mountFocus(ctx, $('#focus-chip'));   // the top bar's "Drawing now" chip (focus.js)
   await Promise.all(MODULES.map(async ([file, sel]) => {
     const host = document.querySelector(sel);
     try {
@@ -268,9 +316,12 @@ async function boot() {
       if (!lastT || t - lastT > 4 * dt) lastT = t - dt;
       if (t - lastT >= dt - 2) {   // 2 ms of slack for timestamp jitter
         lastT += dt;
-        const next = ctx.state.frame + 1 >= ctx.state.shot.duration ? 0 : ctx.state.frame + 1;
-        ctx.state.frame = next;
-        ctx.emit('frame', next);
+        if (ctx.state.scenePlay && ctx.scenePlayer) ctx.scenePlayer.step();   // on through the scene's cuts, switching shots where the edit does
+        else {
+          const next = ctx.state.frame + 1 >= ctx.state.shot.duration ? 0 : ctx.state.frame + 1;
+          ctx.state.frame = next;
+          ctx.emit('frame', next);
+        }
       }
     } else lastT = 0;
     requestAnimationFrame(tick);

@@ -14,6 +14,7 @@ export function createTimelineActions(ctx) {
     try { return await fn(); } catch (e) {
       ctx.toast(`${what}: ${e.message}`, 'error', 6500);
       await ctx.refresh('shot');
+      await ctx.refresh('scene');
       return undefined;
     }
   }
@@ -78,6 +79,12 @@ export function createTimelineActions(ctx) {
         if (!(await confirm('Delete pose key?', `Remove ${row.cast?.name || 'the character'}’s pose key at frame ${f}? The frames around it will be filled in between the neighbouring keys.`))) return;
         row.cast.keys = row.cast.keys.filter((k) => k.f !== f); publish();
         await guard('Could not remove the key', () => ctx.api.del(`${base()}/cast/${row.cast.id}/keys/${f}`));
+      } else if (diamond.kind === 'cam3d' && ctx.cameraTarget?.().kind === 'scene') {   // a key of another camera of the scene (keyed in scene frames)
+        const t = ctx.cameraTarget(), sf = f + t.start;
+        if (t.camera.keys.length <= 1) { ctx.toast('A camera keeps at least one key.', 'warn'); return; }
+        if (!(await confirm('Delete camera key?', `Remove ${t.camera.name}’s key at scene frame ${sf}? The camera will move smoothly between its other keys instead.`))) return;
+        t.camera.keys = t.camera.keys.filter((k) => k.f !== sf); ctx.emit('scene', ctx.state.scene);
+        await guard('Could not remove the camera key', () => ctx.api.del(`/api/scenes/${t.scene.id}/cameras/${t.camera.id}/keys/${sf}`));
       } else if (diamond.kind === 'cam2d' || diamond.kind === 'cam3d') {
         const cam = diamond.kind === 'cam3d' ? shot().camera3d : shot().camera;
         if (cam.keys.length <= 1) { ctx.toast('A camera keeps at least one key.', 'warn'); return; }
@@ -122,6 +129,7 @@ export function legendNode() {
       el('div', {}, el('b', {}, 'Outlined box'), ' an empty slot on the layer’s cadence (ones, twos or threes).'),
       el('div', {}, el('span', { class: 'tl-dia pose' }), ' pose key: a pose you set on purpose; the computer fills in between. ', el('span', { class: 'tl-dia xform' }), ' small hollow: a layer move key (slide, scale, rotate, fade).'),
       el('div', {}, el('span', { class: 'tl-dia cam' }), ' staging camera key · ', el('span', { class: 'tl-dia move' }), ' camera move key.'),
+      el('div', {}, el('b', {}, 'Cuts row'), ' (a shot in a scene): the edit. Each coloured stretch is one cut, filmed by the camera named on it, and each cut is a shot. The ruler counts the scene’s frames. Drag the edge between two cuts to move the cut point, click a cut to choose its camera, ', el('b', {}, 'Cut here'), ' cuts at the playhead, ', el('b', {}, 'Play scene'), ' plays every cut in turn. The staging-camera row shows the camera picked in Rig & staging, in its colour.'),
       el('div', {}, 'Colored dots on the ruler are review notes (green good, red fix, blue idea, amber question). A note on several frames is a band, with its dot on the primary frame.'),
       el('div', {}, el('b', {}, 'Shift-drag'), ' on the ruler or a layer row selects a range of frames (shift-click moves its nearer end). The ', el('span', { class: 'tl-star' }, '★'), ' is its primary frame: the playhead while it is inside the range, otherwise its middle. “Note on frames…” writes a note about the range for the director.')));
 }

@@ -12,7 +12,9 @@ everything the person does; what it does never makes the person's work irrelevan
 - **The director sees it.** Each director turn starts with the person's actions and open notes since its last turn
   (plus the current selection), so it builds on them and never silently reverts them.
 - **One shot in production at a time.** A project has a focus shot; the image queue only runs that shot's jobs
-  (library sheets excepted). Switching focus is explicit.
+  (library sheets excepted). Switching focus is explicit. *Built: the top bar's chip says "Drawing now: <shot>" or "All
+  shots", its menu sets or lifts the focus and says in plain words what that does; the focus lifts itself when its shot is
+  deleted or cut away, and the director is told (docs/design.md "Scenes and cameras").*
 - **Frame states on the timeline.** Each cel layer row shows per frame: approved drawing, held, in review, drawing now,
   queued, waiting, missing; click a frame to see its drawing, guide and job.
 - **Frame notes on ranges.** Select a range on the timeline and a primary frame; write what is wrong and pick an
@@ -32,11 +34,13 @@ everything the person does; what it does never makes the person's work irrelevan
   staged once. **Shots are stretches of a scene seen through one of its cameras** (camera, scene frame range); several
   shots can cover the same moment from different cameras.
 - **Multiple shot cameras per scene**, each keyed over the whole scene; a **cut list** row on the scene timeline picks
-  which camera is live when (drag cut points); the scene plays as edited, with the live camera highlighted.
+  which camera is live when (drag cut points); the scene plays as edited, with the live camera highlighted. *Built: the
+  timeline's Cuts row (coloured stretches, drag a cut point, click a cut for its camera, Cut here), Play scene across the
+  scene's shots, and "Make this a scene" in the Shot tab.*
 - **Free-flying viewport**: move freely in the 3D scene (fly / orbit / pan, WASD + mouse), see every shot camera as a
-  frustum with its framing, look through any camera, place a camera from the current view. *Built for the shot's one
-  staging camera (Rig & staging: Orbit, Fly, Look through camera, Set camera from view; the drawing takes a list of
-  cameras with one marked live); several cameras follow the scene model below.*
+  frustum with its framing, look through any camera, place a camera from the current view. *Built (Rig & staging: Orbit,
+  Fly, Look through camera, Set camera from view; in a scene every camera is drawn in its own colour with the live one by
+  the cut list highlighted, click to pick one, + Camera places one from the view).*
 - Each shot keeps its own layers and drawings (they depend on the camera); editing the action in the scene updates
   every shot of it.
 
