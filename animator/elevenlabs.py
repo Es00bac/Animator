@@ -18,6 +18,7 @@ music `POST /v1/music` and the subscription `GET /v1/user/subscription`.
 import base64
 import json
 import shlex
+import socket
 import subprocess
 import sys
 import threading
@@ -119,9 +120,18 @@ class Response:
             raise ElevenLabsError("ElevenLabs answered with something that is not JSON", self.status) from None
 
 
+def key_host(settings: dict) -> str:
+    """Where the key lives: settings' `elevenlabs_host`, or "local" when that is this machine (a studio running on the key's own
+    host, such as a quality reel on the desktop, reads the key there instead of asking itself over ssh)."""
+    host = (settings.get("elevenlabs_host") or "local").strip()
+    if host != "local" and host.split(".")[0].lower() == socket.gethostname().split(".")[0].lower():
+        return "local"
+    return host
+
+
 def proxy_command(settings: dict) -> list:
     """The command that runs the proxy: `ssh -T -o BatchMode=yes <host> python3 -`, or this machine's python."""
-    host = (settings.get("elevenlabs_host") or "local").strip()
+    host = key_host(settings)
     if host == "local":
         return [sys.executable, "-"]
     return [*shlex.split(settings.get("ssh_command") or "ssh"), "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15",
@@ -165,7 +175,7 @@ class Client:
         self.settings = settings
         self.cancel = cancel
         self.runner = runner or self._subprocess
-        self.host = (settings.get("elevenlabs_host") or "local").strip()
+        self.host = key_host(settings)
 
     # Transport ---------------------------------------------------------------------------------------------------
     @staticmethod

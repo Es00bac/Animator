@@ -5,6 +5,7 @@ import json
 import sys
 import threading
 import unittest
+from unittest import mock
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError
@@ -78,9 +79,11 @@ class ProxyTest(SoundCase):
             seen.update(cmd=cmd, stdin=stdin)
             return b'{"status": 200, "type": "application/json", "headers": {}, "length": 2}\n{}', b"", 0
 
-        for host, expect in (("qinda", ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "qinda", "python3", "-"]),
-                             ("local", [sys.executable, "-"])):
-            elevenlabs.Client(self.settings(elevenlabs_host=host), runner=runner).subscription()
+        for host, here, expect in (("qinda", "qinda-top", ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "qinda", "python3", "-"]),
+                                   ("local", "qinda-top", [sys.executable, "-"]),
+                                   ("qinda", "qinda", [sys.executable, "-"])):   # on the key's own host: no ssh to itself
+            with mock.patch("socket.gethostname", return_value=here):
+                elevenlabs.Client(self.settings(elevenlabs_host=host), runner=runner).subscription()
             self.assertEqual(seen["cmd"], expect)
             self.assertTrue(seen["stdin"].startswith(elevenlabs.PROXY_SCRIPT.encode()))
             self.assertNotIn(self.fake.key.encode(), seen["stdin"] + " ".join(seen["cmd"]).encode())
