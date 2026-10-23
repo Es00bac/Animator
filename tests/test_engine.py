@@ -165,6 +165,12 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(mid["frozen"]["size"], [1024, 1536])
         d6 = next(d for d in s.drawings(shot["id"], cast["layer_id"]) if d["frame"] == 6)
         self.assertEqual(d6["placement"], mid["frozen"]["placement"])
+        # A deeper in-between (between key 0 and the in-between at 6) also carries the run's other original key as an
+        # anchor for the design, so drift in its in-between neighbour cannot carry on; one between two keys needs none.
+        jobs = {s._get("jobs", j)["frame"]: s._get("jobs", j) for j in plan["jobs"]}
+        anchor = [i["label"] for i in jobs[4]["frozen"]["images"] if i["label"].startswith("ANCHOR")]
+        self.assertTrue(any("frame 12" in a for a in anchor), anchor)
+        self.assertFalse([i for i in mid["frozen"]["images"] if i["label"].startswith("ANCHOR")])
         # Each drawing is conformed to the rig: same height as the mannequin, standing where its feet are.
         reg = mid["result"]["registration"]
         self.assertIn("scale", reg)

@@ -2358,6 +2358,16 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin):
                     add(aligned, f"{word} drawing (frame {x}) — same character, {when} in the motion, already "
                                  "positioned exactly where it belongs on this canvas")
                     neighbours.append((x, placed, word))
+            anchored = False
+            if ends and any(d and d.get("origin") != "key" for _x, d, _w, _wh in ends):
+                # A deep in-between: its neighbours are in-betweens themselves, and any drift in them would carry on.
+                # The run's original approved keys travel with it as the design's source of truth (not its pose).
+                for d, when in self._anchor_keys(shot, layer, f, {x for x, *_r in ends}):
+                    add(d["blob"], f"ANCHOR: the approved KEY drawing at frame {d['frame']} ({when} in this shot), the "
+                        "source of truth for this character's design in this motion: copy its face, hair, costume, "
+                        "folds, line weight and colors exactly (not its pose or place; the neighbours and the pose "
+                        "guide give those)")
+                    anchored = True
             if not ends:  # a key: the nearest approved drawings before and after it keep design, line and color
                 have = [d for d in self.drawings(shot["id"], layer["id"]) if d.get("blob") and d["frame"] != f]
                 prev = max((d for d in have if d["frame"] < f), key=lambda d: d["frame"], default=None)
@@ -2372,7 +2382,7 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin):
                             f"Approved drawing of this character at frame {d['frame']} ({when} in this shot), positioned "
                             "on this canvas where it was: the same character model; this frame's pose follows the "
                             "pose guide and must flow naturally from and into the neighbouring drawings")
-            for v in model.view_keys(subject["kind"]):
+            for v in self._views_for_angle(subject, shot, member, f)[:3 if anchored else None]:
                 add((subject["views"][v].get("approved") or {}).get("blob"),
                     f"Model sheet of {subject['name']}, {v.replace('_', ' ')} view — exact design to follow")
             guide_img = guide.render_pose_guide(shot, f, size=size, cast_ids=[member["id"]], onion=onion, window=window,
@@ -2771,6 +2781,38 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin):
         self.bus.publish("drawings.registered", f"Re-registered {len(done)} drawings on “{layer['name']}” to the rig",
                          by, shot_id=shot_id, layer_id=layer_id)
         return {"drawings": done}
+
+    def _anchor_keys(self, shot: dict, layer: dict, f: int, skip=()) -> list:
+        """[(drawing, 'earlier'|'later')]: the nearest approved drawings made as keys (origin 'key') before and after
+        frame f on the layer, other than the frames in `skip`."""
+        keys = [d for d in self.drawings(shot["id"], layer["id"])
+                if d.get("origin") == "key" and d.get("blob") and d["frame"] not in skip and d["frame"] != f]
+        prev = max((d for d in keys if d["frame"] < f), key=lambda d: d["frame"], default=None)
+        nxt = min((d for d in keys if d["frame"] > f), key=lambda d: d["frame"], default=None)
+        return [(d, w) for d, w in ((prev, "earlier"), (nxt, "later")) if d]
+
+    # The angle each model-sheet view shows the character from (degrees from facing the camera).
+    VIEW_ANGLES = {"front": 0.0, "three_quarter": 45.0, "three_quarter_bust": 40.0, "side": 90.0, "back": 180.0}
+
+    def _views_for_angle(self, subject: dict, shot: dict, member: dict, f: int) -> list:
+        """The subject's model-sheet views, the ones nearest the angle the camera sees the character from at frame f
+        first (a back view matters for a character walking away, the front for one facing us); the hero view always
+        stays in. Callers that are short of room take the first ones."""
+        views = list(model.view_keys(subject["kind"]))
+        try:
+            pose = rig.evaluate(member.get("keys") or [], f)
+            cam = rig.camera_at(shot, f)
+            yaw = math.radians(float(pose["root"].get("yaw", 0.0)))
+            fwd = (math.sin(yaw), math.cos(yaw))
+            look = (cam["target"][0] - cam["pos"][0], cam["target"][2] - cam["pos"][2])
+            n = math.hypot(*look) or 1.0
+            toward = (-look[0] / n, -look[1] / n)              # from the character to the camera
+            angle = math.degrees(math.acos(max(-1.0, min(1.0, fwd[0] * toward[0] + fwd[1] * toward[1]))))
+        except (KeyError, TypeError, ValueError):
+            return views
+        hero = views[0]
+        ranked = sorted(views, key=lambda v: abs(self.VIEW_ANGLES.get(v, 0.0) - angle))
+        return [hero] + [v for v in ranked if v != hero]
 
     def cel_window(self, shot: dict, member: dict, f: int, onion=(), ends=(), crop: bool = False,
                    part: str | None = None) -> tuple:
