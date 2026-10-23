@@ -119,9 +119,9 @@ function bloom(rgb, emap, w, h, amount) {
   }
   const k = amount * C.BLOOM_GAIN, out = [0, 1, 2].map(() => new Float32Array(w * h));
   for (let y = 0; y < h; y++) {   // bilinear, the pixel centers of both pictures aligned
-    const fy = Math.min(H4 - 1, Math.max(0, (y + 0.5) / q - 0.5)), y0 = Math.floor(fy), y1 = Math.min(H4 - 1, y0 + 1), ty = fy - y0;
+    const fy = Math.min(H4 - 1, Math.max(0, (y + 0.5) * (H4 / h) - 0.5)), y0 = Math.floor(fy), y1 = Math.min(H4 - 1, y0 + 1), ty = fy - y0;
     for (let x = 0; x < w; x++) {
-      const fx = Math.min(W4 - 1, Math.max(0, (x + 0.5) / q - 0.5)), x0 = Math.floor(fx), x1 = Math.min(W4 - 1, x0 + 1), tx = fx - x0;
+      const fx = Math.min(W4 - 1, Math.max(0, (x + 0.5) * (W4 / w) - 0.5)), x0 = Math.floor(fx), x1 = Math.min(W4 - 1, x0 + 1), tx = fx - x0;
       for (let c = 0; c < 3; c++) {
         const g = glow[c];
         out[c][y * w + x] = k * ((g[y0 * W4 + x0] * (1 - tx) + g[y0 * W4 + x1] * tx) * (1 - ty) + (g[y1 * W4 + x0] * (1 - tx) + g[y1 * W4 + x1] * tx) * ty);
@@ -198,7 +198,7 @@ export function renderLitCPU(rig, shot, f, w, h, o = {}) {
       if (!nbg[pi]) continue;
       const [r, rn] = rayAt(V, px + 0.5, py + 0.5);
       let rgb, z = BIG;
-      if (S.floor && r[1] < -1e-5) { [rgb, z] = floorColor(S, r, rn, figInfo); } else rgb = skyColor(S, r[1], rn);
+      if (S.floor && r[1] < -1e-5) { [rgb, z] = floorColor(S, r, rn, figInfo, C.GRID_SOFT); } else rgb = skyColor(S, r[1], rn);
       bg[3 * pi] = rgb[0]; bg[3 * pi + 1] = rgb[1]; bg[3 * pi + 2] = rgb[2]; bgz[pi] = z;
     }
     for (let s = 0; s < N2; s++) {   // (the samples no triangle covers show it: a see-through block is blended over them like over any other)

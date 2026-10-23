@@ -46,6 +46,7 @@ FLOOR_SPEC = 0.35
 FLOOR_SPEC_EDGE = (0.9945, 0.9975)    # the floor's sheen is a small bright disc under a lamp, not a wide one
 GRID_ALPHA = 0.16
 GRID_FADE = 45.0
+GRID_SOFT = 2.0                   # a grid line is filtered over this many pixels (the floor is worked out at half the resolution)
 CONTACT = 0.45                    # the dark pool under a character's feet
 HAZE = 140.0                      # without fog the floor still fades into the horizon: 1 - exp(-d / HAZE)
 SKY_LIFT = 0.7                    # the sky's elevation (sine) at which it reaches its top color
@@ -641,7 +642,7 @@ def background(sc, figures):
         down = (ry < -1e-5) if sc.floor else np.zeros(len(ix), bool)
         fl, sk = np.flatnonzero(down), np.flatnonzero(~down)
         if len(fl):
-            rgb, t = floor_color(sc, tuple(v[fl] for v in (rx, ry, rz, rn)), figures, focal_scale=h / h2)
+            rgb, t = floor_color(sc, tuple(v[fl] for v in (rx, ry, rz, rn)), figures, focal_scale=GRID_SOFT)
             out[:3, a + fl] = rgb
             out[3, a + fl] = t
         if len(sk):
