@@ -55,4 +55,7 @@ DEFAULT_SETTINGS = {
     },
     # Generation canvas. GPT image sizes: 1536x1024, 1024x1024, 1024x1536.
     "gen_size": [1536, 1024],
+    # How the person is credited at the end of a film (the end credits start from these). Only the person changes them.
+    "credits_name": "",
+    "credits_roles": ["Director"],
 }

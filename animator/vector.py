@@ -6,7 +6,13 @@ from <= f < to. `keys` animates any numeric (or list) field: {field: [{f, v, eas
 
 Defaults: rect, ellipse, polygon and text are filled white (fill null = no fill) and have no stroke;
 line, polyline and path are stroked white and not filled; stroke_width is 4. Text is anchored at (x, y)
-horizontally by `align` (left, center, right) and at the vertical middle of the text block.
+horizontally by `align` (left, center, right) and at the vertical middle of the text block. Text may also name a
+`font` (an installed family, animator/fonts.py) and a CSS `weight`, give a `shadow` {dx, dy, blur, color, opacity}
+(blur is a Gaussian standard deviation in frame pixels), `reveal` (how many characters show: a typewriter) and `baseline`
+(y is the alphabetic baseline, not the middle between ascender and descender, which depends on the font's own metrics and
+on who reads them: a line then stands in the same place whatever the font and the renderer). Text is set plain: no kerning
+and no optional ligatures, because Pillow without libraqm cannot shape and the browser twin then draws it the same way
+(PLAIN below). Titles and credits (animator/titles.py) are made of such shapes.
 Speed lines are radial wedges around (cx, cy), re-randomized from `seed` on every cadence step
 (`layer["step"]`) so they flicker on twos or threes like hand-drawn ones.
 
@@ -25,17 +31,32 @@ import threading
 import zlib
 
 import numpy as np
-from PIL import Image, ImageChops, ImageColor, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageColor, ImageDraw, ImageFilter, ImageFont
+from PIL import features as _pil_features
 
-from . import timing
+from . import fonts, timing
 
 TEXT_FONTS = ("DejaVuSans.ttf", "LiberationSans-Regular.ttf", "Arial.ttf")
 _TEXT_LOCK = threading.Lock()  # FreeType faces are shared between frames, so one text draw at a time
+# Text is laid out plain: glyph advances only, no kerning and no optional ligatures. Pillow built without libraqm can do
+# nothing else, and a browser would kern (and ligate "fi") by default, so web/js/stage-vector.js turns both off to put every
+# letter where the export puts it. With libraqm the same is asked of it explicitly, so the two stay equal in any build.
+PLAIN = ["-kern", "-liga", "-clig"] if _pil_features.check("raqm") else None
 _BAD_SHAPE = (ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError, OSError)
 
 
-@functools.lru_cache(maxsize=64)
-def _font(size: int):
+@functools.lru_cache(maxsize=96)
+def _font(size: int, family: str | None = None, weight: int = 400):
+    """The face for text: the installed `family` at `weight` when it opens, else DejaVu Sans / Liberation Sans / Arial.
+    A variable font opens as the named instance fontconfig listed (its index carries the instance), which is the very
+    face the browser takes for that family and weight: its other axes, an optical size included, stay as the instance has them."""
+    if family:
+        found = fonts.face(family, weight)
+        if found:
+            try:
+                return ImageFont.truetype(found[0], size, index=found[1])
+            except OSError:
+                pass
     for name in TEXT_FONTS:
         try:
             return ImageFont.truetype(name, size)
@@ -190,10 +211,51 @@ class _Pen:
             for x, y in self._p([pts[0], pts[-1]]):
                 self.d.ellipse([x - w / 2, y - w / 2, x + w / 2, y + w / 2], fill=color)
 
-    def text(self, x, y, text, font, anchor, align, color, sw, sc):
+    def text(self, x, y, text, font, anchor, align, color, sw, sc, shadow=None):
+        if shadow:
+            self._shadow(x, y, text, font, anchor, align, sw, shadow)
         with _TEXT_LOCK:
             self.d.text((x - self.ox, y - self.oy), text, font=font, fill=color, anchor=anchor, align=align,
-                        stroke_width=sw, stroke_fill=sc)
+                        stroke_width=sw, stroke_fill=sc, features=PLAIN)
+
+    def _shadow(self, x, y, text, font, anchor, align, sw, shadow):
+        """The text (outline included) offset by (dx, dy), blurred by a Gaussian of standard deviation `blur`, in the
+        shadow's color at its opacity, composited under the text. All numbers are canvas pixels."""
+        dx, dy, blur, color, opacity = shadow
+        if opacity <= 0:
+            return
+        x, y = x + dx, y + dy
+        with _TEXT_LOCK:
+            l, t, r, b = ImageDraw.Draw(Image.new("L", (1, 1))).textbbox((x, y), text, font=font, anchor=anchor,
+                                                                          align=align, stroke_width=sw, features=PLAIN)
+        m = math.ceil(3 * blur) + 2
+        x0, y0 = math.floor(l) - m, math.floor(t) - m
+        w, h = math.ceil(r) + m - x0, math.ceil(b) + m - y0
+        if w <= 0 or h <= 0 or w * h > 60_000_000:
+            return
+        mask = Image.new("L", (w, h), 0)
+        with _TEXT_LOCK:
+            ImageDraw.Draw(mask).text((x - x0, y - y0), text, font=font, fill=255, anchor=anchor, align=align,
+                                      stroke_width=sw, stroke_fill=255, features=PLAIN)
+        if blur > 0:
+            mask = mask.filter(ImageFilter.GaussianBlur(blur))
+        if opacity < 1:
+            mask = mask.point(lambda a: int(a * opacity + 0.5))
+        layer = Image.new("RGBA", (w, h), color + (0,))
+        layer.putalpha(mask)
+        left, top = x0 - self.ox, y0 - self.oy
+        cx0, cy0 = max(0, left), max(0, top)
+        cx1, cy1 = min(self.im.width, left + w), min(self.im.height, top + h)
+        if cx1 > cx0 and cy1 > cy0:
+            self.im.alpha_composite(layer.crop((cx0 - left, cy0 - top, cx1 - left, cy1 - top)), (cx0, cy0))
+
+
+def _shadow(spec, k):
+    """A text shape's shadow as (dx, dy, blur, rgb, opacity) in canvas pixels (k per frame pixel), or None."""
+    if not isinstance(spec, dict):
+        return None
+    return (float(spec.get("dx", 0)) * k, float(spec.get("dy", 0)) * k, max(0.0, float(spec.get("blur", 0))) * k,
+            _color(spec.get("color"), (0, 0, 0)), max(0.0, min(1.0, float(spec.get("opacity", 0.5)))))
 
 
 def _ops(s: dict, f: float, step: int, W: int, H: int, k: float) -> list:
@@ -210,12 +272,25 @@ def _ops(s: dict, f: float, step: int, W: int, H: int, k: float) -> list:
         return [("fill", [w], color) for w in _speedlines(s, f, step, W, H, k)]
     if kind == "text":
         text = str(s.get("text", ""))
-        size = max(1, round(float(s.get("font_size", 48)) * k))
+        base = float(s.get("font_size", 48))
+        size = max(1, round(base * k))
+        family = s.get("font") if isinstance(s.get("font"), str) and s.get("font").strip() else None
+        font = _font(size, family, int(s.get("weight") or 400))
         align = s.get("align") if s.get("align") in ("left", "center", "right") else "left"
-        anchor = {"left": "lm", "center": "mm", "right": "rm"}[align]
+        row = "s" if s.get("baseline") else "m"
+        anchor = {"left": "l" + row, "center": "m" + row, "right": "r" + row}[align]
+        x, y = float(s.get("x", 0)) * k, float(s.get("y", 0)) * k
+        if s.get("reveal") is not None:  # a typewriter: the first n characters, placed as the whole line would be
+            chars = list(text)
+            n = max(0, min(len(chars), math.floor(float(s["reveal"]) + 1e-9)))
+            if n == 0:
+                return []
+            with _TEXT_LOCK:
+                full = font.getlength(text, features=PLAIN)
+            x -= {"left": 0.0, "center": 0.5, "right": 1.0}[align] * full
+            text, align, anchor = "".join(chars[:n]), "left", "l" + row
         sw = round(width) if stroke else 0
-        return [("text", float(s.get("x", 0)) * k, float(s.get("y", 0)) * k, text, _font(size), anchor, align,
-                 closed_fill or (255, 255, 255), sw, stroke)]
+        return [("text", x, y, text, font, anchor, align, closed_fill or (255, 255, 255), sw, stroke, _shadow(s.get("shadow"), k))]
     if kind in ("rect", "ellipse", "polygon"):
         pts = {"rect": _rect, "ellipse": _ellipse, "polygon": _polygon}[kind](s, k)
         if closed_fill and len(pts) >= 3:
@@ -252,8 +327,12 @@ def _extent(ops, pad):
             x, y, text, font, anchor, align = op[1:7]
             with _TEXT_LOCK:
                 box = ImageDraw.Draw(Image.new("L", (1, 1))).textbbox((x, y), text, font=font, anchor=anchor,
-                                                                         align=align, stroke_width=op[8])
+                                                                         align=align, stroke_width=op[8], features=PLAIN)
             pts = [(box[0], box[1]), (box[2], box[3])]
+            if op[10]:  # the shadow: the same box moved by (dx, dy) and grown by three standard deviations of the blur
+                dx, dy, blur = op[10][:3]
+                m = 3 * blur + 2
+                pts += [(box[0] + dx - m, box[1] + dy - m), (box[2] + dx + m, box[3] + dy + m)]
         xs += [p[0] for p in pts]
         ys += [p[1] for p in pts]
     if not xs:

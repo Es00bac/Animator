@@ -85,13 +85,14 @@ export function createPalette(ctx) {
   }
   function subOf(l) {
     if (l.kind === 'cel') { const n = approved(l.id); return `${n} drawing${n === 1 ? '' : 's'}`; }
+    if (l.title) return `Title · ${l.title.template.replace(/_/g, ' ')}`;
     if (l.kind === 'vector') { const n = (l.shapes || []).length; return `${n} shape${n === 1 ? '' : 's'}`; }
     if (l.matte) return 'Holdout';
     if (l.projection) return `${KIND[l.kind] || l.kind} · mapped`;
     return KIND[l.kind] || l.kind;
   }
   const thumbBox = (l, blob) => el('span', { class: `lp-thumb checker k-${l.kind}`, dataset: { blob: blob || '' } },
-    blob ? el('img', { src: `/blobs/${blob}.png`, alt: '', draggable: 'false', decoding: 'async' }) : icon(l.kind === 'cel' ? 'cel' : (l.kind in KIND ? l.kind : 'image'), 16));
+    blob ? el('img', { src: `/blobs/${blob}.png`, alt: '', draggable: 'false', decoding: 'async' }) : icon(l.title ? 'title' : l.kind === 'cel' ? 'cel' : (l.kind in KIND ? l.kind : 'image'), 16));
 
   const select = (l) => {
     if (ctx.state.selection.layerId !== l.id) ctx.select('layerId', l.id);

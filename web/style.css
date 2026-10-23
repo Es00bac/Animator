@@ -295,6 +295,28 @@ nav.tabs button.active { color: var(--text); border-bottom-color: var(--accent);
   .sp-prow { grid-template-columns: 70px minmax(0, 1fr); }
   .sp-prow .sp-key { grid-column: 1 / -1; }
 }
+/* Titles section of the Shot tab */
+.sp-kind.k-title { background: var(--tl-title); }
+.ti-kinds { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
+.ti-kind { display: flex; align-items: center; gap: 7px; padding: 5px 8px; font-size: 12px; text-align: left; min-width: 0; }
+.ti-kind.on { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.ti-kname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ti-ico { flex: none; min-width: 20px; text-align: center; font-weight: 700; opacity: .8; letter-spacing: -.04em; }
+.ti-when { font-size: 12px; color: var(--muted); }
+.ti-credits { font-size: 12px; line-height: 1.35; min-height: 170px; }
+.ti-list { display: grid; gap: 4px; }
+.ti-item { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); cursor: pointer; min-width: 0; }
+.ti-item:hover { border-color: var(--line-2); }
+.ti-item.sel { border-color: var(--accent); background: var(--accent-weak); }
+.ti-item:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ti-iname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ti-item small { color: var(--muted); font-size: 11px; white-space: nowrap; }
+.ti-editor { display: grid; gap: 9px; border-top: 1px dashed var(--line-2); padding-top: 6px; }
+.ti-anchors { display: grid; grid-template-columns: repeat(3, 26px); gap: 3px; }
+.ti-anchors button { padding: 0; height: 20px; border-radius: 4px; }
+.ti-anchors button.on { background: var(--accent); border-color: var(--accent); }
+.ti-color { width: 46px; height: 26px; padding: 0 2px; cursor: pointer; }
+.ti-warn { color: var(--warn); }
 /* === end stage + shot panel === */
 
 /* === panels (library, review, notes, agents, director) === */
@@ -593,6 +615,7 @@ button.p-link:hover { text-decoration: underline; }
   --vp-paper: #f2f1ee; --vp-orbit-bg: #e6e4de; --vp-floor-near: #f0eee9; --vp-floor-far: #dcdad3; --vp-dark: 0; --vp-grid: rgba(0,0,0,.09); --vp-grid-major: rgba(0,0,0,.17);
   --vp-cam-ink: #fff;   /* text on the shot camera's color (--tl-cam) */
   --tl-pose: #c2388f; --tl-cam: #178a99; --tl-xform: #8a6d3b; --tl-hold: rgba(47,158,98,.30); --tl-range: #7a4fd0;
+  --tl-title: #2f8f83;
   --tl-row: #fbfaf8; --tl-row-alt: #f6f5f1; --tl-sel: rgba(79,91,213,.10); --tl-grid: rgba(0,0,0,.055);
   --note-good: var(--ok); --note-fix: var(--bad); --note-idea: var(--info); --note-question: var(--warn);
 }
@@ -600,12 +623,14 @@ button.p-link:hover { text-decoration: underline; }
   :root:not([data-theme="light"]) {
     --vp-dark: 1; --vp-orbit-bg: #17181b; --vp-floor-near: #25262b; --vp-floor-far: #17181b; --vp-grid: rgba(255,255,255,.07); --vp-grid-major: rgba(255,255,255,.13); --vp-cam-ink: #06242a;
     --tl-pose: #e76cb8; --tl-cam: #4cc3d1; --tl-xform: #cfae6e; --tl-hold: rgba(70,190,125,.30); --tl-range: #ab8cff;
+    --tl-title: #3aa598;
     --tl-row: #1f2024; --tl-row-alt: #232429; --tl-sel: rgba(135,144,255,.16); --tl-grid: rgba(255,255,255,.06);
   }
 }
 :root[data-theme="dark"] {
   --vp-dark: 1; --vp-orbit-bg: #17181b; --vp-floor-near: #25262b; --vp-floor-far: #17181b; --vp-grid: rgba(255,255,255,.07); --vp-grid-major: rgba(255,255,255,.13); --vp-cam-ink: #06242a;
   --tl-pose: #e76cb8; --tl-cam: #4cc3d1; --tl-xform: #cfae6e; --tl-hold: rgba(70,190,125,.30); --tl-range: #ab8cff;
+  --tl-title: #3aa598;
   --tl-row: #1f2024; --tl-row-alt: #232429; --tl-sel: rgba(135,144,255,.16); --tl-grid: rgba(255,255,255,.06);
 }
 

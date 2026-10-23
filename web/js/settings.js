@@ -32,6 +32,8 @@ export async function open(ctx) {
   const maxd = el('input', { type: 'number', min: 1, max: 5, step: 1, value: s.max_directors });
   const policy = Object.fromEntries(Object.keys(CLASS_LABEL).map((k) => [k, select(Object.entries(POLICY), s.review_policy?.[k] || 'human')]));
   const size = select(SIZES, (s.gen_size || [1536, 1024]).join('x'));
+  const credName = el('input', { value: s.credits_name || '', placeholder: 'e.g. Jarrod C', maxlength: 120 });
+  const credRoles = el('input', { value: (s.credits_roles || []).join(', '), placeholder: 'e.g. Director, Writer, Animator' });
   const cmds = { codex_command: el('input', { value: s.codex_command || '' }), claude_command: el('input', { value: s.claude_command || '' }) };
 
   const body = el('div', { class: 'form set-form' },
@@ -46,6 +48,9 @@ export async function open(ctx) {
     field('Conversations at once', maxd, 'More than one director can work on separate things at once; each turn uses your Claude or Codex plan.'),
     el('h3', {}, 'Who approves what'),
     ...Object.keys(CLASS_LABEL).map((k) => field(CLASS_LABEL[k], policy[k], CLASS_HINT[k])),
+    el('h3', {}, 'Credits'),
+    field('Your name', credName, 'How you are credited in the end credits. Only you can change it; the director never does.'),
+    field('Your roles', credRoles, 'Words like Director, Writer, Animator, separated by commas. They head your name in the credits.'),
     el('details', { class: 'set-adv' }, el('summary', {}, 'Advanced: program names'),
       field('Codex command', cmds.codex_command, 'The program that starts Codex.'), field('Claude command', cmds.claude_command, 'The program that starts Claude Code.')));
 
@@ -55,7 +60,8 @@ export async function open(ctx) {
     if (!(d >= 1 && d <= 5)) { ctx.toast('Conversations at once: choose 1 to 5', 'warn'); return undefined; }
     const next = { codex_model: model.value.trim(), codex_effort: effort.value, image_workers: w, director_backend: backend.value, director_model: dmodel.value.trim(),
       max_directors: d, review_policy: Object.fromEntries(Object.keys(policy).map((k) => [k, policy[k].value])), gen_size: size.value.split('x').map(Number),
-      codex_command: cmds.codex_command.value.trim() || s.codex_command, claude_command: cmds.claude_command.value.trim() || s.claude_command };
+      codex_command: cmds.codex_command.value.trim() || s.codex_command, claude_command: cmds.claude_command.value.trim() || s.claude_command,
+      credits_name: credName.value.trim(), credits_roles: credRoles.value.split(',').map((r) => r.trim()).filter(Boolean) };
     return Object.fromEntries(Object.entries(next).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(s[k])));
   };
 

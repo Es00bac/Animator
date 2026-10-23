@@ -5,8 +5,10 @@ import { cameraValues } from './compositor.js';
 import { section, row, note, btn, iconBtn, numInput, textInput, selectInput, fmt, EASE_OPTIONS, timeLabel } from './shotpanel-ui.js';
 import { layerInspector } from './shotpanel-layer.js';
 import { createExports } from './shotpanel-export.js';
+import { createTitles } from './shotpanel-titles.js';
 
-const KIND_TAG = { background: 'BG', cel: 'CEL', vector: 'VEC', image: 'IMG', guide: 'GUIDE' };
+const KIND_TAG = { background: 'BG', cel: 'CEL', vector: 'VEC', image: 'IMG', guide: 'GUIDE', title: 'TITLE' };
+const kindOf = (l) => (l.title ? 'title' : l.kind);   // a title is a vector layer made from words
 const CAM_FIELDS = [
   ['pan_x', 'Pan X', 'slide sideways', 'Slide the view sideways, in pixels — positive moves the view right', 1],
   ['pan_y', 'Pan Y', 'slide up or down', 'Slide the view up or down, in pixels — positive moves the view down', 1],
@@ -48,8 +50,10 @@ export function mount(container, ctx) {
       }
     },
     patchLayer(layer, changes, msg) { return kit.run(() => api.patch(`/api/shots/${kit.shot().id}/layers/${layer.id}`, changes), msg); },
+    rebuild() { lastSig = ''; render(); },   // draw the panel again even though the shot did not change
   };
   const exportsKit = createExports(kit);
+  const titlesKit = createTitles(kit);
 
   // ---- Shot ------------------------------------------------------------------------------------------------
   function shotSection() {
@@ -145,7 +149,7 @@ export function mount(container, ctx) {
         onkeydown: (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) { e.preventDefault(); ctx.select('layerId', l.id); } },
       },
       iconBtn(l.visible === false ? 'eyeOff' : 'eye', l.visible === false ? 'Show this layer' : 'Hide this layer', () => kit.patchLayer(l, { visible: l.visible === false }), 'sp-eye'),
-      el('span', { class: `sp-kind k-${l.kind}` }, KIND_TAG[l.kind] || l.kind),
+      el('span', { class: `sp-kind k-${kindOf(l)}` }, KIND_TAG[kindOf(l)] || l.kind),
       el('span', { class: 'sp-lname' }, l.name),
       l.kind === 'cel' ? el('small', { class: 'sp-lmeta', title: `${nDraw} approved drawings` }, `${nDraw} dr`) : null,
       Object.assign(iconBtn('up', 'Move up (in front of the others)', () => move(l, i + 1)), { disabled: i === layers.length - 1 }),
@@ -167,7 +171,13 @@ export function mount(container, ctx) {
     return section('layers', 'Layers', 'top of the list is in front', [
       el('div', { class: 'sp-list' }, rows),
       el('div', { class: 'sp-actions sp-add' }, btn('+ Background', () => addLayer('background'), '', 'A painted backdrop (add several for depth)'),
-        btn('+ Image', () => addLayer('image'), '', 'A still picture, like a prop or sign'), btn('+ Vector', () => addLayer('vector'), '', 'Shapes and effects: speed lines, flashes, text'))]);
+        btn('+ Image', () => addLayer('image'), '', 'A still picture, like a prop or sign'), btn('+ Vector', () => addLayer('vector'), '', 'Shapes and effects: speed lines, flashes. For words use Titles below.'))]);
+  }
+
+  // ---- Titles ----------------------------------------------------------------------------------------------
+  function titlesSection() {
+    const n = titlesKit.count(ctx.state.shot);
+    return section('titles', 'Titles', n ? `${n} in this shot` : 'words on the picture', titlesKit.build());
   }
 
   // ---- Camera move (2D) ----------------------------------------------------------------------------------
@@ -215,7 +225,7 @@ export function mount(container, ctx) {
       root.replaceChildren(el('div', { class: 'empty' }, ctx.state.project ? 'This project has no shots yet. Use + Shot above, or ask the director to stage one.' : 'No shot to inspect yet. Ask the director to start a project, or use + Project above.'));
       return;
     }
-    root.replaceChildren(shotSection(), castSection(), layersSection(), layerInspector(kit), cameraSection());
+    root.replaceChildren(shotSection(), castSection(), layersSection(), titlesSection(), layerInspector(kit), cameraSection());
   }
 
   // Rebuild only when the data behind the panel changed, keep the scroll position and the field being edited.
@@ -265,9 +275,17 @@ export function mount(container, ctx) {
   ctx.on('event', (ev) => exportsKit.onEvent(ev));
   render();
 
-  // Dev hook for screenshots: #shot opens this tab; &layer=N selects the Nth layer from the top.
+  // Dev hook for screenshots: #shot opens this tab; &layer=N selects the Nth layer from the top; &section=titles shows only that section.
   const hp = new URLSearchParams(location.hash.slice(1));
   if (hp.has('shot')) ctx.showTab('left', 'shot');
+  if (hp.has('section')) {
+    let shown = false;
+    ctx.on('shot', () => setTimeout(() => {
+      const want = hp.get('section');
+      root.querySelectorAll(':scope > details.sp-sec').forEach((d) => { d.open = d.dataset.id === want; });
+      if (!shown) { shown = true; (hp.has('editor') ? root.querySelector('.ti-editor') : root.querySelector(`:scope > details[data-id="${want}"]`))?.scrollIntoView(); }
+    }, 400));
+  }
   if (hp.has('layer')) {
     let done = false;
     ctx.on('shot', () => {

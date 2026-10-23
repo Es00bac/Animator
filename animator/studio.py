@@ -10,7 +10,7 @@ import threading
 import numpy as np
 from PIL import Image
 
-from . import lights, model, prompts, rig, scenes, timing
+from . import fonts, lights, model, prompts, rig, scenes, timing, titles
 from .config import DEFAULT_SETTINGS
 from .events import EventBus
 from .store import Store, new_id, now
@@ -71,6 +71,17 @@ class Studio:
                                            "max_directors", "claude_command", "codex_command", "min_free_memory_mb",
                                            "worker_recycle_after", "remote_workers", "ssh_command"}:
             raise Forbidden("Only the person running the studio can change limits, models and review policy.")
+        if by != "user" and set(changes) & {"credits_name", "credits_roles"}:
+            raise Forbidden("Only the person can say how they are credited: it is their name.")
+        if "credits_name" in changes:
+            changes["credits_name"] = str(changes["credits_name"] or "").strip()[:120]
+        if "credits_roles" in changes:
+            roles = changes["credits_roles"]
+            if isinstance(roles, str):
+                roles = roles.split(",")
+            if not isinstance(roles, (list, tuple)):
+                raise StudioError('credits_roles is a list of words like ["Director", "Writer"]')
+            changes["credits_roles"] = [str(r).strip()[:40] for r in roles if str(r).strip()][:8]
         with self.lock:
             doc = self.store.get("settings", "studio") or {"id": "studio"}
             doc.update(changes)
@@ -662,14 +673,14 @@ class Studio:
         return p
 
     def create_shot(self, project_id: str, name: str, action: str = "", duration: int = 72, by: str = "user",
-                    environment_id: str | None = None, seconds: float | None = None) -> dict:
+                    environment_id: str | None = None, seconds: float | None = None, background: bool = True) -> dict:
         with self.lock:
             p = self.project(project_id)
             if seconds:
                 duration = max(1, round(seconds * p.get("fps", 24)))
             shot = model.new_shot(p, name, action, duration, environment_id=environment_id)
-            bg = model.new_layer("background", "Background", step=0)
-            shot["layers"].append(bg)
+            if background:  # the credits shot has none: a roll over black
+                shot["layers"].append(model.new_layer("background", "Background", step=0))
             self.store.put("shots", shot)
             p["shots"].append(shot["id"])
             self.store.put("projects", p)
@@ -1053,6 +1064,9 @@ class Studio:
 
     def _apply_layer_props(self, layer: dict, props: dict):
         for k, v in props.items():
+            if k == "title" or (k == "shapes" and layer.get("title")):
+                raise StudioError("this layer is a title: change its words, style or timing with title_update (shapes are built from them)"
+                                  if layer.get("title") or k == "shapes" else "titles are made with title_add")
             if k not in self.LAYER_FIELDS:
                 raise StudioError(f"cannot set layer field {k}")
             if k == "blend" and v not in model.BLENDS:
@@ -1175,6 +1189,200 @@ class Studio:
             layer["transform"]["keys"][prop] = keys
             self._save_shot(shot, by, f"Removed {prop} key at frame {f} on “{layer['name']}”", layer_id=layer_id)
         return layer
+
+    # Titles and credits (animator/titles.py) ---------------------------------------------------------------------
+    @staticmethod
+    def _title_error(e: Exception) -> StudioError:
+        return StudioError(str(e))
+
+    def title_templates(self) -> list:
+        return titles.template_list()
+
+    def font_catalog(self) -> dict:
+        return fonts.catalog()
+
+    def _title_layer(self, shot: dict, layer_id: str) -> dict:
+        layer = self._layer(shot, layer_id)
+        if not layer.get("title"):
+            raise StudioError(f"“{layer['name']}” is not a title: titles are made with title_add")
+        return layer
+
+    def _words(self, shot: dict, template: str | None, text: str | None):
+        """The words of a new title: a credits roll given none gets the list made from the project."""
+        if template == "end_credits" and not str(text or "").strip():
+            return self.credits_text(shot["project_id"])[0]
+        return text
+
+    def add_title(self, shot_id: str, template: str, text: str | None = None, by: str = "user", **opts) -> dict:
+        """Add on-screen text to a shot from a template (a vector layer on top of the stack). opts: style, start, end,
+        seconds, in, out, in_frames, out_frames, side, motion (titles.make)."""
+        with self.lock:
+            shot = self.shot(shot_id)
+            text = self._words(shot, template, text)
+            try:
+                title, shapes = titles.make(template, text, shot, opts)
+            except titles.TitleError as e:
+                raise self._title_error(e) from None
+            layer = model.new_layer("vector", titles.layer_name(title), parallax=0.0, step=1, title=title, shapes=shapes)
+            shot["layers"].append(layer)
+            self._save_shot(shot, by, f"Added {titles.LABELS[template].lower()} “{layer['name'].split(': ', 1)[-1]}”",
+                            layer_id=layer["id"])
+        return layer
+
+    def update_title(self, shot_id: str, layer_id: str, changes: dict, by: str = "user") -> dict:
+        """Change a title's words, template, style, timing or animation (titles.revise); its shapes are rebuilt."""
+        with self.lock:
+            shot = self.shot(shot_id)
+            layer = self._title_layer(shot, layer_id)
+            try:
+                title, shapes = titles.revise(layer["title"], changes, shot)
+            except titles.TitleError as e:
+                raise self._title_error(e) from None
+            if layer["name"] == titles.layer_name(layer["title"]):  # a name the person chose stays
+                layer["name"] = titles.layer_name(title)
+            layer["title"], layer["shapes"] = title, shapes
+            self._save_shot(shot, by, f"Changed title “{layer['name']}”: {', '.join(k for k in changes if changes[k] is not None)}",
+                            layer_id=layer_id)
+        return layer
+
+    def preview_title(self, shot_id: str, layer_id: str | None = None, template: str | None = None, text: str | None = None,
+                      frame: int | None = None, **opts) -> dict:
+        """What add_title (or update_title, with layer_id) would make, without saving anything: {title, shapes, notes}.
+        With `frame` (the playhead) a new title is shifted in time so that frame shows it as it looks once it has come in
+        (a roll part-way up): the person is judging the look, not the first frame of a fade."""
+        shot = self.shot(shot_id)
+        notes = []
+        try:
+            if layer_id:
+                layer = self._title_layer(shot, layer_id)
+                changes = {**opts, **({"template": template} if template else {}), **({"text": text} if text is not None else {})}
+                title, shapes = titles.revise(layer["title"], changes, shot)
+            else:
+                template = template or "title_card"
+                if template == "end_credits" and not str(text or "").strip():
+                    text, notes = self.credits_text(shot["project_id"])
+                title, shapes = titles.make(template, text, shot, opts)
+                if frame is not None and "start" not in opts and "start_s" not in opts:
+                    length = title["end"] - title["start"]
+                    lead = round(0.4 * length) if title["motion"] else title["in_frames"] + 2
+                    start = max(0, int(frame) - min(lead, max(0, length - 1)))
+                    if start != title["start"]:
+                        title, shapes = titles.make(template, text, shot, {**opts, "start": start, "end": start + length})
+        except titles.TitleError as e:
+            raise self._title_error(e) from None
+        return {"title": title, "shapes": shapes, "notes": notes}
+
+    @staticmethod
+    def _base_character(store, asset: dict) -> dict:
+        """The character a cast member's asset is: a composite (Bob in uniform A) is its base character (Bob)."""
+        seen = set()
+        while asset.get("kind") == "composite" and asset["id"] not in seen:
+            seen.add(asset["id"])
+            parent = next((store.get("assets", pid) for pid in asset.get("parents") or []
+                           if (store.get("assets", pid) or {}).get("kind") in ("character", "composite")), None)
+            if not parent:
+                break
+            asset = parent
+        return asset
+
+    def credits_text(self, project_id: str) -> tuple:
+        """(credits text, notes) for the project: the person and their roles (settings), the characters (and the voices
+        that speak them), music and sound, and the tools the film was made with. The text is the `# Heading` markup of
+        titles.parse; notes say what could not be filled in."""
+        project, settings = self.project(project_id), self.settings()
+        characters, seen, notes, heard = [], set(), [], set()
+        for sid in project.get("shots") or []:
+            doc = self.store.get("shots", sid)
+            shot = scenes.resolve(self.store, doc) if doc else None
+            for cue in (shot or {}).get("audio") or []:   # sound cues (a scene's shots share theirs): the kinds that have an approved take
+                if isinstance(cue, dict) and isinstance(cue.get("take"), dict) and cue["take"].get("blob"):
+                    heard.add(str(cue.get("kind") or ""))
+            for member in (shot or {}).get("cast") or []:
+                asset = self.store.get("assets", member.get("asset_id"))
+                if not asset:
+                    continue
+                base = self._base_character(self.store, asset)
+                if base["id"] in seen:
+                    continue
+                seen.add(base["id"])
+                voice = ((asset.get("voice") or {}).get("name") or (base.get("voice") or {}).get("name") or "").strip()
+                characters.append((base["name"], voice or None))
+        music = []
+        for m in project.get("music") or []:
+            if isinstance(m, dict):
+                title = str(m.get("title") or m.get("name") or "").strip()
+                by_ = str(m.get("artist") or m.get("by") or "").strip()
+                music.append(f"{title} — {by_}" if title and by_ else title or by_)
+            elif str(m).strip():
+                music.append(str(m).strip())
+        if "music" in heard:
+            music.append("Made with ElevenLabs Music")
+        sound = any(v for _, v in characters) or bool(music) or bool(heard) or bool(project.get("sound"))
+        if not settings.get("credits_name"):
+            notes.append("Your name is not in the credits yet: add it in Settings, under Credits.")
+        if not characters:
+            notes.append("No characters are cast in this project's shots, so there is no Characters list.")
+        text = titles.credits_markup(settings.get("credits_name"), settings.get("credits_roles"), characters, music, sound)
+        return text, notes
+
+    def generate_credits(self, project_id: str, shot_id: str | None = None, seconds: float | None = None,
+                         replace: bool = False, by: str = "user", text: str | None = None) -> dict:
+        """End credits rolling at a comfortable speed, made from the project (credits_text). Without a shot they get a shot of
+        their own at the end of the project, as long as the roll needs (`seconds` overrides); with one, they go in that shot.
+        A shot that already has credits is refused unless replace (the person may have edited them)."""
+        project = self.project(project_id)
+        made, notes = self.credits_text(project_id)
+        text = text if str(text or "").strip() else made  # the person may have edited the list before asking
+        with self.lock:
+            shot = None
+            if shot_id:
+                shot = self.shot(shot_id)
+                if shot["project_id"] != project_id:
+                    raise StudioError("that shot is not in this project")
+            else:
+                for sid in project.get("shots") or []:
+                    doc = self.store.get("shots", sid)
+                    if doc and any((l.get("title") or {}).get("template") == "end_credits" for l in doc.get("layers") or []):
+                        shot = self.shot(sid)
+                        break
+            old = next((l for l in (shot or {}).get("layers") or [] if (l.get("title") or {}).get("template") == "end_credits"), None)
+            if old and not replace:
+                raise StudioError(f"“{shot['name']}” already has end credits (you may have edited them): change them with title_update, "
+                                  "or pass replace=true to make the list again from the project")
+            opts = {"seconds": seconds} if seconds else {}
+            if old:
+                start = old["title"]["start"]
+                if seconds:
+                    end = start + max(1, round(seconds * shot["fps"]))
+                else:  # a new list is as long as it is: the roll runs at the comfortable speed again
+                    probe = {"width": shot["width"], "height": shot["height"], "fps": shot["fps"], "duration": 10 ** 6}
+                    try:
+                        end = start + titles.make("end_credits", text, probe, {})[0]["end"]
+                    except titles.TitleError as e:
+                        raise self._title_error(e) from None
+                if end > shot["duration"] and len(shot["layers"]) == 1:   # credits over black fill their shot
+                    self.update_shot(shot["id"], {"duration": end}, by)
+                layer = self.update_title(shot["id"], old["id"], {"text": text, "end": end}, by)
+            elif shot:
+                layer = self.add_title(shot["id"], "end_credits", text, by, **opts)
+            else:
+                layer, shot = self._credits_shot(project, text, seconds, by)
+        result = {"shot_id": shot["id"], "layer_id": layer["id"], "text": layer["title"]["text"], "start": layer["title"]["start"],
+                  "end": layer["title"]["end"], "seconds": layer["title"]["info"]["seconds"], "notes": notes}
+        if layer["title"]["info"].get("warning"):
+            result["notes"].append(layer["title"]["info"]["warning"])
+        return result
+
+    def _credits_shot(self, project: dict, text: str, seconds, by: str):
+        """A new shot at the end of the project holding a credits roll as long as the roll needs: (layer, shot)."""
+        probe = {"width": project.get("width", 1920), "height": project.get("height", 1080), "fps": project.get("fps", 24), "duration": 10 ** 6}
+        try:
+            title, _shapes = titles.make("end_credits", text, probe, {"seconds": seconds} if seconds else {})
+        except titles.TitleError as e:
+            raise self._title_error(e) from None
+        shot = self.create_shot(project["id"], "End credits", "The end credits roll over black.", title["end"], by, background=False)
+        layer = self.add_title(shot["id"], "end_credits", text, by, **({"seconds": seconds} if seconds else {}))
+        return layer, self.shot(shot["id"])
 
     # Drawings and generation ---------------------------------------------------------------------
     def drawings(self, shot_id: str, layer_id: str | None = None) -> list:
@@ -2264,7 +2472,8 @@ class Studio:
             layers.append({"id": l["id"], "name": l["name"], "kind": l["kind"], "step": l.get("step"),
                            "cast_id": l.get("cast_id"), "has_image": bool(l.get("blob")),
                            "keyed_props": sorted(k for k, v in l["transform"]["keys"].items() if v),
-                           "drawings": {d["frame"]: d["status"] for d in ds}})
+                           "drawings": {d["frame"]: d["status"] for d in ds},
+                           **({"title": titles.describe(l)} if l.get("title") else {})})
         return {
             "id": shot["id"], "name": shot["name"], "action": shot["action"], "fps": shot["fps"],
             "duration": shot["duration"], "seconds": round(shot["duration"] / shot["fps"], 2),

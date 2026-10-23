@@ -137,9 +137,9 @@ def ARR(desc="", items=None, **kw): return _t("array", desc, **({"items": items}
 def VEC(desc="", n=3): return ARR(desc, NUM(), minItems=n, maxItems=n)
 
 
-SHOT, CAST, LAYER = STR("Shot id (sht_…)"), STR("Cast member id (cst_…), see shot_get"), STR("Layer id (lyr_…), see shot_get")
-ASSET, JOBID = STR("Asset id (ast_…)"), {"job_id": STR("Job id (job_…)")}
-FRAME = INT("Frame number; 0 is the first frame", minimum=0)
+SHOT, CAST, LAYER = STR(), STR("from shot_get"), STR("from shot_get")
+ASSET, JOBID = STR(), {"job_id": STR()}
+FRAME = INT(minimum=0)
 EASE = STR("Easing of the segment that STARTS at this key", enum=model.EASES)
 DIRECTION = STR("Extra art direction for the image worker, e.g. 'low angle, rim light from the left'")
 NOTE = STR("Your reasoning or corrections in plain words; shown to the person and fed to any redraw")
@@ -226,6 +226,19 @@ def _shot(s):
             "environment_id": s.get("environment_id"),
             "layers": [{"id": x["id"], "name": x["name"], "kind": x["kind"]} for x in s["layers"]],
             "cast": [{"id": c["id"], "name": c["name"], "layer_id": c["layer_id"]} for c in s["cast"]]}
+
+
+def _title_call(api, method, path, a):
+    """title_add / title_update: the `anim` object is flattened into the title's settings; the answer is a short digest."""
+    body = {k: v for k, v in a.items() if k not in ("shot_id", "layer_id", "anim")}
+    anim = a.get("anim") or {}
+    if not isinstance(anim, dict):
+        raise ToolError('anim is an object like {"in": "fade", "out": "fade"}')
+    r = api.request(method, path, body={**body, **anim})
+    t = r["title"]
+    out = {"layer_id": r["id"], "name": r["name"], "template": t["template"], "start": t["start"], "end": t["end"],
+           "seconds": t["info"]["seconds"], "font": t["style"]["font"]}
+    return {**out, **({"warning": t["info"]["warning"]} if t["info"].get("warning") else {})}
 
 
 def _layer_keys(r, a):
@@ -391,12 +404,12 @@ tool("project_list", "Projects with their ordered shot ids.", http=("GET", "/api
 tool("project_create", "Start a film/episode (fps default 24, size 1920x1080).", PROJECT, ["name"],
      http=("POST", "/api/projects"))
 tool("project_update", "Change a project's settings or reorder `shots` (same ids).",
-     {"project_id": STR("Project id (prj_…)"), **PROJECT, "shots": ARR(items=STR())},
+     {"project_id": STR(), **PROJECT, "shots": ARR(items=STR())},
      http=("PATCH", "/api/projects/{project_id}"))
 tool("shot_create", "One continuous setup. Give `duration` in frames or `seconds`. It starts with a background layer, the "
      "default staging camera (pos [0,1.4,6], target [0,1,0], fov 35) and no cast. `action` says in words what happens; it "
      "feeds the drawing prompts.",
-     {"project_id": STR("Project id (prj_…)"), "name": STR(), "action": STR(), "duration": INT("Frames"), "seconds": NUM(),
+     {"project_id": STR(), "name": STR(), "action": STR(), "duration": INT("Frames"), "seconds": NUM(),
       "environment_id": STR("Environment asset")}, ["name"],
      http=("POST", "/api/projects/{project_id}/shots"), post=lambda r, a: _shot(r))
 tool("shot_get", "Compact shot summary: cast with pose-key frames, layers with drawing status per frame, camera keys, layout "
@@ -473,7 +486,7 @@ tool("camera3d_key", "Key the STAGING camera (3D): the viewpoint of pose guides,
      "key, a tracking key and a chase key for moves like a character running at the lens and leaping over it. Omitted "
      "values keep the current ones. Default pos [0,1.4,6], target [0,1,0], fov 35.",
      {"shot_id": SHOT, "frame": FRAME, "pos": VEC(), "target": VEC(), "fov": NUM(), "roll": NUM(), "look_at": REL,
-      "follow": REL, "ease": EASE}, ["frame"], http=("PUT", "/api/shots/{shot_id}/camera3d/keys"), ren={"frame": "f"})
+      "follow": OBJ("Like look_at (joint default pelvis); false clears it"), "ease": EASE}, ["frame"], http=("PUT", "/api/shots/{shot_id}/camera3d/keys"), ren={"frame": "f"})
 tool("camera_key", "Key the 2D compositing camera: pan_x/pan_y in pixels (positive pan_x moves the view right, content slides "
      "left), zoom (1 = none), rotation in degrees. Layers with parallax < 1 move less, which gives depth for free. Pans, "
      "push-ins and shakes cost no images: prefer them to redrawing.",
@@ -487,18 +500,18 @@ tool("object_add", "Place a layout block (box, cylinder, sphere) in the 3D stagi
      "landmarks. Blocks show in pose and layout guides. Meters, +Y up; pos is the base center, size [width, height, depth].",
      {"shot_id": SHOT, **OBJ_FIELDS}, ["name"], http=("POST", "/api/shots/{shot_id}/objects"))
 tool("object_update", "Move, resize or recolor a layout block.",
-     {"shot_id": SHOT, "object_id": STR("Object id (obj_…)"), **OBJ_FIELDS},
+     {"shot_id": SHOT, "object_id": STR("obj_…"), **OBJ_FIELDS},
      http=("PATCH", "/api/shots/{shot_id}/objects/{object_id}"))
 tool("object_fit", "Match a layout block to where the approved background plate actually painted its object, so "
      "characters, holdouts and props line up with the painting (image models paint sets at their own scale). Look at "
      "render_frame of the plate, then give base = [[x, y], [x, y]]: frame pixels of the object's front-bottom left and "
      "right ends where it meets the floor, and top = [x, y]: its top edge straight above the left end. The block keeps "
      "its depth unless `depth` is given; `floor` is the floor height there (meters).",
-     {"shot_id": SHOT, "object_id": STR("Object id (obj_…)"), "frame": FRAME,
+     {"shot_id": SHOT, "object_id": STR("obj_…"), "frame": FRAME,
       "base": ARR("[[x, y], [x, y]] frame pixels", ARR(items=NUM())), "top": VEC("[x, y] frame pixels", 2),
       "depth": NUM("Meters"), "floor": NUM("Meters")}, ["shot_id", "object_id", "base"],
      http=("POST", "/api/shots/{shot_id}/objects/{object_id}/fit"))
-tool("object_delete", "Remove a layout block.", {"shot_id": SHOT, "object_id": STR("Object id (obj_…)")},
+tool("object_delete", "Remove a layout block.", {"shot_id": SHOT, "object_id": STR("obj_…")},
      http=("DELETE", "/api/shots/{shot_id}/objects/{object_id}"))
 
 # Tools: layers ------------------------------------------------------------------------------------------------------
@@ -527,6 +540,32 @@ tool("layer_key", "Key a layer transform property at a frame (pixels for x/y, fa
 tool("layer_key_delete", "Delete a layer property key.",
      {"shot_id": SHOT, "layer_id": LAYER, "prop": STR(enum=model.LAYER_PROPS), "frame": FRAME},
      http=("DELETE", "/api/shots/{shot_id}/layers/{layer_id}/keys/{prop}/{frame}"), post=_layer_keys)
+
+# Tools: titles and credits ------------------------------------------------------------------------------------------
+TITLE_TIME = {"start": INT("First frame it shows", minimum=0), "end": INT("Frame it ends before"), "seconds": NUM("Length, instead of end")}
+TITLE_LOOK = {
+    "style": OBJ("font (look sans|display|serif|elegant|comic|mono, or an installed family), weight, size (% of frame height), color, "
+                 "accent, outline (none|thin|thick), shadow (none|soft|hard|glow), box (none|plate|band|dim), line_spacing, align, "
+                 "anchor (tl tc tr ml mc mr bl bc br: inside the title-safe area), dx, dy (% of frame), width (wrap, %), caps"),
+    "anim": OBJ("in (fade|slide|type|none), out (fade|slide|none), side (slide from left|right|top|bottom), in_frames, out_frames, "
+                "motion (roll: credits at one speed | crawl: one line across a band | none)")}
+
+tool("title_add", "Put text on the picture from a template, as a layer every export includes: opening_title (title, subtitle), "
+     "title_card (words), lower_third (name, role), caption (words), chapter_card (label, name), end_credits (a roll; with no text "
+     "it is made from the project). Each line of `text` fills the next slot. Set start and seconds; the style is already good, so "
+     "pass only what was asked for. Check with render_frame.",
+     {"shot_id": SHOT, "template": STR(enum=["opening_title", "title_card", "lower_third", "caption", "chapter_card", "end_credits"]),
+      "text": STR(), **TITLE_TIME, **TITLE_LOOK}, ["shot_id", "template"],
+     fn=lambda api, a: _title_call(api, "POST", f"/api/shots/{a['shot_id']}/titles", a))
+tool("title_update", "Change a title's words, template, style, timing or animation; only what you give changes (layer_delete removes one).",
+     {"shot_id": SHOT, "layer_id": LAYER, "template": STR(), "text": STR(), **TITLE_TIME, "style": OBJ("As title_add"),
+      "anim": OBJ("As title_add")}, ["shot_id", "layer_id"],
+     fn=lambda api, a: _title_call(api, "PATCH", f"/api/shots/{a['shot_id']}/titles/{a['layer_id']}", a))
+tool("credits_generate", "End credits rolling at a comfortable speed, made from the project: the person's name and roles (their "
+     "settings), characters and their voices, music, the tools used. They get a new final shot as long as the roll needs, or go in "
+     "`shot_id`. Edit the list with title_update; making it again over edits needs replace=true. The result says what is missing.",
+     {"project_id": STR(), "shot_id": SHOT, "seconds": NUM("Roll length"), "replace": BOOL()}, ["project_id"],
+     http=("POST", "/api/projects/{project_id}/credits"))
 
 # Tools: drawing -----------------------------------------------------------------------------------------------------
 tool("draw_key", "Queue ONE key drawing on a cast member's cel layer at `frame`. The worker gets the sheet, pose guide "
@@ -662,7 +701,7 @@ tool("job_bump", "Move a waiting or queued job to the front of the queue (e.g. a
      "depend on).", JOBID, http=("POST", "/api/jobs/{job_id}/bump"), post=lambda r, a: _job(r))
 
 # Tools: notes -------------------------------------------------------------------------------------------------------
-NOTE_ID = {"note_id": STR("Note id (note_…)")}
+NOTE_ID = {"note_id": STR("note_…")}
 tool("notes_list", "Review notes, optionally for one shot and/or status.",
      {"shot_id": SHOT, "status": STR(enum=["open", "resolved"])},
      http=("GET", "/api/notes"), ren={"shot_id": "shot"})

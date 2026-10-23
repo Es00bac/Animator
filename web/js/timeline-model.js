@@ -4,6 +4,7 @@ import { exposure } from './rig3d.js';
 import { STATUS_LABEL } from './ui.js';
 import { intentPhrase } from './intents.js';
 import { jobAt, stateAt, stripTip } from './timeline-frames.js';
+import { barPart, secondsText } from './titles.js';
 
 export const HEAD_W = 220;
 export const RULER_H = 46;
@@ -11,7 +12,8 @@ export const NOTE_Y = 38;
 export const PAD = 14;
 export const ROW_H = { cam: 26, cel: 60, layer: 30 };
 export const STRIP_H = 8;   // the frame-state strip under a drawing layer's cells
-export const KIND_LABEL = { background: 'Background', cel: 'Drawing layer', vector: 'Vector layer', image: 'Image layer', guide: 'Guide layer' };
+export const KIND_LABEL = { background: 'Background', cel: 'Drawing layer', vector: 'Vector layer', image: 'Image layer', guide: 'Guide layer', title: 'Title' };
+export const kindOf = (layer) => (layer.title ? 'title' : layer.kind);   // a title is a vector layer made from words
 export const cadenceName = (n) => ({ 1: 'ones', 2: 'twos', 3: 'threes' }[n] || (n > 3 ? `${n}s` : ''));
 export const cadenceHint = (n) => (n === 1 ? 'a new drawing on every frame (on ones)' : `a new drawing every ${n === 2 ? '2nd' : n === 3 ? '3rd' : `${n}th`} frame (on ${cadenceName(n)})`);
 export const SLOT_STATUS = ['planned', 'waiting', 'queued', 'running', 'review', 'approved', 'rejected', 'failed', 'cancelled'];
@@ -128,6 +130,10 @@ export function hitTest(M, geo, x, y, noteHits = []) {
   const dist = (d) => Math.hypot(x - geo.cx(d.f), ry - d.y);
   const near = diamondsOf(row).filter((d) => Math.abs(x - geo.cx(d.f)) <= 7 && Math.abs(ry - d.y) <= (d.kind === 'xform' ? 6 : 8)).sort((a, b) => dist(a) - dist(b));
   if (near.length) out.diamond = near[0];
+  if (row.layer?.title && !out.diamond) {   // its bar: the two ends retime it, the middle moves it
+    const t = row.layer.title, part = barPart(x, geo.x(t.start), geo.x(t.end));
+    if (part) out.titlePart = part;
+  }
   if (row.type === 'cel' && !out.diamond) {
     out.drawing = row.byFrame.get(frame) || null;
     const run = row.runs.find((r) => frame >= r.a && frame <= r.b);
@@ -177,6 +183,11 @@ export function describe(hit, M, state) {
     }
     if (hit.slot) return { title: `${name} · ${at(frame)}`, lines: [`Empty slot on ${cadenceName(row.layer.step) || 'this cadence'}`, 'No drawing is planned here yet. Use “Fill in-betweens”.'] };
     return { title: `${name} · ${at(frame)}`, lines: [row.drawings.length ? 'No drawing here' : 'No drawings yet. Right-click for “Draw key at this frame”.'] };
+  }
+  if (row.type === 'layer' && row.layer.title) {
+    const l = row.layer, t = l.title;
+    return { title: `${l.name} · ${at(frame)}`, lines: [`On the picture ${secondsText(t.start, fps)} to ${secondsText(t.end, fps)} (frames ${t.start}–${t.end})`,
+      'Drag its ends to change when it starts and stops; drag the middle to move it'] };
   }
   if (row.type === 'layer') {
     const l = row.layer;

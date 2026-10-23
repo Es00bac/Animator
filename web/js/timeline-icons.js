@@ -16,6 +16,7 @@ const ICONS = {
   image: '<rect x="2" y="3" width="12" height="10" rx="1.6"/><circle cx="5.7" cy="6.4" r="1"/><path d="M2.6 12l3.6-3.4 2.4 2.2 2-1.8 3.2 3"/>',
   vector: '<path d="M3.2 12.2C4.2 6 6.2 4 8 4s3.8 2 4.8 8.2"/><rect x="1.8" y="11.2" width="2.8" height="2.8" rx=".5"/><rect x="11.4" y="11.2" width="2.8" height="2.8" rx=".5"/><circle cx="8" cy="4" r="1.4"/>',
   guide: '<path d="M8 2v12M2 8h12"/><circle cx="8" cy="8" r="3" stroke-dasharray="2 1.6"/>',
+  title: '<path d="M3 4.2h10M8 4.2v8.6M6 12.8h4"/>',
   camera: '<rect x="1.8" y="4.5" width="9" height="7" rx="1.6"/><path d="M11 7.4l3.2-1.9v5L11 8.6z"/>',
   move: '<path d="M8 2v12M2 8h12M8 2L6.4 3.6M8 2l1.6 1.6M8 14l-1.6-1.6M8 14l1.6-1.6M2 8l1.6-1.6M2 8l1.6 1.6M14 8l-1.6-1.6M14 8l-1.6 1.6"/>',
   fit: '<path d="M3 6V3h3M10 3h3v3M13 10v3h-3M6 13H3v-3"/>',

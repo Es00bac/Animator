@@ -9,6 +9,7 @@ import { createNotes } from './stage-notes.js';
 import { createGizmo } from './stage-gizmo.js';
 import { createPalette } from './stage-layers.js';
 import { onLockChange } from './layer-lock.js';
+import { applyDraft } from './titles.js';
 
 const PAD = 18;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -176,7 +177,7 @@ export async function mount(container, ctx) {
     g.clearRect(0, 0, canvas.width, canvas.height);
     g.setTransform(dpr * V.scale, 0, 0, dpr * V.scale, dpr * frame.x, dpr * frame.y);
     const cel = selectedCel(shot);
-    const rep = comp.render(g, gizmo.preview(shot, f), f, {
+    const rep = comp.render(g, applyDraft(gizmo.preview(shot, f), ctx.state.draft), f, {
       W: frame.W, H: frame.H, mode: S.mode, drawings: ctx.state.drawings, rig, playing: ctx.state.playing,
       genSize: ctx.state.overview?.settings?.gen_size || GEN_SIZE,
       onion: S.onion && cel ? { layerId: cel.id, opacity: 0.25 } : null,
@@ -211,6 +212,8 @@ export async function mount(container, ctx) {
       const [kind, text, tip] = (SOURCE_LABEL[l.source] || (() => ['muted', l.kind === 'cel' ? 'no drawing yet' : 'no image', 'Nothing to show for this layer here.']))(l);
       return [kind, `${l.name || l.kind} · ${text}`, tip];
     });
+    const d = ctx.state.draft;
+    if (d && d.shotId === shot.id && !d.layerId) chips.push(['muted', 'Title preview · not added yet', 'A title you are typing in the Shot tab. It shows here until you add it or clear its words.']);
     const sig = [f, shot.duration, fps, S.mode, rigOn(), busy.map((j) => j.id).join(), chips.map((c) => `${c[0]}:${c[1]}`).join('|')].join('#');
     if (sig === hudSig) return;
     hudSig = sig;
@@ -295,6 +298,7 @@ export async function mount(container, ctx) {
   ctx.on('drawings', (d) => { comp.preload(ctx.state.shot, d); draw(); palette.sync(); });
   ctx.on('notes', () => notes.sync());
   ctx.on('jobs', () => invalidate());
+  ctx.on('draft', () => invalidate());
   ctx.on('select', ({ kind }) => { if (kind === 'noteId') notes.sync(); else { invalidate(); if (kind === 'layerId') palette.sync(); } });
   ctx.on('tab', ({ area, tab }) => { if (area === 'center' && tab === 'stage') { invalidate(); palette.place(); } });
   palette.onChange(() => { paintToolbar(); invalidate(); });

@@ -44,7 +44,14 @@ live in the browser.
 5. **Review and notes.** New pictures wait in **Review** next to everything the model was given
    (references, guide, end frames), with an A/B flip against the pose guide. Pin notes on the
    frame (*good*, *fix*, *idea*, *question*); the director reads them and redraws.
-6. **Export** an MP4 or a PNG sequence, either as the finished frames or as an animatic in which
+6. **Titles and credits.** Words on the picture from templates: opening titles, title cards, lower
+   thirds, captions, chapter cards and end credits. Pick a kind, type the words and see them at the
+   playhead (Shot tab, **Titles**), or ask the director to add them; the studio chooses a good
+   typeface from the fonts installed on your computer and keeps the text inside the title-safe
+   area. They fade, slide or type in, and a credits roll climbs at one steady speed. End credits
+   are made from the project: your name and roles (Settings), the characters and their voices,
+   music and the tools used. Titles are ordinary layers: they are in every export.
+7. **Export** an MP4 or a PNG sequence, either as the finished frames or as an animatic in which
    mannequins stand in for drawings that don't exist yet.
 
 ## The interface
@@ -52,7 +59,7 @@ live in the browser.
 | Area | What it shows |
 |---|---|
 | Top bar | Project and shot, live agent chips, queue summary, pause/resume, settings |
-| Library / Shot (left) | Asset cards with sheet progress and lineage; the shot, cast, layer and camera inspector |
+| Library / Shot (left) | Asset cards with sheet progress and lineage; the shot, cast, layer, **titles** and camera inspector |
 | Composite (centre) | Live layered playback, animatic/final, onion skin, safe areas, click-to-pin notes; a **layers palette** (thumbnails, visibility, lock, drag to reorder) and **click to select** a layer on the picture, then move, scale, rotate or skew it with handles: letting go keys the change at the playhead |
 | Rig & staging (centre) | The scene in your own Orbit or Fly view (the shot camera is drawn as a camera with its view cone and path), a look through the shot camera, Set camera from view, onion skin, joint and preset editing, layout blocks |
 | Reference sheet (centre) | Every view of the selected asset, version history and *what was sent to the model* |
