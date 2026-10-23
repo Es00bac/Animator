@@ -11,7 +11,7 @@ import threading
 import numpy as np
 from PIL import Image
 
-from . import audio, carry as carrying, faces, fonts, lights, model, previs, prompts, rig, scenes, shotplan, timing, titles
+from . import audio, carry as carrying, context as strategies, faces, fonts, lights, model, previs, prompts, rig, scenes, shotplan, timing, titles
 from .config import DEFAULT_SETTINGS
 from .errors import Forbidden, NeedsReason, NotFound, StudioError  # noqa: F401 - re-exported for the rest of the studio
 from .events import EventBus
@@ -863,14 +863,18 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
         return self.store.list("projects")
 
     def create_project(self, name: str, description: str = "", by: str = "user", **extra) -> dict:
-        extra = {k: v for k, v in extra.items() if k in ("fps", "width", "height", "style_id")}
+        extra = {k: v for k, v in extra.items() if k in ("fps", "width", "height", "style_id", "context")}
+        if "context" in extra:   # what the image model is given with each drawing (animator/context.py): the person's to set
+            if by != "user":
+                raise Forbidden("Only the person can choose what the image model is given with each drawing (context).")
+            extra["context"] = strategies.check(extra["context"])
         p = model.new_project(name, description, **extra)
         self.store.put("projects", p)
         self.bus.publish("project.created", f"Created project “{p['name']}”", by, project_id=p["id"])
         return p
 
     def update_project(self, id: str, changes: dict, by: str = "user") -> dict:
-        allowed = {"name", "description", "fps", "width", "height", "style_id", "shots"}
+        allowed = {"name", "description", "fps", "width", "height", "style_id", "shots", "context"}
         with self.lock:
             p = self.project(id)
             for k, v in changes.items():
@@ -878,6 +882,10 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
                     raise StudioError(f"cannot change {k}")
                 if k == "shots" and sorted(v) != sorted(p["shots"]):
                     raise StudioError("shots may only be reordered here")
+                if k == "context":   # what the image model is given with each drawing (animator/context.py): the person's to set
+                    if by != "user":
+                        raise Forbidden("Only the person can choose what the image model is given with each drawing (context).")
+                    v = strategies.check(v)
                 p[k] = v
             self.store.put("projects", p)
         self.bus.publish("project.updated", f"Updated project “{p['name']}”", by, project_id=id)
@@ -2970,6 +2978,7 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
         if job.get("shot_id"):
             shot = self.shot(job["shot_id"])
             project = self.store.get("projects", shot["project_id"])
+        ctx = strategies.of(project)   # what a character's drawing is given besides its pose guide (animator/context.py): all of it by default
         if job["type"] == "reference_view":
             asset = self.asset(job["asset_id"])
             style = self.store.get("assets", asset.get("style_id")) if asset.get("style_id") else None
@@ -3025,7 +3034,7 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
                                  "positioned exactly where it belongs on this canvas")
                     neighbours.append((x, placed, word))
             anchored = False
-            if ends and any(d and d.get("origin") != "key" for _x, d, _w, _wh in ends):
+            if ends and ctx.uses("anchors") and any(d and d.get("origin") != "key" for _x, d, _w, _wh in ends):
                 # A deep in-between: its neighbours are in-betweens themselves, and any drift in them would carry on.
                 # The run's original approved keys travel with it as the design's source of truth (not its pose).
                 for d, when in self._anchor_keys(shot, layer, f, {x for x, *_r in ends}):
@@ -3049,12 +3058,12 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
                             "on this canvas where it was: the same character model; this frame's pose follows the "
                             "pose guide and must flow naturally from and into the neighbouring drawings")
             used = []   # (view, blob) of the character's reference views the model is given: what the drawing is made from (made_from)
-            for v in self._views_for_angle(subject, shot, member, f)[:3 if anchored else None]:
+            for v in ctx.views(self._views_for_angle(subject, shot, member, f)[:3 if anchored else None]):
                 add((subject["views"][v].get("approved") or {}).get("blob"),
                     f"Model sheet of {subject['name']}, {v.replace('_', ' ')} view — exact design to follow")
                 used.append((v, (subject["views"][v].get("approved") or {}).get("blob")))
             own = faces.parts_of(shot, member["id"]) & set(rig.FACE_PARTS) if layer.get("part") != "body" else set()
-            for v, label in self._detail_sheets(subject, shot, member, f):   # only the details this frame needs
+            for v, label in (self._detail_sheets(subject, shot, member, f) if ctx.uses("detail_sheets") else []):   # only the details this frame needs
                 if (v == "expressions" and "eyes" in own) or (v == "mouths" and "mouth" in own):
                     continue   # (the eyes and mouth cels carry those: this drawing keeps its face plain)
                 add(subject["views"][v]["approved"]["blob"], label)
@@ -3066,12 +3075,12 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
                 (" (faint ghosts show the start and end poses)" if onion else ""))
             held = guide.held_by(shot, member, f) if layer.get("part") != "head" else []   # blocks in their hands now
             for o in held:   # the design of what they hold, so the model draws it in the hand
-                item = self.store.get("assets", o["asset_id"]) if o.get("asset_id") else None
+                item = self.store.get("assets", o["asset_id"]) if o.get("asset_id") and ctx.uses("held_design") else None
                 if item:
                     hero = model.view_keys(item["kind"])[0]
                     add((item["views"].get(hero, {}).get("approved") or {}).get("blob"),
                         f"Design of the held {o['name']}, {hero.replace('_', ' ')} view — draw it in the hand exactly like this")
-            around = [x for x in range(f - 3, f + 4) if 0 <= x < shot["duration"]]
+            around = [x for x in range(f - 3, f + 4) if 0 <= x < shot["duration"]] if ctx.uses("motion_strip") else []
             if len(around) > 1:  # the motion this frame is part of: where every limb comes from and where it goes
                 swin, _ = self.cel_window(shot, member, f, around, crop=bool(layer.get("crop")), part=layer.get("part"))
                 add(self.store.put_blob_image(guide.render_motion_strip(shot, member, f, around, swin)),
@@ -3079,32 +3088,34 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
                     f"frames {around[0]}-{around[-1]} through this shot's camera, one panel per frame, left to right in "
                     "time; the outlined panel is THIS frame. See where every limb comes from and where it is going, "
                     "and draw this frame as one moment of that movement (weight, swing, follow-through)")
-            for x, placed, word in neighbours:  # how the mannequin maps onto her body in the drawings around this one
+            for x, placed, word in (neighbours if ctx.uses("overlays") else []):  # how the mannequin maps onto her body in the drawings around this one
                 add(self.store.put_blob_image(guide.render_overlay(shot, member, x, placed, size, window)),
                     f"The {word.lower()} drawing (frame {x}) with ITS mannequin drawn over it: the same mannequin parts "
                     "on the same body parts. Move every part from there exactly as the mannequin moves to this frame")
-            labeled = guide.render_pose_labeled(shot, f, member, size, window, [x for x, _p, _w in neighbours])
-            add(self.store.put_blob_image(labeled), "LABELED copy of the pose guide, for reading only (never draw text, "
-                "arrows or the legend): which hand and foot is which, where the face points, and arrows from where each "
-                "hand and foot was in the neighbouring drawings to where it is now")
-            study = guide.render_light_study(shot, f, member, size, window)
+            if ctx.uses("labeled"):
+                labeled = guide.render_pose_labeled(shot, f, member, size, window, [x for x, _p, _w in neighbours])
+                add(self.store.put_blob_image(labeled), "LABELED copy of the pose guide, for reading only (never draw text, "
+                    "arrows or the legend): which hand and foot is which, where the face points, and arrows from where each "
+                    "hand and foot was in the neighbouring drawings to where it is now")
+            study = guide.render_light_study(shot, f, member, size, window) if ctx.uses("light_study") else None
             if study is not None:
                 add(self.store.put_blob_image(study), "LIGHT STUDY for this frame: the same mannequin lit exactly by "
                     "this shot's lights (colors, directions, hard shadow side, rim highlights). Light the character "
                     "the same way; it never changes between frames unless the lights move")
-            turn = guide.render_pose_turnaround(shot, f, member)
-            add(self.store.put_blob_image(turn), "The SAME POSE from three more angles, for reading only (three-quarter, "
-                "side and from above, each labeled): which arm and leg are nearer the shot camera, how far forward each "
-                "reaches and how the body twists. Draw from the pose guide's camera, not these")
+            if ctx.uses("turnaround"):
+                turn = guide.render_pose_turnaround(shot, f, member)
+                add(self.store.put_blob_image(turn), "The SAME POSE from three more angles, for reading only (three-quarter, "
+                    "side and from above, each labeled): which arm and leg are nearer the shot camera, how far forward each "
+                    "reaches and how the body twists. Draw from the pose guide's camera, not these")
             from . import compose
 
-            backdrop = compose.render_backdrop(self.store, shot, f, window, size)
+            backdrop = compose.render_backdrop(self.store, shot, f, window, size) if ctx.uses("backdrop") else None
             if backdrop is not None:
                 behind = self.store.put_blob_image(backdrop)
                 add(behind, "The background behind the character on this canvas, for scale, perspective and lighting "
                             "only — do not draw it")
             pose = rig.evaluate(member["keys"], f)
-            if style:
+            if style and ctx.uses("style"):
                 add((style["views"]["sample"].get("approved") or {}).get("blob"), "Art style reference (style only)")
             if layer.get("part"):  # split cel: the other part's drawing nearest in time, placed on this canvas
                 for other in shot["layers"]:
@@ -3131,7 +3142,7 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
                                          layered=sorted(own, key=rig.PART_ORDER.index))
             frozen = {"prompt": prompt, "images": images, "size": list(size), "cutout": True,
                       "key_color": subject.get("key_color", "#00ff00"), "fit": "contain", "guide": gblob,
-                      "placement": window}
+                      "placement": window, "context": ctx.name}
             attached = {im["blob"] for im in images}   # (a view the cap left out was not given)
             frozen["made_from"] = self._made_from(shot, member, subject, f, [(x, d) for x, d, _w, _wh in ends],
                                                   [(v, b) for v, b in used if b in attached])
@@ -3270,6 +3281,7 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
         subject = self.asset(member["asset_id"])
         style = self.store.get("assets", project.get("style_id")) if project and project.get("style_id") else None
         part, f, step = layer["part"], job["frame"], faces.step_of(layer)
+        ctx = strategies.of(project)   # (animator/context.py)
         W, H = shot["width"], shot["height"]
         window, size = self.cel_window(shot, member, f, part=part)
         state = faces.state(shot, member, part, f, step)
@@ -3294,14 +3306,14 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
                 f"colors, any hair strands that cross the brows or cheeks) and change only the {name}")
         face = faces.record(shot, member, part, f, step, on=under)
         views = subject.get("views") or {}
-        if part == "mouth" and (views.get("mouths") or {}).get("approved"):
+        if part == "mouth" and (views.get("mouths") or {}).get("approved") and ctx.uses("detail_sheets"):
             add(views["mouths"]["approved"]["blob"], f"MOUTH SHAPES of {subject['name']} (labeled): this frame's mouth is "
                 f"“{state['shape']}”: draw exactly that shape")
-        if (part == "eyes" or state["expression"]) and (views.get("expressions") or {}).get("approved"):
+        if (part == "eyes" or state["expression"]) and (views.get("expressions") or {}).get("approved") and ctx.uses("detail_sheets"):
             ex = f"This frame's expression: {state['expression']}" if state["expression"] else "Calm eyes and brows for this frame"
             add(views["expressions"]["approved"]["blob"], f"EXPRESSION SHEET of {subject['name']}: how this face looks in "
                 f"each expression. {ex}")
-        for v in self._views_for_angle(subject, shot, member, f)[:2]:
+        for v in ctx.views(self._views_for_angle(subject, shot, member, f)[:2]):
             add((views[v].get("approved") or {}).get("blob"), f"Model sheet of {subject['name']}, {v.replace('_', ' ')} view — "
                 "exact design to follow")
         guide_img = guide.render_pose_guide(shot, f, size=size, cast_ids=[member["id"]], window=window, occlude=False,
@@ -3323,14 +3335,14 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
                     f"Approved drawing of this character at frame {d['frame']} ({when} in this shot), the {name} as drawn for "
                     f"another frame and placed where the head carries it now: the same design, line weight and color; this "
                     f"frame's {name} changes as the pose guide and the words say")
-        if style:
+        if style and ctx.uses("style"):
             add((style["views"]["sample"].get("approved") or {}).get("blob"), "Art style reference (style only)")
         prompt = prompts.face_drawing(subject, shot, f, images, part=part, state=state, project=project, style=style,
                                       direction=job["request"].get("direction", ""), note=job["request"].get("note", ""),
                                       size=size)
         return {"prompt": prompt, "images": images, "size": list(size), "cutout": True,
                 "key_color": subject.get("key_color", "#00ff00"), "fit": "contain", "guide": gblob, "placement": window,
-                "face": face}
+                "face": face, "context": ctx.name}
 
     # What a job gives the model: the interface's "What the model sees" and the directors' view of it ----------------
     def job_inputs(self, job_id: str) -> dict:

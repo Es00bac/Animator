@@ -195,7 +195,8 @@ a screening room playing every shot as it currently stands (previews re-rendered
 
 Everything lives in `~/.local/share/animator/` (or `$ANIMATOR_HOME`): `studio.db` (SQLite
 documents), `blobs/` (immutable, content-addressed PNGs and mp3/wav takes), `exports/`, and `events.jsonl` (the
-activity log). Start with `--paused` to inspect a studio without starting any queued drawings.
+activity log). Start with `--paused` to inspect a studio without starting any queued drawings. A quality-reel run keeps its own studio data,
+in the same layout, under `~/.local/share/animator-reel/<name>` (open one with `serve --data` on another port, `--paused`).
 
 ## Command line
 
@@ -204,8 +205,32 @@ python3 -m animator serve [--port N] [--data DIR] [--paused]
 python3 -m animator status | assets [kind] | jobs [status]
 python3 -m animator approve JOB | reject JOB [note]
 python3 -m animator export SHOT [--format mp4|png] [--mode final|animatic]
+python3 -m animator reel build|bundle|run|report|compare ...   # the quality reel, below
 python3 -m unittest discover -s tests -v      # offline: fake Codex, Claude and ElevenLabs, no model turns
 ```
+
+### The quality reel
+
+Which of the pictures a drawing is given (the model sheet's views, the motion strip, the turnaround, the anchors, the detail sheets...) help the
+image model and which only crowd it? The **quality reel** is a repeatable 24-second reel of the hard cases (a line of dialogue on split cels, a
+planted walk, a head turn in close-up, a hand lifting a mug, a jump, a camera move behind a pillar) that is drawn once for each **context
+strategy**, measured by the studio's own checks and judged by you side by side. It runs in a sandbox data directory of its own, never in your
+studio (real runs go under `~/.local/share/animator-reel/NAME`, never `/tmp`).
+
+| Command | What it does |
+|---|---|
+| `reel build --data DIR [--bundle B] [--shots 2,5]` | the library, the project and the six shots, staged with the studio's motion tools and planned with acceptance criteria; no picture, the same documents every time |
+| `reel run --data DIR --strategy NAME [--bundle B] [--shots ..] [--workers N] [--remote host:N] [--sheets-only]` | builds the reel, sets the sandbox's review policy to auto, plans every drawing (`fill_motion`, face plans), lets the engine draw it all, waits, exports `reel.mp4` and writes `report.json` and `report.md` |
+| `reel bundle --data DIR --out B` | saves the approved library, the dialogue take and the backgrounds, so that every run has the same designs, voice and sets (make the first one with `reel run --sheets-only`, then bundle) |
+| `reel report --data DIR` | measures what a data directory holds again and rewrites the report |
+| `reel compare DIR... [--out O]` | a table of the runs and one video with a labelled tile for each strategy |
+
+The project setting `context` (yours alone to set) names the strategy: `full` (everything: today's behaviour and the default), `lean` (the hero
+view, the pose guide and the endpoints only), and one ablation each: `no_motion_strip`, `no_turnaround`, `no_anchors`, `one_view`,
+`no_detail_sheets`. The report counts the sequence review's flags by kind and severity, the plan's criteria as measured, how well each drawing
+follows its pose guide and how far its colours stray from the approved sheet, what was drawn and what failed, and the time. **These numbers
+find faults; they cannot judge acting, appeal or timing, and a run with fewer flags is not therefore better. Your eyes decide.** See
+[docs/design.md](docs/design.md) "Quality reel".
 
 Requirements, all from Portage: Python 3 with numpy and Pillow, ffmpeg (with ffprobe), the Codex CLI
 and Claude Code, ssh to the desktop for sound, and for the desktop app Electron 44 (`dev-util/electron-bin:44`).

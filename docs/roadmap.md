@@ -91,6 +91,15 @@ workspace they came from.
   before it stages or draws, the person reads and edits in the Shot tab, and every drawing is told its story moment from. Acceptance points are measured by the studio from the rig
   (every frame drawn, direction, planted feet and hands, framing, length) or judged and ticked by the person alone; beats show on the timeline's ruler. Still to come: the pixel
   review of a drawn sequence as one more kind of check (a hook is in place), plans per scene.
+- **What the model should see, measured: the quality reel (built, docs/design.md "Quality reel").** A repeatable 24-second reel of the hard cases
+  (dialogue on split cels, a planted walk, a head turn in close-up, a hand and a mug, a jump, a camera move behind a pillar) is built the same
+  way every time (`python3 -m animator reel build`), its library, voice and backgrounds fixed by a bundle, and drawn once for each **context
+  strategy** (`context.py`, the project setting `context`: `full`, `lean`, and one ablation each for the motion strip, the turnaround, the
+  anchors, the model-sheet views and the detail sheets) in a sandbox (`reel run`). The report counts what the studio's own checks find (the
+  sequence review's flags by kind and severity, the plan's measured criteria, pose agreement, design drift, drawings made and failed, wall time)
+  and `reel compare` puts the runs side by side in a table and one labelled video; the numbers find faults, the person's eyes decide. Still to
+  come: the first real runs (which strategy holds up, and whether the sequence review's limits, set with synthetic drawings, are right for real
+  drawings), strategies for region edits and for the lighting and style inputs, and a bundle per project.
 - **What the model sees, visible:** for any frame, the exact attachments (guide, side view, labeled copy, light study,
   neighbours with overlays) and the prompt, in the interface. *Built* (docs/design.md "Seeing it"): a panel opened from the
   timeline's selected frame (and a background row's menu), Review items and reference-sheet views, with a preview for a
