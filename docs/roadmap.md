@@ -64,7 +64,9 @@ workspace they came from.
   counter-turning chest, lagging arm swing, start and stop. Still to come: a flat-footed **waddle** for bodies whose
   feet outsize their legs (penguin, duck), curved paths and turns, stairs and slopes, carrying weight.
 - **What the model sees, visible:** for any frame, the exact attachments (guide, side view, labeled copy, light study,
-  neighbours with overlays) and the prompt, in the interface.
+  neighbours with overlays) and the prompt, in the interface. *Built* (docs/design.md "Seeing it"): a panel opened from the
+  timeline's selected frame (and a background row's menu), Review items and reference-sheet views, with a preview for a
+  drawing that has not started; reaching it from the director (an MCP tool) and from layout blocks on the stage is still to do.
 
 ## Phase 6 — Articulated cut-outs ("stamp" pieces)
 - A character can be drawn once as parts (head, torso, upper/lower arms, hands, legs) from its sheet; the rig poses the

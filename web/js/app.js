@@ -43,6 +43,11 @@ const ctx = {
     this.emit('tab', { area, tab });
   },
   toast, modal, form, el,
+  // "What the model sees" for a job (model-sees.js is loaded when first needed): the pictures and words the image model is given.
+  async showModelSees(jobId) {
+    if (!jobId) return;
+    try { await (await import('./model-sees.js')).openModelSees(this, jobId); } catch (e) { toast(e.message, 'error'); }
+  },
   async refresh(what) {
     const s = this.state;
     try {
@@ -247,7 +252,8 @@ async function boot() {
   }));
   await ctx.refresh('all');
   await renderProjects();
-  // A link like /#shot=sht_123 opens that shot (and its project); /#shot=sht_123&f=36 opens it at frame 36.
+  // A link like /#shot=sht_123 opens that shot (and its project); /#shot=sht_123&f=36 opens it at frame 36; add &job=job_… to open
+  // what the image model is given for that job.
   const hash = new URLSearchParams(location.hash.slice(1));
   const linked = hash.get('shot');
   const projects = ctx.state.overview?.projects || [];
@@ -258,6 +264,7 @@ async function boot() {
   if (pick) await ctx.openProject(pick.id);
   const at = parseInt(hash.get('f'), 10);
   if (owner && Number.isFinite(at) && ctx.state.shot?.id === linked) ctx.setFrame(at);
+  if (hash.get('job')) ctx.showModelSees(hash.get('job'));   // #job=job_… opens "What the model sees" for that job
   listen(onEvent);
   // Playback clock shared by all modules.
   // Frames fall on a fixed beat (lastT advances by one frame length), not on the display's refresh ticks: restarting the

@@ -41,8 +41,9 @@ live in the browser, or in the [desktop app](#desktop-app) that wraps it.
    frame with feathered seams and motion blur. A cel layer can **carry** its held drawings with
    the rig, so drawings on twos still travel, scale and spin smoothly. The director uses these
    before asking for more drawings.
-5. **Review and notes.** New pictures wait in **Review** next to everything the model was given
-   (references, guide, end frames), with an A/B flip against the pose guide. Pin notes on the
+5. **Review and notes.** New pictures wait in **Review** next to the pictures the model was given
+   (references, guide, end frames), with an A/B flip against the pose guide, and a **What the model sees**
+   panel that shows all of it, and the words, in plain language. Pin notes on the
    frame (*good*, *fix*, *idea*, *question*); the director reads them and redraws.
 6. **Sound.** Characters get voices (ElevenLabs), and a shot or scene gets dialogue, effects, music
    and ambience written as text cues. Each cue becomes takes that wait in Review like drawings (you
@@ -61,7 +62,8 @@ live in the browser, or in the [desktop app](#desktop-app) that wraps it.
 | Library / Shot (left) | Asset cards with sheet progress and lineage; the shot, cast, layer and camera inspector |
 | Composite (centre) | Live layered playback, animatic/final, onion skin, safe areas, click-to-pin notes; a **layers palette** (thumbnails, visibility, lock, drag to reorder) and **click to select** a layer on the picture, then move, scale, rotate or skew it with handles: letting go keys the change at the playhead |
 | Rig & staging (centre) | The scene in your own Orbit or Fly view (the shot camera is drawn as a camera with its view cone and path), a look through the shot camera, Set camera from view, onion skin, joint and preset editing, layout blocks |
-| Reference sheet (centre) | Every view of the selected asset, version history and *what was sent to the model* |
+| Reference sheet (centre) | Every view of the selected asset, version history and, for each view's drawing, a **What the model sees** button |
+| What the model sees (a panel) | Everything the image model is given for one drawing, in plain words: the numbered pictures (pose guide, motion strip, model sheet views, neighbouring drawings with their mannequins, light study, backdrop, style…), each with why it is given; the exact words, every “Image N” line tied to its picture; and the picture it drew. A drawing that has not started shows a clearly marked **preview** and says what it still waits for. Open it from the timeline (select a frame that has a drawing, then **What the model sees**, or right-click it), from every Review item and from reference-sheet views; `#job=job_…` in the address opens one |
 | Director / Activity / Review / Notes / Agents (right) | The conversation; a live feed of every action by every agent; the review queue; notes; agent and queue management |
 | Timeline (bottom) | Transport and a dope sheet: one row per layer, each frame coloured by its drawing's status, pose and transform keys, note markers. A strip under each drawing layer shows what every frame shows now (drawn, held, stale, in review, drawing, queued, waiting, failed). Shift-drag selects a range of frames with a primary frame, and **Note on frames…** turns it into a note (with an intent) that can go straight to the director |
 

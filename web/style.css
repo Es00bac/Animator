@@ -298,7 +298,7 @@ nav.tabs button.active { color: var(--text); border-bottom-color: var(--accent);
 /* === end stage + shot panel === */
 
 /* === panels (library, review, notes, agents, director) === */
-/* Shared bits (p-*): pills, chips, avatars, "what was sent to the model", enlarged pictures. */
+/* Shared bits (p-*): pills, chips, avatars, numbered pictures, enlarged pictures. */
 button.sm { padding: 2px 8px; font-size: 12px; }
 kbd { font: var(--mono); font-size: 11px; padding: 0 5px; border: 1px solid var(--line-2); border-bottom-width: 2px; border-radius: 4px; background: var(--panel-2); }
 .p-hint { color: var(--muted); font-size: 12px; }
@@ -328,16 +328,6 @@ button.p-link:hover { text-decoration: underline; }
 .p-seg i { display: block; width: 18px; height: 6px; border-radius: 3px; }
 .p-seg i:not([class*="st-"]) { background: var(--line-2); }
 .p-seg i.st-running { animation: pulse 1s infinite; }
-.p-sent { border-top: 1px dashed var(--line-2); margin-top: 4px; padding-top: 6px; }
-.p-sent summary { cursor: pointer; color: var(--accent); font-size: 12px; }
-.p-sent-body { display: grid; gap: 6px; padding-top: 6px; font-size: 12px; }
-.p-sent-body p { margin: 0; }
-.p-sent-body h5 { margin: 6px 0 0; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
-.p-sent-imgs { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; }
-.p-sent-imgs figure { margin: 0; cursor: zoom-in; }
-.p-sent-imgs .checker { position: relative; aspect-ratio: 4 / 3; border-radius: 6px; overflow: hidden; border: 1px solid var(--line); }
-.p-sent-imgs img { width: 100%; height: 100%; object-fit: contain; display: block; }
-.p-sent-imgs figcaption { font-size: 11px; color: var(--muted); line-height: 1.3; margin-top: 2px; overflow-wrap: anywhere; }
 .p-num { position: absolute; left: 3px; top: 3px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--accent); color: var(--accent-text); font-size: 10px; font-weight: 700; display: grid; place-items: center; }
 .p-prompt { margin: 0; padding: 8px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; font: var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; }
 .modal.p-wide { width: min(1100px, calc(100vw - 32px)); }
@@ -436,6 +426,7 @@ button.p-link:hover { text-decoration: underline; }
 .rv-main { display: block; width: 100%; max-height: 440px; object-fit: contain; }
 .rv-over { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
 .rv-tag { position: absolute; left: 6px; top: 6px; padding: 1px 8px; border-radius: 999px; font-size: 11px; background: rgba(20,20,24,.78); color: #f2f2f4; pointer-events: none; }
+.rv-inhead { display: flex; justify-content: space-between; align-items: baseline; gap: 4px 10px; flex-wrap: wrap; }
 .rv-thumbs { display: flex; gap: 8px; overflow-x: auto; padding: 2px 2px 4px; }
 .rv-thumbs figure { flex: none; width: 76px; margin: 0; cursor: pointer; }
 .rv-thumbs .checker { position: relative; width: 76px; height: 56px; border: 2px solid var(--line); border-radius: 6px; overflow: hidden; }
@@ -579,7 +570,7 @@ button.p-link:hover { text-decoration: underline; }
 .dir-empty p { margin: 0; max-width: 34ch; }
 /* Grids that stack children must let long content shrink instead of widening the panel. */
 .rv-head, .rv-card, .rv-fail, .sh, .sh-head, .sh-tile, .sh-cmain, .nt-new, .nt-list, .nt-card, .ag-summary, .ag-sec, .ag-codex, .act-feed, .act-group, .act-bar,
-.lib-main, .lib-actions, .dir-foot, .dir-toolmore, .p-sent-body, .lib-form-sub { grid-template-columns: minmax(0, 1fr); }
+.lib-main, .lib-actions, .dir-foot, .dir-toolmore, .lib-form-sub { grid-template-columns: minmax(0, 1fr); }
 /* Quiet, theme-aware scrollbars for the panels. */
 .lib-list, .rv-body, .act-feed, .nt-list, .dir-scroll, .ag, .sh-pane, .act-now, .p-prompt, .lib-wear, .rv-thumbs, .dir-toolmore pre { scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
 .dir-chip.fail { border-color: var(--bad); color: var(--bad); }
@@ -1168,3 +1159,71 @@ button.ws-mq-img { cursor: zoom-in; }
 .ws-plan-host { min-height: 260px; display: grid; }
 .ws-plan-ph { display: grid; gap: 8px; justify-items: start; align-content: center; padding: 28px; border: 2px dashed var(--line-2); border-radius: var(--radius); background: var(--panel); }
 .ws-plan-ph p { margin: 0; max-width: 62ch; }
+
+/* === What the model sees (model-sees.js) === */
+.modal.ms-modal { width: min(1200px, calc(100vw - 32px)); max-height: min(92vh, 1040px); display: flex; flex-direction: column; overflow: hidden; padding-bottom: 12px; }
+.ms-modal .modal-body { flex: 1; min-height: 0; overflow: auto; padding-right: 6px; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
+.ms-modal .modal-actions { margin-top: 10px; }
+.ms { display: grid; gap: 14px; min-height: 260px; align-content: start; }
+.ms-loading { color: var(--muted); padding: 80px 0; text-align: center; }
+.ms-head { display: grid; gap: 7px; }
+.ms-head h3 { margin: 0; font-size: 19px; line-height: 1.3; }
+.ms-head p { margin: 0; }
+.ms-meta { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; }
+.ms-banner { border: 1px solid var(--line-2); border-left-width: 4px; border-radius: 8px; padding: 8px 12px; background: var(--panel-2); font-size: 12.5px; line-height: 1.45; }
+.ms-banner p { margin: 2px 0 0; }
+.ms-banner ul { margin: 6px 0 0; padding-left: 18px; }
+.ms-banner.warn { border-left-color: var(--warn); }
+.ms-banner.ok { border-left-color: var(--ok); }
+.ms-banner.bad { border-left-color: var(--bad); }
+.ms-banner.small { margin-top: 12px; }
+.ms-banner .ms-waits { padding: 0; list-style: none; display: grid; gap: 3px; }
+.ms-waits li { display: flex; align-items: center; gap: 7px; }
+.ms-cols { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 20px; align-items: start; }
+.ms-main { display: grid; gap: 20px; min-width: 0; }
+.ms-side { position: sticky; top: 0; display: grid; gap: 8px; min-width: 0; }
+.ms-sec h4, .ms-side h4 { display: flex; align-items: baseline; gap: 6px; margin: 0 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.ms-sec h4 .p-hint { text-transform: none; letter-spacing: 0; font-weight: 400; }
+.ms-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(196px, 1fr)); gap: 12px; }
+.ms-card { margin: 0; display: grid; align-content: start; gap: 5px; padding: 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); min-width: 0; }
+.ms-card.wide { grid-column: span 2; }
+.ms-thumb { position: relative; display: grid; place-items: center; width: 100%; height: 168px; padding: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; cursor: zoom-in; }
+.ms-thumb img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.ms-gone { color: var(--muted); font-size: 12px; cursor: default; background: var(--panel-2); }
+.ms-badge { position: absolute; left: 6px; top: 6px; padding: 1px 9px; border-radius: 999px; background: var(--accent); color: var(--accent-text); font-size: 11px; font-weight: 700; }
+.ms-badge.inline { position: static; justify-self: start; }
+.ms-card figcaption { display: grid; gap: 4px; align-content: start; min-width: 0; }
+.ms-name { font-size: 13px; line-height: 1.3; }
+.ms-why { font-size: 12px; line-height: 1.4; }
+.ms-flag { justify-self: start; padding: 0 8px; border: 1px dashed var(--line-2); border-radius: 999px; font-size: 10.5px; color: var(--muted); }
+.ms-label { font-size: 11px; line-height: 1.35; color: var(--muted); cursor: pointer; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.ms-label:hover, .ms-label:focus-visible { color: var(--accent); outline: none; }
+.ms-size { font-size: 11px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.ms-words { border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); overflow: hidden; }
+.ms-part { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 12px; padding: 8px 12px; border-top: 1px solid var(--line); }
+.ms-part:first-child { border-top: 0; }
+.ms-part-title { padding-top: 2px; font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.ms-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 1.5; min-width: 0; }
+.ms-imgline { display: flex; align-items: center; gap: 8px; margin: 2px -4px; padding: 2px 4px; border-radius: 6px; }
+.ms-mini { flex: none; width: 34px; height: 34px; padding: 0; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; display: block; }
+.ms-mini img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.ms .hl { outline: 2px solid var(--accent); background: var(--accent-weak); }
+.ms .flash { animation: ms-flash 1.5s ease-out; }
+@keyframes ms-flash { 0%, 55% { outline: 2px solid var(--accent); background: var(--accent-weak); } 100% { outline: 2px solid transparent; } }
+.ms-rewrite { margin-top: 8px; }
+.ms-rewrite summary { cursor: pointer; color: var(--accent); font-size: 12px; }
+.ms-result { display: grid; place-items: center; width: 100%; min-height: 200px; padding: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; cursor: zoom-in; }
+.ms-result img { display: block; width: 100%; max-height: 54vh; object-fit: contain; }
+.ms-none { cursor: default; padding: 22px 14px; text-align: center; color: var(--muted); font-size: 12.5px; border-style: dashed; background: var(--panel-2); }
+.ms-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; margin: 0; font-size: 12px; }
+.ms-facts dt { color: var(--muted); }
+.ms-facts dd { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 900px) {
+  .ms-cols { grid-template-columns: minmax(0, 1fr); }
+  .ms-side { position: static; }
+  .ms-side.has-result { order: -1; }   /* a picture it drew comes first; "not drawn yet" waits below the pictures */
+  .ms-none { min-height: 90px; }
+  .ms-part { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+}
+@media (max-width: 700px) { .ms-card.wide { grid-column: auto; } }
+/* === end What the model sees === */

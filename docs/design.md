@@ -487,7 +487,32 @@ each neighbour drawing with its own mannequin drawn over it, the labeled copy, t
 image), the backdrop, the style sample and a split cel's other part. Extra viewpoints share one image so they cost no
 attachment slot; whether more views help or crowd the model is to be measured on real frames (draw the same frames
 with and without them and compare). Before 2026-10-22 the cap was 10 and the light study, side
-view and backdrop were dropped from most in-betweens.
+view and backdrop were dropped from most in-betweens. A picture that does not fit under the cap is not attached; its
+label is kept in `frozen.dropped` so it can be shown.
+
+### Seeing it (`Studio.job_inputs`, `GET /api/jobs/{id}/inputs`, `animator/sees.py`, `web/js/model-sees.js`)
+The route is read-only and answers for any job. A job that was queued returns its frozen prompt and images exactly as
+stored (`preview: false`, `frozen_at`). A job that was not (waiting, or failed before it was frozen) returns a **preview**
+(`preview: true`): `freeze` run on a copy, with no status change, nothing stored and no event (the blobs it renders are
+content-addressed, so a repeated preview adds nothing). It may differ from what the job is finally given, because the engine
+chooses at the moment the job becomes ready, and the answer says so (`note`). Dependencies that are not approved yet are
+listed in plain words (`waiting_on`: what, its status, a sentence; the same test as `deps_state`), and the preview shows
+what exists now, without the pictures that come from them; a preview that cannot be worked out (a layer or shot deleted
+meanwhile) gives `error` instead of failing. Every picture has `n` (the number the prompt uses, "Image N: label"), `blob`,
+`url`, `label` as stored, `width`, `height`, and what `sees.describe_image` makes of its label prefix: `kind`, `name`, a
+one-line `why` and `reading_only` (the words tell the model not to draw it). `parts` cuts the prompt into its paragraphs
+with plain titles (joined with a blank line they are the prompt again), `dropped` lists what the cap left out, `result` the
+picture it drew and the model's own rewrite of the words, and `about` the heading ("frame 12 of Mara"). When `freeze` gets a
+new kind of attachment or `prompts.py` a new paragraph, add a row to the tables in `sees.py`; `tests/test_sees.py` freezes
+every kind of job and fails for a label or paragraph the tables do not recognise.
+
+The panel opens from the timeline (the selected frame's job: toolbar button and right-click menu), from every Review
+item and from reference-sheet views (`ctx.showModelSees(jobId)`; `#job=job_…` in the address opens it at start, and closing
+it takes the job out of the address again). It shows the
+numbered pictures as a grid (click to enlarge, Previous and Next walk through them), each with its plain name, why it is
+given and the label as the prompt words it; the words below with every "Image N:" line tied to its picture by number (hover
+or click either side); the result beside them; and a header in plain words ("Everything the image model was given to draw
+frame 12 of Mara"). It refreshes itself when its job moves on, for instance from preview to fixed.
 
 ## Audio (`audio.py`, `lipsync.py`, `elevenlabs.py`, `audio_worker.py`, `studio_audio.py`)
 Sound is made like drawings: written as text, made by a service, reviewed by the person, and then it is a source of truth

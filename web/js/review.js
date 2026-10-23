@@ -1,5 +1,5 @@
 // Review queue (right "Review" tab) plus the job helpers the other panels share (vocabulary,
-// "what was sent to the model", dialogs, jump-to-shot). Nothing here talks to the server on import.
+// the "What the model sees" button, dialogs, jump-to-shot). Nothing here talks to the server on import.
 import { api } from './api.js';
 import { el, timeAgo, STATUS_LABEL } from './ui.js';
 
@@ -62,18 +62,22 @@ export function keepFocus(root, draw) {
 }
 
 // ---- dialogs (built on the shared modal) -------------------------------------------------------------
-function wireKeys(promise) {
+// Escape closes a dialog (its first button) and Enter in a field submits it. Dialogs stack (a picture enlarged over "What the
+// model sees"): each listener belongs to the dialog that was on top when it was wired and answers only while that one is on top.
+export function wireKeys(promise) {
+  const wrap = document.querySelector('#modal-root .modal-wrap:last-child');
   const onKey = (e) => {
-    const bar = document.querySelector('#modal-root .modal-wrap:last-child .modal-actions');
+    if (e.defaultPrevented || !wrap || wrap.parentNode?.lastElementChild !== wrap) return;
+    const bar = wrap.querySelector('.modal-actions');
     if (!bar) return;
-    if (e.key === 'Escape') bar.querySelector('button')?.click();
+    if (e.key === 'Escape') { e.preventDefault(); bar.querySelector('button')?.click(); }
     else if (e.key === 'Enter' && e.target.tagName === 'INPUT' && e.target.type !== 'file') bar.querySelector('button.primary')?.click();
   };
   document.addEventListener('keydown', onKey);
   promise.finally(() => document.removeEventListener('keydown', onKey));
   return promise;
 }
-const widen = (cls = 'p-wide') => document.querySelector('#modal-root .modal-wrap:last-child .modal')?.classList.add(cls);
+export const widen = (cls = 'p-wide') => document.querySelector('#modal-root .modal-wrap:last-child .modal')?.classList.add(cls);
 // Form-like dialog: read() returns the values, or undefined to keep the dialog open after showing a message.
 export async function ask(ctx, title, body, read, submit = 'Save', wide = false) {
   for (;;) {
@@ -151,32 +155,11 @@ export function statusLine(job, ctx) {
   }
 }
 
-// Expandable "What was sent to the model": the frozen words and the numbered pictures.
-export function sentToModel(ctx, job, { open = false, onToggle } = {}) {
-  const d = el('details', { class: 'p-sent' }, el('summary', {}, 'What was sent to the model'));
-  const build = () => {
-    if (d.dataset.built) return;
-    d.dataset.built = '1';
-    const fz = job.frozen, req = job.request || {};
-    const box = el('div', { class: 'p-sent-body' });
-    if (!fz) box.append(el('p', { class: 'p-hint' }, 'Not decided yet. The studio picks the exact pictures and words when this drawing is ready to start, then shows them here.'));
-    else {
-      const meta = [fz.size ? `Canvas ${fz.size[0]}×${fz.size[1]}` : null, fz.cutout ? 'transparent cut-out' : 'full picture', `drawn by ${job.worker || 'Codex'}`];
-      box.append(el('p', { class: 'p-hint' }, meta.filter(Boolean).join(' · ')));
-      if (req.direction) box.append(el('p', {}, el('b', {}, 'Direction given: '), req.direction));
-      if (req.note) box.append(el('p', {}, el('b', {}, 'Correction from the last attempt: '), req.note));
-      box.append(el('h5', {}, `Pictures, numbered as the model sees them (${(fz.images || []).length})`));
-      box.append(el('div', { class: 'p-sent-imgs' }, (fz.images || []).map((im, i) =>
-        el('figure', { onclick: () => zoom(ctx, [{ blob: im.blob, label: `Image ${i + 1}: ${im.label}` }], `Image ${i + 1}`) },
-          el('div', { class: 'checker' }, img(im.blob), el('span', { class: 'p-num' }, i + 1)), el('figcaption', {}, im.label)))));
-      box.append(el('h5', {}, 'Instructions (the exact words)'), el('pre', { class: 'p-prompt' }, fz.prompt || ''));
-    }
-    if (job.result?.revised_prompt) box.append(el('h5', {}, 'The model’s own rewrite of the instructions'), el('pre', { class: 'p-prompt' }, job.result.revised_prompt));
-    d.append(box);
-  };
-  d.addEventListener('toggle', () => { if (d.open) build(); onToggle?.(d.open); });
-  if (open) { d.open = true; build(); }
-  return d;
+// A button that opens "What the model sees" (model-sees.js, loaded when first used) for a job: the numbered pictures and the
+// words the image model is given, in plain words; a preview while the job has not started.
+export function seesButton(ctx, job, { label = 'What the model sees', cls = 'sm ghost' } = {}) {
+  return el('button', { type: 'button', class: cls, title: 'Everything the image model is given for this drawing: the pictures, in order, and the words, explained',
+    onclick: (e) => { e.stopPropagation(); ctx.showModelSees(job.id); } }, label);
 }
 
 // Short caption for a numbered input picture ("Bob · front", "Pose guide", "Start drawing").
@@ -197,7 +180,7 @@ export async function mount(container, ctx) {
   container.classList.add('rv');
   const S = { cls: 'all', cur: null, sigHead: '', sigBody: '' };
   const ui = new Map(); // per-job view state: flip mode, compare picture, typed note
-  const st = (id) => { if (!ui.has(id)) ui.set(id, { mode: 'result', cmp: -2, note: '', verdict: 'fix', blend: 50, open: false }); return ui.get(id); };
+  const st = (id) => { if (!ui.has(id)) ui.set(id, { mode: 'result', cmp: -2, note: '', verdict: 'fix', blend: 50 }); return ui.get(id); };
   const head = el('div', { class: 'rv-head' });
   const body = el('div', { class: 'rv-body' });
   container.replaceChildren(head, body);
@@ -274,9 +257,12 @@ export async function mount(container, ctx) {
         el('div', { class: 'p-hint' }, `Asked by ${job.requested_by || 'someone'} · drawn by ${job.worker || 'Codex'} · attempt ${job.attempt || 1} · ready `,
           el('span', { class: 'rv-ago', dataset: { ts: jobSince(job) } }, timeAgo(jobSince(job))), ' · ', el('span', { class: pol === 'human' ? 'rv-you' : '' }, POLICY[pol]))),
       el('div', { class: 'rv-flip' }, el('div', { class: 'p-segbtn' }, seg), slider,
-        el('span', { class: 'spacer' }), el('button', { class: 'sm ghost', title: 'Enlarge', onclick: (e) => { e.stopPropagation(); zoom(ctx, [{ blob: job.result.blob, label: 'New result' }, ...(list[s.cmp] ? [{ blob: list[s.cmp].blob, label: list[s.cmp].now ? 'Currently approved' : shortLabel(list[s.cmp].label) }] : [])], job.title); } }, 'Enlarge ⤢')),
+        el('span', { class: 'spacer' }), seesButton(ctx, job), el('button', { class: 'sm ghost', title: 'Enlarge', onclick: (e) => { e.stopPropagation(); zoom(ctx, [{ blob: job.result.blob, label: 'New result' }, ...(list[s.cmp] ? [{ blob: list[s.cmp].blob, label: list[s.cmp].now ? 'Currently approved' : shortLabel(list[s.cmp].label) }] : [])], job.title); } }, 'Enlarge ⤢')),
       stage,
-      thumbs.length ? el('div', { class: 'rv-inputs' }, el('div', { class: 'p-hint' }, 'Pictures the model was given (click one to compare):'), el('div', { class: 'rv-thumbs' }, thumbs)) : el('div', { class: 'p-hint' }, 'No input pictures were recorded for this drawing.'),
+      el('div', { class: 'rv-inputs' },
+        el('div', { class: 'rv-inhead' }, el('span', { class: 'p-hint' }, thumbs.length ? 'Pictures the model was given (click one to compare):' : 'No input pictures were recorded for this drawing.'),
+          seesButton(ctx, job, { label: 'What the model sees →', cls: 'p-link' })),
+        thumbs.length ? el('div', { class: 'rv-thumbs' }, thumbs) : null),
       note,
       el('div', { class: 'p-btns' },
         btn('Approve (A)', 'primary', approve, 'Use this as the approved picture'), btn('Reject (R)', 'danger', reject, 'Throw this one away'),
@@ -284,8 +270,7 @@ export async function mount(container, ctx) {
         el('span', { class: 'rv-notewrap' },
           el('select', { 'aria-label': 'Note type', onchange: (e) => { s.verdict = e.target.value; } }, ['fix', 'good', 'idea', 'question'].map((v) => el('option', { value: v, selected: v === s.verdict }, v))),
           btn('Add note', '', addNote, noShot ? 'Notes are pinned to a shot; use Reject & redraw to comment on a reference sheet.' : 'Pin your note to this frame of the shot', noShot)),
-        job.shot_id ? el('button', { class: 'ghost sm', onclick: (e) => { e.stopPropagation(); gotoShot(ctx, job.shot_id, job.frame); } }, `Show in shot${job.frame != null ? ` (f${job.frame})` : ''}`) : null),
-      sentToModel(ctx, job, { open: s.open, onToggle: (o) => { s.open = o; } }));
+        job.shot_id ? el('button', { class: 'ghost sm', onclick: (e) => { e.stopPropagation(); gotoShot(ctx, job.shot_id, job.frame); } }, `Show in shot${job.frame != null ? ` (f${job.frame})` : ''}`) : null));
     return c;
   }
 

@@ -5,6 +5,7 @@ naming who did it, so the interface can show agents at work in real time.
 """
 
 import math
+import re
 import threading
 
 import numpy as np
@@ -1924,11 +1925,14 @@ class Studio(AudioMixin):
             return self.freeze_audio(job)
         s = self.settings()
         size = tuple(s["gen_size"])
-        images = []
+        images, dropped = [], []
 
         def add(blob, label):
-            if blob and self.store.has_blob(blob) and len(images) < MAX_IMAGES:
-                images.append({"blob": blob, "label": label})
+            if blob and self.store.has_blob(blob):
+                if len(images) < MAX_IMAGES:
+                    images.append({"blob": blob, "label": label})
+                else:
+                    dropped.append(label)  # past the cap: the person is told what was left out (job_inputs)
 
         project = style = None
         if job.get("shot_id"):
@@ -2175,7 +2179,145 @@ class Studio(AudioMixin):
                       "placement": window}
         else:
             raise StudioError(f"unknown job type {job['type']}")
+        if dropped:
+            frozen["dropped"] = dropped
         return frozen
+
+    # What a job gives the model: the interface's "What the model sees" and the directors' view of it ----------------
+    def job_inputs(self, job_id: str) -> dict:
+        """The pictures and words a job gives the image model, with a plain-words account of each (sees.py).
+
+        A job that has been queued carries them frozen: returned exactly as stored. One still waiting (or one that failed
+        before it was frozen) gets a PREVIEW (`preview` true): `freeze` run now on a copy, changing nothing (no status, no
+        stored frozen, no event; the blobs it renders are content-addressed). What the job is finally given may differ, so
+        the answer says so. Dependencies that are not approved yet are listed in `waiting_on` rather than refused, and a
+        preview that cannot be worked out says why in `error`; the answer is never an exception for those."""
+        import copy
+
+        from . import sees
+
+        job = self._get("jobs", job_id)
+        frozen, preview, error, waiting = job.get("frozen"), False, None, []
+        if not frozen:
+            preview, waiting = True, self._waiting_on(job)
+            try:
+                frozen = self.freeze(copy.deepcopy(job))
+            except NotFound as e:  # "no layer with id lyr_…": say which kind of thing, in the person's words
+                kind = re.match(r"no (.+?) with id", str(e))
+                kind = {"asset": "library item"}.get(kind.group(1), kind.group(1)) if kind else "thing"
+                error = f"This drawing is made from a {kind} that no longer exists, so there is nothing to preview."
+            except StudioError as e:
+                error = str(e)
+            except Exception as e:  # noqa: BLE001 - a preview must never take the panel down with it
+                error = f"The preview could not be worked out ({type(e).__name__}: {e})."
+        frozen = frozen or {}
+        images = []
+        for n, im in enumerate(frozen.get("images") or [], 1):
+            size = self._blob_size(im["blob"])
+            images.append({"n": n, "blob": im["blob"], "url": f"/blobs/{im['blob']}.png", "label": im["label"],
+                           "width": size[0] if size else None, "height": size[1] if size else None,
+                           "missing": size is None, **sees.describe_image(im["label"])})
+        res = job.get("result") or {}
+        size = self._blob_size(res["blob"]) if res.get("blob") else None
+        result = ({"blob": res["blob"], "url": f"/blobs/{res['blob']}.png", "width": size[0] if size else None,
+                   "height": size[1] if size else None, "revised_prompt": res.get("revised_prompt") or ""}
+                  if res.get("blob") else None)
+        if error:
+            note = error
+        elif preview and waiting:
+            note = ("This drawing is waiting for what is listed below. The pictures that come from those are not here yet, "
+                    "and everything may change before it starts.")
+        elif preview:
+            note = ("This drawing has not started. The studio picks the final pictures and words the moment it is ready to "
+                    "start, so they may differ from these.")
+        else:
+            note = ("The studio fixed these pictures and words when the drawing was queued: they are exactly what the image "
+                    "model gets, and nothing else.")
+        queued = next((e["ts"] for e in reversed(job.get("events") or []) if e.get("status") == "queued"), None)
+        return {
+            "job": {k: job.get(k) for k in ("id", "type", "status", "title", "attempt", "review_class", "requested_by", "worker",
+                                            "shot_id", "layer_id", "asset_id", "view", "frame", "created", "updated", "error")},
+            "about": self._job_about(job), "preview": preview, "ready": not waiting, "waiting_on": waiting, "error": error,
+            "note": note, "frozen_at": None if preview else queued,
+            "prompt": frozen.get("prompt") or "", "parts": sees.prompt_parts(frozen.get("prompt") or ""),
+            "images": images, "max_images": MAX_IMAGES, "dropped": frozen.get("dropped") or [],
+            "size": frozen.get("size"), "cutout": frozen.get("cutout"),
+            "request": {k: (job.get("request") or {}).get(k) or "" for k in ("direction", "note")}, "result": result}
+
+    def _blob_size(self, blob: str):
+        """[width, height] of a stored picture (its header only is read), or None if the file is gone."""
+        try:
+            with Image.open(self.store.blob_path(blob)) as im:
+                return list(im.size)
+        except (OSError, ValueError):
+            return None
+
+    def _waiting_on(self, job: dict) -> list:
+        """What a job that has not started is still waiting for, in plain words: [{what, status, text}]. The same test as
+        `deps_state`, which decides when the engine freezes it."""
+        from . import sees
+
+        def latest(**match):
+            found = sorted(self.store.list("jobs", **match), key=lambda j: j.get("created", 0))
+            return found[-1] if found else None
+
+        out = []
+        for dep in job.get("deps") or []:
+            if "view" in dep:
+                aid, view = dep["view"]
+                a = self.store.get("assets", aid)
+                if a and (a["views"].get(view) or {}).get("approved"):
+                    continue
+                j = latest(asset_id=aid, view=view) if a else None
+                what, status = f"{a['name'] if a else 'a deleted item'} · {view.replace('_', ' ')} view", (j or {}).get("status")
+            elif "drawing" in dep:
+                d = self.store.get("drawings", dep["drawing"])
+                if d and d.get("blob"):
+                    continue
+                j = latest(drawing_id=dep["drawing"]) if d else None
+                what = (j or {}).get("title") or f"the drawing at frame {d['frame'] if d else '?'}"
+                status = (j or d or {}).get("status")
+            elif "plate" in dep:
+                sid, lid = dep["plate"]
+                shot = self.store.get("shots", sid)
+                layer = next((l for l in (shot or {}).get("layers", []) if l["id"] == lid), None)
+                if layer and layer.get("blob"):
+                    continue
+                painting = any(j.get("layer_id") == lid and j["status"] in ("waiting", "queued", "running", "review")
+                               for j in self.store.list("jobs", shot_id=sid) if j["type"] == "background")
+                if layer and not (painting or dep.get("required")):
+                    continue
+                j = latest(shot_id=sid, layer_id=lid)
+                what, status = (f"the background “{layer['name']}”" if layer else "a deleted background"), (j or {}).get("status")
+            else:
+                continue
+            status = status or "missing"
+            out.append({"what": what, "status": status, "text": sees.waiting_text(what, status)})
+        return out
+
+    def _job_about(self, job: dict) -> dict:
+        """The job in a few plain words for a heading: {"verb": "draw", "what": "frame 12 of Mara", "shot": "Leap",
+        "kind": "Key drawing"}."""
+        kind = {"key": "Key drawing", "inbetween": "In-between", "reference_view": "Reference view",
+                "background": "Background", "prop": "Set piece"}.get(job["type"], job["type"])
+        verb, what, shot_name = "draw", job.get("title") or job["id"], None
+        try:
+            if job["type"] == "reference_view":
+                what = f"the {str(job['view']).replace('_', ' ')} view of {self.asset(job['asset_id'])['name']}"
+            elif job.get("shot_id"):
+                shot = self.shot(job["shot_id"])
+                shot_name = shot["name"]
+                layer = self._layer(shot, job["layer_id"]) if job.get("layer_id") else None
+                if job["type"] in ("key", "inbetween"):
+                    part = f" ({layer['part']} layer)" if layer.get("part") else ""
+                    what = f"frame {job['frame']} of {self._cast(shot, layer['cast_id'])['name']}{part}"
+                elif job["type"] == "background":
+                    verb, what = "paint", f"the background “{layer['name']}”"
+                elif job["type"] == "prop":
+                    what = f"“{self._find(shot['objects'], job['object_id'], 'layout block')['name']}” as its own layer"
+        except (StudioError, KeyError, TypeError):
+            pass  # something it names was deleted: the job's title will do
+        return {"verb": verb, "what": what, "shot": shot_name, "kind": kind}
 
     def register_target(self, shot: dict, member: dict, f: int, window, size, part: str | None = None) -> dict:
         """What a drawing of `member` at frame f is conformed to: the mannequin's silhouette on the drawing's canvas
