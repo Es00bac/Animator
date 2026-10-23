@@ -1030,7 +1030,7 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin):
         return new
 
     @staticmethod
-    def _words(e: Exception) -> StudioError:
+    def _planner_error(e: Exception) -> StudioError:
         """A planner's complaint (a ValueError) as the studio's own error, a sentence."""
         text = str(e)
         return StudioError(text[:1].upper() + text[1:])
@@ -1090,7 +1090,7 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin):
                 new = rig.walk_keys(start, end, frm, to, member["body"].get("height_m", 1.7), stride, run, pitch0,
                                     body=member["body"], fps=fps, via=via, style=style)
             except ValueError as e:
-                raise self._words(e) from None
+                raise self._planner_error(e) from None
             note = getattr(gait.gait_keys, "note", "")
             new = self._continuous_yaw(now_root.get("yaw", 0.0), new)
             keys = [k for k in member["keys"] if not (start <= k["f"] <= end)]
@@ -1132,7 +1132,7 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin):
                 new = gait.turn_keys(int(start), int(end), pos, yaw0, turn, member["body"], now.get("pitch", 0.0),
                                      shot.get("fps", 24))
             except ValueError as e:
-                raise self._words(e) from None
+                raise self._planner_error(e) from None
             keys = [k for k in member["keys"] if not (start <= k["f"] <= end)]
             for k in new:
                 keys = timing.upsert_key(keys, k)
