@@ -70,4 +70,7 @@ DEFAULT_SETTINGS = {
     "sfx_model": "",                # empty = ElevenLabs' current default
     "music_model": "",
     "audio_format": "mp3_44100_128",  # mp3_* or wav_*: the takes are stored as returned (music is always mp3)
+    # How the person is credited at the end of a film (the end credits start from these). Only the person changes them.
+    "credits_name": "",
+    "credits_roles": ["Director"],
 }

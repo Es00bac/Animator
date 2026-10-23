@@ -190,6 +190,8 @@ def new_layer(kind: str, name: str, **extra) -> dict:
         # holdout), so set pieces painted in the plate can stand in front of the characters.
         "matte": None,
         "shapes": [],    # vector layers
+        # Vector layers made by title_add: {template, text, style, start, end, ...} the shapes are built from (animator/titles.py).
+        "title": None,
     }
     layer.update({k: v for k, v in extra.items() if v is not None})
     return layer

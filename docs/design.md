@@ -28,7 +28,7 @@ sends `{name, args}` to `web/js/desktop.js`, which presses the interface's own b
 | **Project** | A film or episode: ordered shots, fps, output size, global look. |
 | **Shot** | One continuous setup: action text, duration (frames), environment, *staging camera* (3D, used for pose guides), *camera move* (2D pans/zooms/roll over the layers), layout blocks, cast and layers. |
 | **Cast member** | An asset placed in a shot, with mannequin pose keys and its own cel layer. |
-| **Layer** | `background`, `cel` (generated drawings of one cast member), `vector` (shapes and effects), `image` (a still), `guide`. Each has opacity, blend, parallax, cadence (`step`: ones/twos/threes), keyframed transform, effects and optional cycle. |
+| **Layer** | `background`, `cel` (generated drawings of one cast member), `vector` (shapes and effects; a *title* is a vector layer made from words, see "Titles and credits"), `image` (a still), `guide`. Each has opacity, blend, parallax, cadence (`step`: ones/twos/threes), keyframed transform, effects and optional cycle. |
 | **Drawing** | A generated image at one frame of one cel layer. `origin` is `key` or `inbetween`. |
 | **Job** | A frozen generation request: prompt + numbered images (references, pose guide, endpoints). Status: waiting → queued → running → review → approved / rejected / failed / cancelled. A job of type `audio` is a *take* of a sound cue. |
 | **Cue** | One sound written as text on a shot's (or scene's) timeline: `dialog`, `sfx`, `music` or `ambience`; made into audio by takes ("Audio"). |
@@ -387,12 +387,31 @@ transform, 2D camera move, shake, flash and blend like any full-frame layer.
 Each shape: `{type, …geometry, fill, stroke, stroke_width, opacity, from, to, keys}` in frame
 pixel coordinates. Types: `rect {x,y,w,h,radius}`, `ellipse {cx,cy,rx,ry}`, `line {points}`,
 `polyline {points}`, `polygon {points}`, `path {commands: [["M",x,y],["L",x,y],["Q",x1,y1,x,y],
-["C",x1,y1,x2,y2,x,y],["Z"]]}`, `text {x,y,text,font_size,align}`, and
+["C",x1,y1,x2,y2,x,y],["Z"]]}`, `text {x,y,text,font_size,align,font,weight,shadow,reveal,baseline}` (below), and
 `speedlines {cx,cy,count,inner,outer,width,color,seed}` (radial focus lines re-randomized on each
 cadence step of the layer), `rain {x,y,w,h,count,angle,length,length_jitter,width,speed,speed_jitter,color,seed}`
 and `glow {cx,cy,r,ry,color,falloff}` (both below). `keys` animates numeric fields:
 `{field: [{f, v, ease}]}`. `from`/`to` limit the frames where the shape is visible. Colors are
 `#rrggbb`; `fill`/`stroke` may be null. Shapes paint in list order.
+
+**text** — one line of text anchored at `(x, y)` (horizontally by `align`, vertically at the middle between the font's ascender and
+descender), filled with `fill` (white by default) and outlined `stroke_width` pixels outside the letters with `stroke`. Optional:
+`font` (an installed family; anything else falls back to DejaVu Sans / Liberation Sans, see `fonts.py`), `weight` (CSS 100–900),
+`shadow {dx, dy, blur, color, opacity}`, `reveal` and `baseline`. With `baseline` true `y` is the alphabetic baseline: the middle
+between ascender and descender depends on what a font's tables say and on who reads them (Pillow and Firefox disagreed by 13 px
+for one title font), so titles place every line by its baseline and it stands in the same place in any font and renderer. The
+shadow is the outlined text again, moved by `(dx, dy)`, blurred by a
+Gaussian of standard deviation `blur` frame pixels and drawn at `opacity` under the text (a shape with opacity below 1 is still
+flattened as one piece, shadow included). `reveal` (usually keyed) is how many characters show, rounded down: the prefix is drawn
+left-aligned at `x − k·w`, `w` the whole line's advance width and `k` = 0, ½, 1 for left, center, right, so a typewriter's
+letters never move as it types. A multi-line `text` (`\n`) is a legacy: titles draw one shape per line.
+
+Text is **set plain** on both sides: glyph advances only, no kerning and no optional ligatures. Pillow built without libraqm (both of
+this studio's machines) cannot shape, so the browser twin switches kerning and ligatures off (`ctx.fontKerning = 'none'`, and a
+letter spacing of 0.0001 px, which is how a canvas turns ligatures off; `plainText` in `stage-vector.js`) and a Pillow with libraqm is
+asked for the same (`vector.PLAIN` = `-kern -liga -clig`). Measured in Firefox against Pillow, the width of a line then agrees to
+0.1 %, where a kerned browser line was up to 1.7 % narrower and Inter 6 % wider. What still differs is how Pillow places glyphs on
+whole pixels of its supersampled canvas (up to about 0.6 % of a line at caption sizes) and the anti-aliasing of the letters.
 
 **rain** — falling streaks that wrap around an area, so the density never changes. Defaults: area
 `x, y, w, h` = the whole frame, `count` 260 (streaks in the area, 0..2000), `angle` 12 (degrees from
@@ -434,6 +453,71 @@ color stops to match it to within one alpha level of 255.
 Python (`animator/vector.py`) and the browser (`web/js/stage-vector.js`) share the streak arithmetic
 (`rain_streaks`/`rainStreaks`, `rain_travel`/`rainTravel`) number for number; only the anti-aliasing of
 streak edges differs. Rain and glow are drawn on the output pixel grid, not on the supersampled pen.
+
+## Titles and credits (`titles.py`, `fonts.py`, `web/js/titles.js`)
+A person who is not an animator gets good-looking text from a template and a few words; the director does the same through
+`title_add` (docs/agents.md). **Design: a layer made of ordinary text shapes, not a new renderer.** A title is a vector layer
+(`parallax` 0, so the 2D camera leaves it alone) whose `layer.title` holds its editable source and whose `layer.shapes` are *built
+from it* (`titles.build`) after every change; a shape-level edit of a title layer is refused. So `compose.py` and `compositor.js`
+are untouched, `vector.py` and `stage-vector.js` gained the same optional text fields together ("Vector shapes"), and **all
+animation is shape keys** interpolated by the code that already interpolates every key (`timing.track` / `track`), so the browser
+cannot disagree about timing. Every line stands on a `baseline` at `BASELINE` = 0.35 em below the middle of its line box (where capitals look centered).
+Wrapping, line widths and the block height are measured once, in Python, with Pillow at 8× size (a
+hinted face rounds advances to whole pixels) and stored as explicit lines; the browser never wraps. What can differ between the
+exported frame and the picture in the browser is the anti-aliasing of the letters themselves, never their text, place, size, font
+or opacity (`tests/test_titles.py` BrowserTwinTest draws every title shape under node on a recording canvas and compares it with
+`vector._ops`, shape by shape and frame by frame).
+
+```
+title = {template, text, style, start, end, in, in_frames, out, out_frames, side, motion, parts, info}
+style = {font, weight, size, color, accent, outline, shadow, box, line_spacing, align, anchor, dx, dy, width, caps}
+```
+- **Fonts.** Only fonts that `fc-list` lists are used (upright, normal width, TrueType or CFF: the browser cannot open Type 1), because
+  Pillow opens the face file and the browser asks for the family by name. A *look* (`sans`, `display`, `serif`, `elegant`, `comic`,
+  `mono`) is an ordered wish list; the first installed family wins, then the default look, then DejaVu Sans / Liberation Sans, so a
+  title always draws. `style.font` stores the installed family a look resolved to; `style.weight` is snapped to a weight the family has
+  (a variable font counts as its named instances, loaded by fontconfig's index: the instance keeps every axis it has, an optical size
+  included, which is the face the browser takes for that family and weight too; setting an optical size in the export alone made Inter
+  6 % narrower than in the preview), so a bold is never faked. `GET /api/fonts` lists the looks and every installed English-capable family.
+- **Units follow the frame.** `size` is a percentage of the shorter side of the frame (the main line's font size; a part's own `scale`
+  multiplies it); outline, shadow and padding are in em (fractions of the line's font size); `dx`, `dy` and `width` are percentages of
+  the frame's width and height. `outline` is none, thin (0.04 em), thick (0.09) or {color, width}; `shadow` none, soft
+  (dx 0.03, dy 0.05, blur 0.10, 65 %), hard, glow or {dx, dy, blur, color, opacity}; `box` none, plate (a rounded rectangle around the
+  block, with an optional accent bar), band (the full width of the frame at the block's height) or dim (the whole frame darkened).
+- **Templates** (`GET /api/title-templates`): *opening title* (display look, caps, soft shadow, fade; title and subtitle lines), *title card*
+  (serif, fade), *lower third* (bottom left on a plate with an accent bar, slides in from the left; name and role), *caption* (bottom
+  center, outline and shadow, fades in 0.2 s; its length follows the words, 15 characters a second, 1.5–7 s), *chapter card* (elegant, a
+  darkened picture, a small accent label over the heading) and *end credits* (a roll). A part (one line of the text) takes its look from
+  the template's role for that line: scale, weight, accent or main color, caps and the gap before it (in main sizes).
+- **Safe area.** Placement is relative to the title-safe area, inset `TITLE_SAFE` = 10 % on each side (the dashed line of the Safe areas
+  overlay): `anchor` (tl tc tr ml mc mr bl bc br) makes the block's outer box (the text plus a plate's padding) touch that corner or
+  edge, then `dx`, `dy` move it. Text wraps at `width` percent of the frame width (80 by default, inside the safe area).
+- **Animation presets** (`start`/`end` are shot frames; `n_in`, `n_out` the frames of the in and out, fitted inside the title):
+  *fade* — opacity keys `0 → base` over `[start, start + n_in]` and `base → 0` over `[end − n_out, end]`, smooth-stepped;
+  *slide* — the same, plus `x` (left, right) or `y` (top, bottom) from `v ∓ d` to `v` (ease out) and back at the end (ease in), with
+  `d` = 0.10 W or 0.12 H; backing bands and the dim fade only; *type* — keyed `reveal`: with `rate` = all characters / `n_in`, line i
+  starts at `before_i / rate` and reaches its length at `(before_i + len_i) / rate` (one steady speed, line after line; a plate fades in
+  first); *roll* — a credits roll: with `bh` the block's height, every line's middle is at `y = H + rel − v·(f − start)`,
+  `v = (H + bh) / (end − start)` pixels a frame, a constant speed, so the block's top is on the frame's bottom edge at `start` and its
+  bottom on the top edge at `end`; a line fades over the outer 12 % of the frame height and is a shape only while within 0.75 of its
+  font size of the picture, so a long roll draws a few dozen lines a frame; *crawl* — one line (the parts joined by •) on a band,
+  `x = W − (W + bw)·(f − start)/(end − start)`. A comfortable roll runs `ROLL_SPEED` = 0.10 frame heights a second: that is the length
+  `credits_generate` gives its shot; a roll that cannot run that slowly in its shot, or that is too fast, comes back with `info.warning`.
+- **End credits** are text: `# Heading` lines, blank lines for gaps, every other line an entry (`titles.parse`). `Studio.credits_text`
+  makes them from the project: the person (`settings.credits_name` and `credits_roles`, only the person can change them), the characters
+  cast in its shots (a composite counts as its base character; `asset.voice.name` adds "— voiced by …"), `project.music`, the sound the
+  studio made (a cue in `shot.audio` with an approved take: music gets a line under *Music*), and "Made with Animator" (Codex image
+  generation, Claude direction, and ElevenLabs when voices, music or other sound exist). The list stays editable;
+  `generate_credits` refuses to replace a shot's credits unless told to. Without a chosen shot they get a new final shot with no
+  background, as long as the roll needs.
+- **In the interface** the Shot tab's *Titles* section previews what is typed on the picture at the playhead before it is saved
+  (`POST /api/titles/preview` returns the shapes; nothing is stored), adds it (`POST /api/shots/{id}/titles`) and edits titles in the shot
+  (`PATCH …/titles/{layer}`); a title's bar on the timeline shows when it is on screen and is dragged to retime it (its ends and its
+  middle); "Ask the director" sends the request in words. The person's edits carry the usual reason (HTTP 428, api.js).
+  `web/frame-test.html?shot=<id>&f=<frame>&w=960` draws one frame with the browser compositor and nothing else, for comparing a
+  headless screenshot with `compose.render_frame` (an exported credits frame and its browser twin differ by 0.8 of 255 on average,
+  at the edges of the letters). Pillow's basic text layout does not shape complex scripts (Arabic, Indic) and has no GPOS kerning;
+  a Pillow built with raqm (`dev-python/pillow` USE `raqm`) shapes the scripts, but kerning and ligatures stay off in both renderers.
 
 ## Registration (drift correction)
 The image model drifts in size and placement between drawings even with a pose guide. When a cel

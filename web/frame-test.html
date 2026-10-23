@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Animator — one frame (developer page)</title>
+<style>
+  html, body { margin: 0; background: #000; overflow: hidden; }
+  canvas { display: block; }
+</style>
+</head>
+<body>
+<!-- Developer page: one frame of a shot drawn by the browser compositor (the code the Composite tab uses) on a canvas of the size
+     you give it and nothing else on the page, so a headless screenshot can be compared pixel by pixel with animator/compose.py
+     render_frame (docs/design.md "Titles and credits"). /frame-test.html?shot=<id>&f=<frame>[&w=960][&mode=final|animatic] -->
+<canvas id="c"></canvas>
+<script type="module">
+import { createCompositor } from '/js/compositor.js';
+
+const q = new URLSearchParams(location.search);
+const get = async (path) => (await fetch(path)).json();
+const shot = await get(`/api/shots/${q.get('shot')}`);
+const drawings = await get(`/api/shots/${shot.id}/drawings`);
+const w = Number(q.get('w')) || shot.width, h = Math.round((w * shot.height) / shot.width);
+const canvas = document.getElementById('c');
+canvas.width = w; canvas.height = h;
+const g = canvas.getContext('2d');
+g.setTransform(w / shot.width, 0, 0, h / shot.height, 0, 0);
+const comp = createCompositor();
+comp.preload(shot, drawings);
+await new Promise((done) => setTimeout(done, 500));   // let the pictures load
+comp.render(g, shot, Number(q.get('f')) || 0, { W: shot.width, H: shot.height, mode: q.get('mode') || 'final', drawings, pixelScale: w / shot.width });
+document.title = 'rendered';
+</script>
+</body>
+</html>

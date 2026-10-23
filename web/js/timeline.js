@@ -11,7 +11,8 @@ import { jobAt } from './timeline-frames.js';
 import { icon } from './timeline-icons.js';
 import { noteOnRange } from './timeline-note.js';
 import { createRange, createRangeAction } from './timeline-range.js';
-import { Geo, HEAD_W, KIND_LABEL, PAD, RULER_H, buildModel, cadenceHint, cadenceName, describe, hitTest } from './timeline-model.js';
+import { Geo, HEAD_W, KIND_LABEL, PAD, RULER_H, buildModel, cadenceHint, cadenceName, describe, hitTest, kindOf } from './timeline-model.js';
+import { retime } from './titles.js';
 import { closeMenu, hideTip, showMenu, showTip, togglePopover } from './timeline-pop.js';
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -28,7 +29,7 @@ export function mount(container, ctx) {
     get M() { return M; },
     isSelected: (r) => !!r.layer && (ctx.state.selection.layerId === r.id || (!ctx.state.selection.layerId && !!r.cast && r.cast.id === ctx.state.selection.castId)),
   };
-  let loop = load('loop', true), autoFit = true, theme = null, raf = 0, animTimer = 0, scrub = null, dpr = 1;
+  let loop = load('loop', true), autoFit = true, theme = null, raf = 0, animTimer = 0, scrub = null, dpr = 1, titleDrag = null;
   ctx.state.loop = loop;
 
   // Transport -------------------------------------------------------------------------------------------
@@ -188,12 +189,12 @@ export function mount(container, ctx) {
         el('span', { class: 'tl-kind', style: cam ? { color: `var(--cam-${cam.index % 8})` } : null }, icon(is3 ? 'camera' : 'move', 15)), el('span', { class: 'tl-name' }, is3 ? (cam ? cam.name : 'Staging camera') : 'Camera move'), el('em', { class: 'tl-sub' }, is3 ? (cam ? (cam.own ? 'this shot’s camera' : 'picked camera') : '3D') : '2D'));
     }
     const l = row.layer, hidden = l.visible === false, cel = row.type === 'cel';
-    const sub = cel ? `${row.counts.approved} of ${row.counts.total} approved` : (KIND_LABEL[l.kind] || l.kind);
-    return el('div', { class: `tl-head layer${S.isSelected(row) ? ' sel' : ''}${hidden ? ' off' : ''}`, style, role: 'button', tabindex: '0', title: `${l.name} — ${KIND_LABEL[l.kind] || l.kind}`,
+    const sub = cel ? `${row.counts.approved} of ${row.counts.total} approved` : (KIND_LABEL[kindOf(l)] || l.kind);
+    return el('div', { class: `tl-head layer${S.isSelected(row) ? ' sel' : ''}${hidden ? ' off' : ''}`, style, role: 'button', tabindex: '0', title: `${l.name} — ${KIND_LABEL[kindOf(l)] || l.kind}`,
       onclick: () => selectRow(row), onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); selectRow(row); } },
       oncontextmenu: (e) => { e.preventDefault(); selectRow(row); showMenu(layerItems(row), e.clientX, e.clientY, l.name); } },
     el('button', { type: 'button', class: 'tl-eye', title: hidden ? 'Show this layer' : 'Hide this layer', 'aria-pressed': String(!hidden), onclick: (e) => { e.stopPropagation(); act.setVisible(l, hidden); } }, icon(hidden ? 'eyeoff' : 'eye', 15)),
-    el('span', { class: 'tl-kind' }, icon(l.kind === 'cel' ? 'cel' : l.kind, 15)),
+    el('span', { class: 'tl-kind' }, icon(l.kind === 'cel' ? 'cel' : kindOf(l), 15)),
     el('span', { class: 'tl-text' }, el('span', { class: 'tl-name' }, l.name), el('em', { class: 'tl-sub' }, sub)),
     cel ? el('button', { type: 'button', class: 'tl-cad', title: `Cadence: ${cadenceHint(l.step)}. Click to change.`, onclick: (e) => { e.stopPropagation(); cadenceMenu(row, e.currentTarget); } }, cadenceName(l.step) || 'ones') : null);
   }
@@ -308,6 +309,16 @@ export function mount(container, ctx) {
       canvas.setPointerCapture(e.pointerId);
       return;
     }
+    if (hit.area === 'row' && hit.titlePart && !e.shiftKey) {   // a title's bar: the ends retime it, the middle moves it
+      selectRow(hit.row);
+      const t = hit.row.layer.title;
+      titleDrag = { id: hit.row.id, layer: hit.row.layer, part: hit.titlePart, x, scroll0: geo.scrollX, span0: { start: t.start, end: t.end }, frame: geo.clampFrame(geo.frameAt(x)), pointer: e.pointerId, moved: false };
+      S.titleDrag = { id: hit.row.id, span: { ...titleDrag.span0 } };
+      ctx.state.playing = false;
+      canvas.setPointerCapture(e.pointerId);
+      syncTransport(); draw();
+      return;
+    }
     if (hit.area === 'ruler' && hit.note) { openNote(hit.note); if (hit.notePin) return; }   // a note's band selects it and still moves the playhead
     if (hit.area === 'row') {
       selectRow(hit.row);
@@ -337,6 +348,16 @@ export function mount(container, ctx) {
 
   canvas.addEventListener('pointermove', (e) => {
     const [x, y] = local(e);
+    if (titleDrag && titleDrag.pointer === e.pointerId) {
+      if (!e.buttons) { endTitleDrag(false); return; }
+      if (x < 30) scroller.scrollLeft -= 14; else if (x > geo.viewW - 30) scroller.scrollLeft += 14;
+      if (Math.abs(x - titleDrag.x) > 2) titleDrag.moved = true;
+      const travel = (x + geo.scrollX) - (titleDrag.x + titleDrag.scroll0);   // the pointer's travel over the frames, scrolling included
+      const span = retime(titleDrag.span0, titleDrag.part, travel / geo.ppf, geo.duration);
+      S.titleDrag.span = span; draw();
+      showTip({ title: `${titleDrag.layer.name}`, lines: [`${(span.start / S.fps).toFixed(2)} s to ${(span.end / S.fps).toFixed(2)} s · frames ${span.start}–${span.end}`] }, e.clientX, e.clientY);
+      return;
+    }
     if (range.dragging() && !e.buttons) { range.up(); return; }   // the button was let go where no pointerup reached us
     if (S.cutDrag) {   // a cut point follows the pointer, one frame at a time; nothing is sent until it is let go
       if (x < 30) scroller.scrollLeft -= 14; else if (x > geo.viewW - 30) scroller.scrollLeft += 14;
@@ -357,10 +378,25 @@ export function mount(container, ctx) {
       S.hover = hit.area === 'row' ? { row: hit.row, frame: hit.frame, diamond: hit.diamond, drawing: hit.drawing, strip: !!hit.strip, cx: hit.diamond ? geo.cx(hit.diamond.f) : 0, cut: hit.cut, edge: hit.edge, gap: hit.gap } : null;
       draw();
     }
-    canvas.style.cursor = e.shiftKey && (hit.area === 'ruler' || hit.area === 'row') ? 'crosshair' : hit.edge ? 'ew-resize' : hit.diamond || hit.note || hit.cut ? 'pointer' : 'default';
+    canvas.style.cursor = e.shiftKey && (hit.area === 'ruler' || hit.area === 'row') ? 'crosshair' : hit.titlePart === 'move' ? 'grab' : hit.titlePart ? 'ew-resize' : hit.edge ? 'ew-resize' : hit.diamond || hit.note || hit.cut ? 'pointer' : 'default';
     showTip(describe(hit, M, ctx.state), e.clientX, e.clientY);
   });
+  // A title's bar was let go: save the new frames (nothing to save when it was only clicked).
+  function endTitleDrag(commit) {
+    const d = titleDrag;
+    if (!d) return;
+    titleDrag = null; S.titleDrag = null; hideTip();
+    const span = d.finalSpan || retime(d.span0, d.part, 0, geo.duration);
+    if (commit && !d.moved) ctx.setFrame(d.frame);   // only clicked: the playhead goes there
+    else if (commit && (span.start !== d.span0.start || span.end !== d.span0.end)) act.retimeTitle(d.layer, span);
+    draw();
+  }
   const endScrub = (e) => {
+    if (titleDrag && (!e || titleDrag.pointer === e.pointerId)) {
+      titleDrag.finalSpan = S.titleDrag?.span;
+      endTitleDrag(e?.type === 'pointerup');
+      return;
+    }
     if (S.cutDrag) {
       const d = S.cutDrag;
       S.cutDrag = null; draw();

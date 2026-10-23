@@ -9,7 +9,7 @@
 //          compositor draws (the drawing held for this frame, a placed window, the mannequin stand-in); for a vector layer the
 //          shapes themselves; for a re-projected plate or a holdout its box.
 // Nothing here draws on the composite.
-import { numAt, points, FONT } from './stage-vector.js';
+import { numAt, points, fontCss, plainText, BASELINE_EM } from './stage-vector.js';
 
 const ALPHA_MIN = 24;            // of 255: an anti-aliased edge counts, a faint haze does not
 const MAX_PROBE = 10;            // largest click tolerance, in picture pixels
@@ -81,9 +81,10 @@ function textBox(s, n) {
   const align = ['left', 'center', 'right'].includes(s.align) ? s.align : 'left';
   const lines = String(s.text ?? '').split('\n');
   measureCtx = measureCtx || document.createElement('canvas').getContext('2d');
-  measureCtx.font = `${size}px ${FONT}`;
+  measureCtx.font = fontCss(s, size);
+  plainText(measureCtx);
   const w = Math.max(1, ...lines.map((l) => measureCtx.measureText(l).width)), h = lines.length * size * 1.2;
-  const x = n('x', 0), y = n('y', 0);
+  const x = n('x', 0), y = n('y', 0) - (s.baseline ? size * BASELINE_EM : 0);   // the middle of a line that stands on its baseline
   return [align === 'center' ? x - w / 2 : align === 'right' ? x - w : x, y - h / 2, w, h];
 }
 const inBox = ([x, y, w, h], px, py, pad) => px >= Math.min(x, x + w) - pad && px <= Math.max(x, x + w) + pad && py >= Math.min(y, y + h) - pad && py <= Math.max(y, y + h) + pad;
@@ -226,7 +227,7 @@ export function recordPlacement(entry, o) {
   };
   Object.defineProperty(entry, 'quad', { get: () => quadOf(M, entry.place.box), enumerable: true, configurable: true });
   entry.blank = !!src.blank;                         // nothing of it is in view (a plate or holdout off screen)
-  entry.pickable = alpha >= MIN_SEEN && !src.blank;
+  entry.pickable = alpha >= MIN_SEEN && !src.blank && !layer.draft;   // a title preview (titles.js applyDraft) is not a layer to pick
   entry.hit = (x, y, tol = 0) => entry.pickable && hitAt(entry, src, layer, f, x, y, tol);
 }
 

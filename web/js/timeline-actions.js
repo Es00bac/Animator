@@ -68,6 +68,13 @@ export function createTimelineActions(ctx) {
       await guard('Could not change the cadence', () => ctx.api.patch(`${base()}/layers/${layer.id}`, { step }));
     },
 
+    // A title's bar was dragged: show the new frames at once, then save them (the studio rebuilds its shapes).
+    async retimeTitle(layer, span) {
+      Object.assign(layer.title, span); publish();
+      await guard('Could not retime the title', () => ctx.api.patch(`${base()}/titles/${layer.id}`, { start: span.start, end: span.end }));
+      ctx.refresh('shot');
+    },
+
     async setVisible(layer, visible) {
       layer.visible = visible; publish();
       await guard('Could not change visibility', () => ctx.api.patch(`${base()}/layers/${layer.id}`, { visible }));

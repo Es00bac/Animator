@@ -300,6 +300,39 @@ def _layer_key_del(s, a, q, b, by):
     return s.delete_layer_key(a["id"], a["lid"], a["prop"], int(a["f"]), by)
 
 
+# Titles and credits ---------------------------------------------------------------------------
+@route("GET", "/api/fonts")
+def _fonts(s, a, q, b, by):
+    return s.font_catalog()
+
+
+@route("GET", "/api/title-templates")
+def _title_templates(s, a, q, b, by):
+    return s.title_templates()
+
+
+@route("POST", "/api/shots/{id}/titles")
+def _title_new(s, a, q, b, by):
+    return s.add_title(a["id"], b.pop("template", ""), b.pop("text", None), by, **b)
+
+
+@route("PATCH", "/api/shots/{id}/titles/{lid}")
+def _title_patch(s, a, q, b, by):
+    return s.update_title(a["id"], a["lid"], b, by)
+
+
+@route("POST", "/api/titles/preview")
+def _title_preview(s, a, q, b, by):
+    """What a title would look like (its shapes), nothing saved: the interface draws it while the person types."""
+    return s.preview_title(b.pop("shot_id", ""), b.pop("layer_id", None), b.pop("template", None), b.pop("text", None),
+                           b.pop("frame", None), **b)
+
+
+@route("POST", "/api/projects/{id}/credits")
+def _credits(s, a, q, b, by):
+    return s.generate_credits(a["id"], b.get("shot_id"), b.get("seconds"), bool(b.get("replace")), by, b.get("text"))
+
+
 # Generation -------------------------------------------------------------------------------------
 @route("GET", "/api/shots/{id}/drawings")
 def _drawings(s, a, q, b, by):
@@ -839,7 +872,7 @@ def _blob_upload(s, a, q, b, by):
 EDIT_SUFFIX = re.compile(r"^/api/shots/[^/]+(/cast(/[^/]+(/keys(/[^/]+)?|/preset|/walk|/turn|/jump|/part-layer|/reach"
                          r"|/look|/sit|/stand|/plant)?)?"
                          r"|/(camera3d|camera)/keys(/[^/]+)?|/(?:[^/]+)/keys/[^/]+|/objects(/[^/]+(/fit)?)?"
-                         r"|/layers(/[^/]+(/keys(/[^/]+/[^/]+)?|/clear)?)?|/depth-order|/lights|/stage-plan|/plan-camera"
+                         r"|/layers(/[^/]+(/keys(/[^/]+/[^/]+)?|/clear)?)?|/titles(/[^/]+)?|/depth-order|/lights|/stage-plan|/plan-camera"
                          r"|/audio(/[^/]+)?|/to-scene)?$")
 # A scene's cameras, their keys and its cuts: the same kind of edit, with the scene's own routes.
 SCENE_EDIT = re.compile(r"^/api/scenes/[^/]+(/cuts|/cameras(/[^/]+(/keys(/[^/]+)?)?)?)?$")

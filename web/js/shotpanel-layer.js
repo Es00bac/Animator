@@ -231,9 +231,10 @@ export function layerInspector(kit) {
   if (!layer) return section('layer', 'Selected layer', '', note('Pick a layer in the list above to change how it looks and moves.'));
   const sub = (id, title, body, open = false) => section(`layer-${id}`, title, '', body, { open, cls: 'sp-sub' });
   const kids = [sub('look', 'Look', look(kit, layer), true), sub('motion', 'Motion (keyframes)', motion(kit, layer), true)];
-  if (layer.kind === 'vector') kids.push(sub('shapes', `Shapes (${(layer.shapes || []).length})`, shapesEditor(kit, layer), true));
+  if (layer.kind === 'vector' && !layer.title) kids.push(sub('shapes', `Shapes (${(layer.shapes || []).length})`, shapesEditor(kit, layer), true));
   if (['background', 'image', 'guide'].includes(layer.kind)) kids.push(sub('image', 'Picture', image(kit, layer), true));
   kids.push(sub('effects', `Effects (${(layer.effects || []).length})`, effects(kit, layer)));
   if (layer.kind === 'cel') kids.push(sub('cycle', `Drawing loop${layer.cycle ? ' (on)' : ''}`, cycle(kit, layer)));
-  return section('layer', `Layer · ${layer.name}`, KIND_NAME[layer.kind] || layer.kind, el('div', { class: 'sp-groups' }, kids));
+  if (layer.title) kids.unshift(note('This layer is a title. Change its words, look and timing in Titles above; here you can fade it, key it to slide or zoom, or shake it like any layer.'));
+  return section('layer', `Layer · ${layer.name}`, layer.title ? 'Title' : KIND_NAME[layer.kind] || layer.kind, el('div', { class: 'sp-groups' }, kids));
 }

@@ -5,7 +5,12 @@
 //  * rect, ellipse, polygon and text are filled white (fill null = no fill; text always shows a color);
 //    line, polyline and path are stroked white (polyline/path only when they have no fill); stroke_width 4.
 //  * text sits at (x, y): left/center/right by `align`, vertically centered; the outline is stroke_width
-//    pixels thick outside the letters.
+//    pixels thick outside the letters. `font` (an installed family) and `weight` (CSS 100..900) choose the face; `shadow`
+//    {dx, dy, blur, color, opacity} draws the outlined text again under itself, moved by (dx, dy) and blurred by a
+//    Gaussian of standard deviation `blur` frame pixels; `reveal` (a number, usually keyed) shows only that many
+//    characters, placed as the whole line would be (a typewriter); `baseline` makes y the alphabetic baseline instead of the middle
+//    between ascender and descender, so a line stands in the same place whatever the font's own metrics say. Titles and credits
+//    (animator/titles.py) are made of text shapes.
 //  * speedlines: radial wedges re-randomized every cadence step with Python's random.Random(crc32("seed:step")).
 //  * rain {x, y, w, h, count, angle, length, length_jitter, width, speed, speed_jitter, color, seed}: streaks falling
 //    along angle (degrees from vertical, positive = toward screen right) that wrap around the area (default: the whole
@@ -23,6 +28,20 @@ import { crc32, pyRandom } from './stage-random.js';
 
 const TAU = Math.PI * 2;
 export const FONT = '"DejaVu Sans", "Liberation Sans", Arial, sans-serif';
+// The CSS font of a text shape at `size` frame pixels: its own family (an installed one) first, then the stack vector.py falls back to.
+export function fontCss(s, size) {
+  const fam = typeof s.font === 'string' && s.font.trim() ? `"${s.font.trim().replace(/["\\]/g, '')}", ` : '';
+  const w = Math.round(Number(s.weight));
+  return `${w >= 1 && w <= 1000 ? w : 400} ${size}px ${fam}${FONT}`;
+}
+// Text is set plain, the way vector.py sets it (PLAIN): no kerning and no optional ligatures. Pillow without libraqm can only add up
+// glyph advances, and a browser would otherwise kern ("Wa", "To") and join "fi", so the letters would not stand where the export
+// puts them. A canvas has no switch for ligatures: any letter spacing turns them off, and a ten-thousandth of a pixel changes nothing else.
+export function plainText(c) { c.fontKerning = 'none'; c.letterSpacing = '0.0001px'; }
+// How many characters a typewriter shows at `value` (the twin of the floor in vector._ops).
+export const revealCount = (value, total) => Math.max(0, Math.min(total, Math.floor(Number(value) + 1e-9)));
+const ALIGN_K = { left: 0, center: 0.5, right: 1 };
+export const BASELINE_EM = 0.35;   // a baseline is this many ems below the middle of its line (titles.BASELINE; the hit box of a text uses it)
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 
@@ -30,7 +49,8 @@ export const HEX = /^#[0-9a-fA-F]{6}$/;
 export const SHAPE_TYPES = ['rect', 'ellipse', 'line', 'polyline', 'polygon', 'path', 'text', 'speedlines', 'rain', 'glow'];
 const PATH_ARGS = { M: 2, L: 2, Q: 4, C: 6, Z: 0 };
 const NUMERIC = ['x', 'y', 'w', 'h', 'radius', 'cx', 'cy', 'rx', 'ry', 'font_size', 'count', 'inner', 'outer',
-  'width', 'seed', 'stroke_width', 'opacity', 'angle', 'length', 'length_jitter', 'speed', 'speed_jitter', 'r', 'falloff'];
+  'width', 'seed', 'stroke_width', 'opacity', 'angle', 'length', 'length_jitter', 'speed', 'speed_jitter', 'r', 'falloff',
+  'weight', 'reveal'];
 
 // Rain constants: the same values as RAIN_* in animator/vector.py. The glow gradient stops are a browser detail.
 export const RAIN_LEVELS = 12;   // a streak is this many equal segments, tail to head ...
@@ -198,6 +218,21 @@ function buildPath(c, commands) {
   }
 }
 
+// The shadow of a line of text (vector.py _Pen._shadow): the outlined text again at (dx, dy) in the shadow color, blurred by a Gaussian
+// of standard deviation `blur` frame pixels (canvas filters ignore the transform, so the blur is scaled to the pixels it lands on).
+function drawShadow(c, line, x, y, sh, outline) {
+  const m = c.getTransform(), k = Math.hypot(m.a, m.b) || 1, blur = Math.max(0, Number(sh.blur) || 0) * k;
+  const color = typeof sh.color === 'string' && HEX.test(sh.color) ? sh.color : '#000000';
+  c.save();
+  c.globalAlpha *= clamp01(sh.opacity == null ? 0.5 : Number(sh.opacity));
+  if (blur > 0.01 && 'filter' in c) c.filter = `blur(${blur}px)`;
+  const sx = x + (Number(sh.dx) || 0), sy = y + (Number(sh.dy) || 0);
+  if (outline > 0) { c.strokeStyle = color; c.lineWidth = 2 * outline; c.strokeText(line, sx, sy); }
+  c.fillStyle = color;
+  c.fillText(line, sx, sy);
+  c.restore();
+}
+
 // Draw one shape (already visible at f). `opacity` is only used by rain and glow, which scale their own alpha.
 function drawOne(c, s, f, step, W, H, opacity = 1) {
   const n = (name, dflt) => {
@@ -245,16 +280,28 @@ function drawOne(c, s, f, step, W, H, opacity = 1) {
       break;
     case 'text': {
       const size = Math.max(1, Math.round(n('font_size', 48)));
-      const align = ['left', 'center', 'right'].includes(s.align) ? s.align : 'left';
-      c.font = `${size}px ${FONT}`;
-      c.textAlign = align; c.textBaseline = 'alphabetic'; c.lineJoin = 'round';
+      let align = ['left', 'center', 'right'].includes(s.align) ? s.align : 'left';
+      c.font = fontCss(s, size);
+      plainText(c);
+      c.textBaseline = 'alphabetic'; c.lineJoin = 'round';
       // PIL's "middle" anchor is halfway between the font's ascender and descender.
-      const met = c.measureText('Hg');
-      const mid = Number.isFinite(met.fontBoundingBoxAscent) ? (met.fontBoundingBoxAscent - met.fontBoundingBoxDescent) / 2 : size * 0.346;
-      const lines = String(s.text ?? '').split('\n');
-      const x = n('x', 0), y0 = n('y', 0) - ((lines.length - 1) * size * 1.2) / 2 + mid;
+      const met = s.baseline ? null : c.measureText('Hg');
+      const mid = !met ? 0 : Number.isFinite(met.fontBoundingBoxAscent) ? (met.fontBoundingBoxAscent - met.fontBoundingBoxDescent) / 2 : size * 0.346;
+      let text = String(s.text ?? ''), x = n('x', 0);
+      if ((s.keys && s.keys.reveal && s.keys.reveal.length) || (has(s, 'reveal') && s.reveal !== null)) {   // a typewriter
+        const chars = Array.from(text), shown = revealCount(n('reveal', 0), chars.length);
+        if (shown === 0) break;
+        x -= ALIGN_K[align] * c.measureText(text).width;
+        text = chars.slice(0, shown).join('');
+        align = 'left';
+      }
+      c.textAlign = align;
+      const lines = text.split('\n');
+      const y0 = n('y', 0) - ((lines.length - 1) * size * 1.2) / 2 + mid;
+      const shadow = s.shadow && typeof s.shadow === 'object' ? s.shadow : null;
       lines.forEach((line, i) => {
         const y = y0 + i * size * 1.2;
+        if (shadow) drawShadow(c, line, x, y, shadow, stroke && width > 0 ? Math.round(width) : 0);
         if (stroke && width > 0) { c.strokeStyle = stroke; c.lineWidth = 2 * Math.round(width); c.strokeText(line, x, y); }
         c.fillStyle = fill || '#ffffff';
         c.fillText(line, x, y);
@@ -390,6 +437,8 @@ export function validateShapes(shapes) {
       }
     }
     if (s.type === 'text' && typeof s.text !== 'string') errs.push(`${at}: text must be a string`);
+    if (s.type === 'text' && s.font !== undefined && s.font !== null && typeof s.font !== 'string') errs.push(`${at}: font must be an installed font family like "Noto Sans"`);
+    if (s.type === 'text' && s.shadow !== undefined && s.shadow !== null && (typeof s.shadow !== 'object' || Array.isArray(s.shadow))) errs.push(`${at}: shadow must look like {"dx": 3, "dy": 3, "blur": 4, "color": "#000000", "opacity": 0.5}`);
     if (s.type === 'rain') {
       if (num(s.count) && (s.count < 0 || s.count > RAIN_MAX)) errs.push(`${at}: count must be between 0 and ${RAIN_MAX}`);
       for (const k of ['length_jitter', 'speed_jitter']) if (num(s[k]) && (s[k] < 0 || s[k] > 1)) errs.push(`${at}: ${k} must be between 0 and 1`);

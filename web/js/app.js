@@ -310,6 +310,7 @@ async function boot() {
   const last = owner?.id || localStorage.getItem('animator.project');
   const pick = projects.find((p) => p.id === last) || projects[0];
   if (pick) await ctx.openProject(pick.id);
+  if (hash.has('settings')) $('#settings-open').click();   // dev hook for screenshots
   const at = parseInt(hash.get('f'), 10);
   if (owner && Number.isFinite(at) && ctx.state.shot?.id === linked) ctx.setFrame(at);
   if (hash.get('job')) ctx.showModelSees(hash.get('job'));   // #job=job_… opens "What the model sees" for that job

@@ -51,7 +51,14 @@ live in the browser, or in the [desktop app](#desktop-app) that wraps it.
    and ambience written as text cues. Each cue becomes takes that wait in Review like drawings (you
    listen and approve); a dialogue take's lip sync moves the mannequin's mouth and tells the drawing
    prompts which mouth shape each frame needs.
-7. **Export** an MP4 or a PNG sequence, either as the finished frames or as an animatic in which
+7. **Titles and credits.** Words on the picture from templates: opening titles, title cards, lower
+   thirds, captions, chapter cards and end credits. Pick a kind, type the words and see them at the
+   playhead (Shot tab, **Titles**), or ask the director to add them; the studio chooses a good
+   typeface from the fonts installed on your computer and keeps the text inside the title-safe
+   area. They fade, slide or type in, and a credits roll climbs at one steady speed. End credits
+   are made from the project: your name and roles (Settings), the characters and their voices,
+   music and the tools used. Titles are ordinary layers: they are in every export.
+8. **Export** an MP4 or a PNG sequence, either as the finished frames or as an animatic in which
    mannequins stand in for drawings that don't exist yet. MP4 exports carry the approved sound mixed
    in, per shot or for the whole project.
 
@@ -61,7 +68,7 @@ live in the browser, or in the [desktop app](#desktop-app) that wraps it.
 |---|---|
 | Top bar | Workspace switcher (Studio, Characters, Outfits, Accessories, Props, Environments), project and shot, the **production-focus chip** (*Drawing now: <shot>* or *All shots*: pick the one shot the image queue works on; only its drawings are made while library sheets still run and the other shots wait), live agent chips, queue summary, pause/resume, settings |
 | Design workspaces | Each kind of thing is designed in its own place: its items (left), the open item's description and reference sheet (centre; for characters also **Body & rig** with a live mannequin preview, and **Markers**; for environments the **Floor plan** area), and a director conversation scoped to that workspace and item (right). `#ws=character&asset=…` in the URL returns to one |
-| Library / Shot (left) | Asset cards with sheet progress and lineage; the shot, cast, layer and camera inspector. The **Scene** section is the way into scenes: *Make this a scene* (one action, several cameras: stage it once, each shot becomes a stretch of it seen through one camera; nothing is redrawn), then which cut of the scene the shot is and the scene's shots to go between |
+| Library / Shot (left) | Asset cards with sheet progress and lineage; the shot, cast, layer, **titles** and camera inspector. The **Scene** section is the way into scenes: *Make this a scene* (one action, several cameras: stage it once, each shot becomes a stretch of it seen through one camera; nothing is redrawn), then which cut of the scene the shot is and the scene's shots to go between |
 | Composite (centre) | Live layered playback, animatic/final, onion skin, safe areas, click-to-pin notes; a **layers palette** (thumbnails, visibility, lock, drag to reorder) and **click to select** a layer on the picture, then move, scale, rotate or skew it with handles: letting go keys the change at the playhead |
 | Rig & staging (centre) | The scene in your own Orbit or Fly view (the shot camera is drawn as a camera with its view cone and path), a look through the shot camera, Set camera from view, onion skin, joint and preset editing, layout blocks. In a **scene** every camera is drawn in its own colour, the one the cut list has live at the playhead at full strength and the others dimmed; click a camera to pick it (Look through, Set camera from view, the lens sliders and the timeline's camera row then act on it), **+ Camera** adds one where you are looking, and the *Cameras* section lists them (live, rename) |
 | Reference sheet (centre) | Every view of the selected asset, version history and, for each view's drawing, a **What the model sees** button |

@@ -6,6 +6,7 @@ import { drawCutsRow } from './timeline-cuts.js';
 import { drawStrip } from './timeline-strip.js';
 import { drawNoteSpan, drawNotes, drawRangeRows, drawRangeRuler } from './timeline-range.js';
 import { diamond, rr } from './timeline-shapes.js';
+import { drawTitleBar } from './timeline-title.js';
 
 export function readTheme(el) {
   const cs = getComputedStyle(el);
@@ -17,7 +18,7 @@ export function readTheme(el) {
     cams: camColors(v),   // a scene's cameras, one colour each (the same as in the viewport)
     st, text: v('--text', '#1d1d1f'), muted: v('--muted', '#6b6a66'), faint: v('--faint', '#9a9892'), line: v('--line', '#e2e0da'),
     line2: v('--line-2', '#d0cdc5'), panel: v('--panel', '#fff'), panel2: v('--panel-2', '#f8f7f4'), accent: v('--accent', '#4f5bd5'),
-    range: v('--tl-range', '#7a4fd0'), pose: v('--tl-pose', '#c2388f'), cam: v('--tl-cam', '#178a99'), xform: v('--tl-xform', '#8a6d3b'),
+    range: v('--tl-range', '#7a4fd0'), title: v('--tl-title', '#2f8f83'), pose: v('--tl-pose', '#c2388f'), cam: v('--tl-cam', '#178a99'), xform: v('--tl-xform', '#8a6d3b'),
     row: v('--tl-row', '#fbfaf8'), rowAlt: v('--tl-row-alt', '#f6f5f1'), sel: v('--tl-sel', 'rgba(79,91,213,.1)'), grid: v('--tl-grid', 'rgba(0,0,0,.055)'),
     note: { good: v('--note-good', '#2f9e62'), fix: v('--note-fix', '#d1453b'), idea: v('--note-idea', '#2f7fc1'), question: v('--note-question', '#c98a12') },
     font: cs.fontFamily || 'system-ui, sans-serif',
@@ -123,6 +124,12 @@ function drawCameraRow(g, S, T, row, y) {
 function drawLayer(g, S, T, row, y, t) {
   const { geo } = S;
   const l = row.layer;
+  if (l.title) {   // words on the picture: one bar from when they show to when they go
+    drawTitleBar(g, S, T, row, y);
+    const [t0, t1] = geo.visible();
+    for (const [f] of row.xform) if (f >= t0 - 1 && f <= t1 + 1) keyDiamond(g, S, T, row, geo.cx(f), y + row.h / 2, f, T.xform, 4, true);
+    return;
+  }
   const bx = geo.x(0), bw = geo.duration * geo.ppf, by = y + 6, bh = row.h - 12;
   const job = row.job;
   const pending = job && ['waiting', 'queued', 'running', 'review', 'failed', 'rejected'].includes(job.status);

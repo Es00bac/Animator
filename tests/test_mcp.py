@@ -27,7 +27,8 @@ from animator import mcp, server  # noqa: E402
 EXPECTED = """studio_overview say set_status library_list library_get library_create library_update request_sheet
 create_composite create_variant project_list project_create shot_create shot_get shot_update cast_add pose_set pose_preset
 pose_delete pose_walk pose_get rig_info camera3d_key camera_key camera_key_delete object_add object_update object_delete
-layer_add layer_update layer_delete layer_key layer_key_delete draw_key plan_inbetweens paint_background jobs_list job_get
+layer_add layer_update layer_delete layer_key layer_key_delete title_add title_update credits_generate draw_key plan_inbetweens
+paint_background jobs_list job_get
 review_queue job_approve job_reject job_redraw job_cancel job_retry notes_list note_add note_reply note_resolve render_guide
 render_frame view_image export_shot settings_get""".split()
 
@@ -332,6 +333,53 @@ class StudioToolsTest(StudioCase):
         self.assertTrue(Path(done["path"]).is_file())
         self.assertEqual(c.data("export_shot", export_id=done["id"])["status"], "done")
         self.assertIn("shot_id", c.call("export_shot")["content"][0]["text"])
+
+
+class TitleToolsTest(StudioCase):
+    """The director puts words on the picture: opening titles, a lower third, captions and the end credits."""
+
+    def test_titles_and_credits_through_the_tools(self):
+        c = self.mcp
+        self.studio.update_settings({"credits_name": ""}, "user")
+        project = c.data("project_create", name="Titled", width=960, height=540)
+        sid = c.data("shot_create", project_id=project["id"], name="One", seconds=5)["id"]
+        added = c.data("title_add", shot_id=sid, template="lower_third", text="Ada Lovelace\nMathematician", start=12, seconds=2,
+                       anim={"in": "fade", "out": "fade"}, style='{"size": 5, "color": "#ffcc00"}')   # style as JSON text works too
+        self.assertEqual((added["template"], added["start"], added["end"], added["seconds"]), ("lower_third", 12, 60, 2))
+        self.assertEqual(set(added), {"layer_id", "name", "template", "start", "end", "seconds", "font"})   # a digest, not the shapes
+        layers = c.data("shot_get", shot_id=sid)["layers"]
+        self.assertEqual(layers[-1]["title"]["text"], "Ada Lovelace\nMathematician")
+        full = c.data("shot_get", shot_id=sid, full=True)["layers"][-1]
+        self.assertEqual((full["title"]["in"], full["title"]["style"]["color"], full["title"]["style"]["size"]), ("fade", "#ffcc00", 5))
+        changed = c.data("title_update", shot_id=sid, layer_id=added["layer_id"], text="Ada", seconds=3, anim={"motion": "crawl"})
+        self.assertEqual((changed["start"], changed["end"], changed["name"]), (12, 84, "Lower third: Ada"))
+        self.assertTrue(c.call("title_update", shot_id=sid, layer_id=added["layer_id"], style={"anchor": "nowhere"})["isError"])
+        refused = c.call("title_add", shot_id=sid, template="poster", text="x")
+        self.assertIn("unknown template", refused["content"][0]["text"])
+        self.assertIn("no words", c.call("title_add", shot_id=sid, template="caption", text=" ")["content"][0]["text"])
+        self.assertIn("anim is an object", c.call("title_add", shot_id=sid, template="caption", text="Hi", anim="fade")["content"][0]["text"])
+        res = c.call("render_frame", shot_id=sid, frame=30, mode="final", width=480)
+        shown = Image.open(io.BytesIO(base64.b64decode(res["content"][0]["data"]))).convert("L")
+        self.assertGreater(shown.getbbox()[1], 150)                           # words low on the picture (the lower left), the rest black
+
+        done = c.data("credits_generate", project_id=project["id"], seconds=20)
+        self.assertEqual((done["seconds"], done["notes"][0].startswith("Your name")), (20, True))   # no name set: it says so
+        self.assertIn("# Made with Animator", done["text"])
+        self.assertEqual(c.data("project_list")[-1]["shots"][-1], done["shot_id"])
+        self.assertIn("replace", c.call("credits_generate", project_id=project["id"])["content"][0]["text"])
+        self.assertEqual(c.data("credits_generate", project_id=project["id"], replace=True, seconds=10)["seconds"], 10)
+        edited = c.data("title_update", shot_id=done["shot_id"], layer_id=done["layer_id"], text="# Thanks\nAll of you")
+        self.assertEqual((edited["template"], edited["end"] - edited["start"]), ("end_credits", 240))
+        self.assertEqual(c.data("layer_delete", shot_id=sid, layer_id=added["layer_id"]), {"removed": added["layer_id"]})
+        agents = {e["agent"] for e in self.studio.bus.since(0, 10000) if e["type"] == "shot.updated" and "itle" in e["message"]}
+        self.assertEqual(agents, {"claude-test"})                                  # attributed to the calling agent, as every tool is
+
+    def test_the_credits_name_is_the_persons_alone(self):
+        self.assertTrue(self.mcp.call("settings_get")["content"][0]["text"].find("credits_name") > 0)
+        self.assertEqual(self.studio.update_settings({"credits_name": "Jarrod C"}, "user")["credits_name"], "Jarrod C")
+        res = self.mcp.data("credits_generate", project_id=self.mcp.data("project_create", name="Named")["id"])
+        self.assertTrue(res["text"].startswith("# Director\nJarrod C"))           # their name and the default role come from settings
+        self.studio.update_settings({"credits_name": ""}, "user")
 
 
 class ConnectionTest(unittest.TestCase):

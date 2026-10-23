@@ -78,6 +78,6 @@ export function shapesEditor(kit, layer) {
     el('div', { class: 'sp-actions' }, apply),
     el('details', { class: 'sp-ref' }, el('summary', {}, 'Shape reference'),
       el('div', { class: 'sp-refbody' },
-        el('p', {}, 'Types: rect {x,y,w,h,radius}, ellipse {cx,cy,rx,ry}, line / polyline / polygon {points:[[x,y],…]}, path {commands:[["M",x,y],["L",x,y],["Q",x1,y1,x,y],["C",x1,y1,x2,y2,x,y],["Z"]]}, text {x,y,text,font_size,align}, speedlines {cx,cy,count,inner,outer,width,color,seed}.'),
+        el('p', {}, 'Types: rect {x,y,w,h,radius}, ellipse {cx,cy,rx,ry}, line / polyline / polygon {points:[[x,y],…]}, path {commands:[["M",x,y],["L",x,y],["Q",x1,y1,x,y],["C",x1,y1,x2,y2,x,y],["Z"]]}, text {x,y,text,font_size,align,font,weight,shadow,reveal}, speedlines {cx,cy,count,inner,outer,width,color,seed}.'),
         el('p', {}, 'All shapes may have fill and stroke (#rrggbb or null), stroke_width, opacity, from / to (frames where it shows) and keys to animate any number: {"opacity":[{"f":0,"v":1},{"f":8,"v":0,"ease":"ease_out"}]}.'))));
 }
