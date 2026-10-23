@@ -873,6 +873,33 @@ class Studio:
                             + (f" ({note})" if note else ""), cast_id=cast_id)
         return {"keys": len(new), **({"note": note} if note else {})}
 
+    def turn(self, shot_id: str, cast_id: str, start: int, end: int, yaw: float | None = None, toward=None,
+             by: str = "user") -> dict:
+        """Turn on the spot to face `yaw` degrees (0 faces +z, toward the default camera; 90 faces +x) or the floor
+        point `toward` [x, z], stepping around (gait.turn_keys) rather than spinning on planted feet; replaces the keys
+        in [start, end]."""
+        from . import gait
+        if yaw is None and toward is None:
+            raise StudioError("give the direction to face (yaw) or a point to face (toward)")
+        with self.lock:
+            shot = self.shot(shot_id)
+            member = self._cast(shot, cast_id)
+            now = rig.evaluate(member["keys"], start)["root"]
+            pos = [now["pos"][0], now["pos"][2]]
+            yaw0 = float(now.get("yaw", 0.0))
+            if toward is not None:
+                yaw = math.degrees(math.atan2(float(toward[0]) - pos[0], float(toward[1]) - pos[1]))
+            turn = (float(yaw) - yaw0 + 180.0) % 360.0 - 180.0
+            new = gait.turn_keys(int(start), int(end), pos, yaw0, turn, member["body"], now.get("pitch", 0.0),
+                                 shot.get("fps", 24))
+            keys = [k for k in member["keys"] if not (start <= k["f"] <= end)]
+            for k in new:
+                keys = timing.upsert_key(keys, k)
+            member["keys"] = keys
+            self._save_shot(shot, by, f"“{member['name']}” turns {turn:+.0f}° from frame {start} to {end}",
+                            cast_id=cast_id)
+        return {"keys": len(new), "turned": round(turn, 1)}
+
     def jump(self, shot_id: str, cast_id: str, start: int, end: int, to, frm=None, height: float = 1.0,
              flips: float = 0.0, twist: float = 0.0, land: str = "superhero_landing", by: str = "user") -> dict:
         """Anticipation, push-off, a ballistic arc (optionally flipping and twisting) and a landing pose, replacing the

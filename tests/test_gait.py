@@ -83,6 +83,16 @@ class GaitTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             gait.plan(0, 48, [0, 0], [1, 0], BODY, style="moonwalk")
 
+    def test_turning_on_the_spot(self):
+        # Steps around instead of spinning on planted feet: planted, in range, facing the new way where it stood.
+        for turn in (90, -135, 180):
+            keys = gait.turn_keys(0, 48, [0.5, -1], 20.0, turn, BODY)
+            self.check(keys, BODY, False, slide=0.02)
+            end = keys[-1]["root"]
+            self.assertAlmostEqual(end["yaw"], 20.0 + turn, delta=0.5)
+            self.assertAlmostEqual(end["pos"][0], 0.5, delta=0.02)
+            self.assertAlmostEqual(end["pos"][2], -1, delta=0.02)
+
     def test_steps_follow_speed(self):
         slow = gait.plan(0, 96, [0, 0], [3, 0], BODY)
         fast = gait.plan(0, 48, [0, 0], [3, 0], BODY)

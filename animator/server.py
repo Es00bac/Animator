@@ -204,6 +204,11 @@ def _preset(s, a, q, b, by):
                           b.get("expression"), by)
 
 
+@route("POST", "/api/shots/{id}/cast/{cid}/turn")
+def _turn(s, a, q, b, by):
+    return s.turn(a["id"], a["cid"], int(b["start"]), int(b["end"]), b.get("yaw"), b.get("toward"), by)
+
+
 @route("POST", "/api/shots/{id}/cast/{cid}/walk")
 def _walk(s, a, q, b, by):
     return s.walk(a["id"], a["cid"], int(b["start"]), int(b["end"]), b["to"], b.get("from"), bool(b.get("run")),
@@ -727,7 +732,7 @@ def _blob_upload(s, a, q, b, by):
 
 # The person's edits of a shot's content (cast, poses, cameras, set, layers) need a reason (X-Animator-Why); requests for
 # drawings, plates and exports carry their own direction text and need none.
-EDIT_SUFFIX = re.compile(r"^/api/shots/[^/]+(/cast(/[^/]+(/keys(/[^/]+)?|/preset|/walk|/jump|/part-layer|/reach"
+EDIT_SUFFIX = re.compile(r"^/api/shots/[^/]+(/cast(/[^/]+(/keys(/[^/]+)?|/preset|/walk|/turn|/jump|/part-layer|/reach"
                          r"|/look|/sit|/plant)?)?"
                          r"|/(camera3d|camera)/keys(/[^/]+)?|/(?:[^/]+)/keys/[^/]+|/objects(/[^/]+(/fit)?)?"
                          r"|/layers(/[^/]+(/keys(/[^/]+/[^/]+)?|/clear)?)?|/depth-order|/lights|/stage-plan|/plan-camera)?$")

@@ -448,11 +448,13 @@ tool("pose_walk", "Walk (or run) from `from` (default: where they stand) through
       "style": STR("normal, tired, sneak, confident, happy, march, waddle (big-footed bodies waddle anyway)"),
       "stride": NUM("Meters per step (default from speed and leg length)")},
      ["start", "end", "to"], http=("POST", "/api/shots/{shot_id}/cast/{cast_id}/walk"))
-tool("pose_jump", "Generate a jump from the current floor position (or `from`) to `to` ([x, z] meters) over frames "
-     "start..end: anticipation crouch, explosive push-off, a ballistic arc `height` meters high, then the landing pose "
-     "(default superhero_landing; e.g. crouch or knee_slide). flips: number of front flips (negative = back flips, 0.5 = "
-     "half), twist: degrees of spin about the vertical. Body pitch accumulates past 360 and later keys are turned with it, "
-     "so nothing spins back. Follow with pose_preset/pose_set to refine, and render_guide to check key frames.",
+tool("pose_turn", "Turn on the spot to face `yaw` (degrees: 0 toward +z, 90 toward +x) or the point `toward` [x, z], "
+     "stepping around with the head leading, over frames start..end. Replaces keys there.",
+     {"shot_id": SHOT, "cast_id": CAST, "start": FRAME, "end": FRAME, "yaw": NUM("Direction to face"),
+      "toward": VEC("[x, z] to face", 2)}, ["start", "end"], http=("POST", "/api/shots/{shot_id}/cast/{cast_id}/turn"))
+tool("pose_jump", "Jump from where they stand (or `from`) to `to` ([x, z] m) over start..end: anticipation crouch, push-off, a "
+     "ballistic arc `height` m high, a landing pose (default superhero_landing; crouch, knee_slide...). flips (negative "
+     "back, 0.5 half) and twist (degrees about the vertical); pitch keeps counting past 360.",
      {"shot_id": SHOT, "cast_id": CAST, "start": FRAME, "end": FRAME, "to": VEC("[x, z]", 2), "from": VEC("[x, z]", 2),
       "height": NUM("Apex of the pelvis arc above the floor, meters (default 1)"), "flips": NUM(), "twist": NUM(),
       "land": STR("Landing preset (default superhero_landing)")},
@@ -468,12 +470,9 @@ tool("rig_info", "Rig reference: full conventions text, posable joints, the join
 # Tools: cameras and layout blocks -----------------------------------------------------------------------------------
 REL = {"type": "object", "description": "{cast_id, joint (default chest for look_at, pelvis for follow), offset [x,y,z] "
        "meters}; false clears it", "properties": {"cast_id": STR(), "joint": STR(), "offset": VEC()}}
-tool("camera3d_key", "Key the STAGING camera (3D): the viewpoint of pose guides, drawings and the rig. pos/target in meters, "
-     "fov = vertical degrees of the shot frame (wide 50-70 for action, 20-30 for telephoto), roll = dutch angle in degrees "
-     "(positive tilts the picture clockwise). look_at aims the camera at a character's joint every frame (tracking); "
-     "follow carries the camera with a joint plus offset (chase cam). Keys blend with the key's ease, so combine a fixed "
-     "key, a tracking key and a chase key for moves like a character running at the lens and leaping over it. Omitted "
-     "values keep the current ones. Default pos [0,1.4,6], target [0,1,0], fov 35.",
+tool("camera3d_key", "Key the STAGING camera (3D) the guides, drawings and rig use: pos/target m, fov vertical degrees (50-70 "
+     "action, 20-30 tele), roll = dutch degrees (+ clockwise). look_at tracks a joint; follow carries the camera with a "
+     "joint plus offset; keys blend by ease. Omitted values keep current ones. Default pos [0,1.4,6], target [0,1,0], fov 35.",
      {"shot_id": SHOT, "frame": FRAME, "pos": VEC(), "target": VEC(), "fov": NUM(), "roll": NUM(), "look_at": REL,
       "follow": REL, "ease": EASE}, ["frame"], http=("PUT", "/api/shots/{shot_id}/camera3d/keys"), ren={"frame": "f"})
 tool("camera_key", "Key the 2D compositing camera: pan_x/pan_y in pixels (positive pan_x moves the view right, content slides "
@@ -491,11 +490,9 @@ tool("object_add", "Place a layout block (box, cylinder, sphere) in the 3D stagi
 tool("object_update", "Move, resize or recolor a layout block.",
      {"shot_id": SHOT, "object_id": STR("Object id (obj_…)"), **OBJ_FIELDS},
      http=("PATCH", "/api/shots/{shot_id}/objects/{object_id}"))
-tool("object_fit", "Match a layout block to where the approved background plate actually painted its object, so "
-     "characters, holdouts and props line up with the painting (image models paint sets at their own scale). Look at "
-     "render_frame of the plate, then give base = [[x, y], [x, y]]: frame pixels of the object's front-bottom left and "
-     "right ends where it meets the floor, and top = [x, y]: its top edge straight above the left end. The block keeps "
-     "its depth unless `depth` is given; `floor` is the floor height there (meters).",
+tool("object_fit", "Match a layout block to where the approved plate painted its object (models paint at their own scale): from "
+     "render_frame of the plate give base = [[x, y], [x, y]] frame px where the object's front-bottom ends meet the "
+     "floor and top = [x, y] its top edge above them.",
      {"shot_id": SHOT, "object_id": STR("Object id (obj_…)"), "frame": FRAME,
       "base": ARR("[[x, y], [x, y]] frame pixels", ARR(items=NUM())), "top": VEC("[x, y] frame pixels", 2),
       "depth": NUM("Meters"), "floor": NUM("Meters")}, ["shot_id", "object_id", "base"],
@@ -537,11 +534,9 @@ tool("draw_key", "Queue ONE key drawing on a cast member's cel layer at `frame`.
      {"shot_id": SHOT, "layer_id": LAYER, "frame": FRAME, "direction": DIRECTION,
       "after": ARR("Frames of drawings on this layer to wait for and draw from", INT())}, ["frame"],
      http=("POST", "/api/shots/{shot_id}/layers/{layer_id}/key-drawing"), ren={"frame": "f"}, post=lambda r, a: _job(r))
-tool("plan_inbetweens", "Plan in-betweens between two key drawings (`start`, `end`, both already requested with draw_key) "
-     "midpoint-first on the layer's cadence (step 1 ones, 2 twos, 3 threes; default the layer's): the middle slot is drawn "
-     "first from both ends plus the onion-skinned pose guide, then each half is split again; each waits until both "
-     "neighbors are approved. One image per slot: read the count in the result, and prefer fewer drawings (twos/threes, "
-     "holds, cycles) over ones.",
+tool("plan_inbetweens", "In-betweens between two requested key drawings (`start`, `end`), midpoint first on the layer's cadence "
+     "(step 1 ones, 2 twos, 3 threes): each slot is drawn from both neighbours once they are approved. One image per "
+     "slot: read the count, and prefer twos, holds and cycles over ones.",
      {"shot_id": SHOT, "layer_id": LAYER, "start": FRAME, "end": FRAME, "step": INT(minimum=1, maximum=4),
       "direction": DIRECTION, "frames": ARR("Explicit frames to draw instead of a cadence", INT())}, ["start", "end"],
      http=("POST", "/api/shots/{shot_id}/layers/{layer_id}/inbetweens"))
@@ -617,11 +612,9 @@ tool("paint_background", "Queue a background plate from the layout guide (stagin
                   "(e.g. target straight above pos for a sky plate)")},
      http=("POST", "/api/shots/{shot_id}/background"), post=lambda r, a: _job(r))
 
-tool("paint_plates", "Cover a camera move with camera-mapped plates automatically: plans the fewest plates that cover "
-     "frames first..last at min_res canvas px per frame px (0.4 default; 0.25 is fine for blurred whip pans), and "
-     "queues them as a chain starting at `start` (first/last/middle) so each continues the approved ones. Each goes on "
-     "its own background layer. plan_only=true just returns the plan. Use one `direction` describing the place; the "
-     "studio adds where each plate's camera looks.",
+tool("paint_plates", "Cover a camera move with the fewest camera-mapped plates for frames first..last (min_res canvas px per frame "
+     "px, 0.4; 0.25 for blurred whips), queued as a chain from `start` (first/last/middle), each on its own background "
+     "layer; plan_only=true just plans. One `direction` for the place; the studio adds where each plate looks.",
      {"shot_id": SHOT, "first": FRAME, "last": FRAME, "name": STR("Layer name prefix"), "direction": DIRECTION,
       "min_res": NUM(), "depth": NUM("Meters (for a travelling camera)"), "start": STR(enum=["first", "last", "middle"]),
       "plan_only": BOOL(), "after": STR("Background layer whose approved plate the first one continues"),
