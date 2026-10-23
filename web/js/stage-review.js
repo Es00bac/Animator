@@ -183,7 +183,7 @@ export function createReview(ctx, host) {
       el('button', { type: 'button', class: 'stg-btn sm', disabled: !next, title: 'Next drawing waiting for review ( ] )', onclick: () => jump(next) }, '▶')) : null;
     if (!c) {
       bar.className = 'stg-rvbar idle';
-      bar.replaceChildren(el('span', { class: 'stg-rv-idle' }, n ? (R.show ? `${n === 1 ? 'A drawing waits' : `${n} drawings wait`} for review in this shot: step to ${n === 1 ? 'it' : 'one'} to see it in place.` : `${n} drawing${n === 1 ? '' : 's'} waiting for review ${n === 1 ? 'is' : 'are'} hidden: turn on “In review” to see ${n === 1 ? 'it' : 'them'} in place.`) : 'Nothing is waiting for review in this shot. A new drawing shows here, in place, the moment it is ready.'), el('span', { class: 'spacer' }), stepper);
+      bar.replaceChildren(el('span', { class: 'stg-rv-idle' }, n ? (R.show ? `${n === 1 ? 'A drawing waits' : `${n} drawings wait`} for review in this shot: step to ${n === 1 ? 'it' : 'one'} to see it in place.` : `${n} drawing${n === 1 ? '' : 's'} waiting for review ${n === 1 ? 'is' : 'are'} hidden: turn on “In review” to see ${n === 1 ? 'it' : 'them'} in place.`) : 'Nothing is waiting for review in this shot. A new drawing shows here, in place, the moment it is ready.'), el('span', { class: 'spacer' }), ...(stepper ? [stepper] : []));   // (replaceChildren would print a null as the text "null")
       return;
     }
     bar.className = `stg-rvbar${tool ? ' busy' : ''}`;
