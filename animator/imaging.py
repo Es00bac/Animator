@@ -18,18 +18,37 @@ def has_real_alpha(img: Image.Image, min_fraction: float = 0.01) -> bool:
     return float((a < 250).mean()) >= min_fraction
 
 
-def key_out(img: Image.Image, key: str = "#00ff00", inner: float = 60.0, outer: float = 140.0) -> Image.Image:
-    """Remove a flat key color: pixels near the key become transparent, edges get soft alpha and despill."""
+def key_out(img: Image.Image, key: str = "#00ff00", inner: float = 60.0, outer: float = 140.0, band: int = 2) -> Image.Image:
+    """Remove a flat key color: pixels near the key become transparent, edges get soft alpha and despill.
+
+    Along the silhouette (within `band` px of what the key made see-through) a dark pixel tinted toward the key is unmixed too:
+    the antialiased edge of the line art on the key is a mix of ink and key, which the distance test keeps opaque (a thin dark
+    green line round every outline on a green key). Its share of key is the excess of the key's strong channels over its weak
+    ones, against the key's own, faded out for brighter colours; the pixel becomes the ink it was, at the coverage it had.
+    Bright colours, and everything inside the figure, are left as they are: a green leaf, an orc's skin, a gold rim."""
     rgb = np.asarray(img.convert("RGB")).astype(np.float32)
     k = np.array(hex_rgb(key), dtype=np.float32)
     dist = np.sqrt(((rgb - k) ** 2).sum(axis=2))
     alpha = np.clip((dist - inner) / (outer - inner), 0.0, 1.0)
-    # Despill: pull the key's dominant channel down to the other channels on semi-transparent edges.
-    dominant = int(np.argmax(k))
-    others = [c for c in range(3) if c != dominant]
-    limit = rgb[:, :, others].max(axis=2)
-    spill = alpha < 1.0
-    rgb[:, :, dominant] = np.where(spill, np.minimum(rgb[:, :, dominant], limit), rgb[:, :, dominant])
+    high = [c for c in range(3) if k[c] > 127]
+    low = [c for c in range(3) if k[c] <= 127]
+    if band > 0 and high and low:
+        kex = float(k[high].min() - k[low].max())
+        weak = rgb[:, :, low].max(axis=2)
+        near = _slide(_slide(alpha < 1.0, band, 0, np.maximum), band, 1, np.maximum)
+        share = np.clip((rgb[:, :, high].min(axis=2) - weak) / kex, 0.0, 1.0) * np.clip((96.0 - weak) / 64.0, 0.0, 1.0)
+        share = np.where(near, share, 0.0)
+        cover = 1.0 - share
+        unmix = (share > 0.02) & (cover < alpha)
+        ink = (rgb - share[:, :, None] * k) / np.maximum(cover, 1e-3)[:, :, None]
+        rgb = np.where(unmix[:, :, None], np.clip(ink, 0.0, 255.0), rgb)
+        alpha = np.where(unmix, cover, alpha)
+    # Despill: pull the key's strong channels down to its weak ones on semi-transparent edges.
+    if low:
+        limit = rgb[:, :, low].max(axis=2)
+        spill = alpha < 1.0
+        for c in high:
+            rgb[:, :, c] = np.where(spill, np.minimum(rgb[:, :, c], limit), rgb[:, :, c])
     out = np.dstack([rgb, alpha * 255.0]).clip(0, 255).astype(np.uint8)
     return Image.fromarray(out, "RGBA")
 
