@@ -8,7 +8,8 @@ applies the gate.
 
 What the fingerprint covers:
   poses    each cast member's pose keys, body and markers (not its name, its layer or which library item plays it: staging is
-           approved first and the character is recast as its composite before drawing)
+           approved first and the character is recast as its composite before drawing; nor its blinks, a detail of the
+           performance like the sound)
   set      the layout blocks (not their names)
   lights   the light rig
   cameras  the staging camera's keys
@@ -77,7 +78,7 @@ def parts(doc: dict, scene: dict | None = None) -> dict:
     """{part: digest} of a stored shot (and the stored scene it is linked to, if any)."""
     st = staging(doc, scene)
     return {
-        "poses": digest(_by_id(st["cast"], drop=("layer_id", "name", "asset_id"))),
+        "poses": digest(_by_id(st["cast"], drop=("layer_id", "name", "asset_id", "blinks"))),
         "set": digest(_by_id(st["objects"], drop=("name",))),
         "lights": digest(st["lights"] or []),
         "cameras": digest(st["cameras"] or []),

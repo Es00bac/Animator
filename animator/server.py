@@ -78,6 +78,8 @@ def _rig(s, a, q, b, by):
             "body_keys": {"proportions": rig.LENGTH_KEYS, "girth": rig.GIRTH_KEYS + ("head_radii",)},
             "posable": rig.POSABLE, "presets": {k: v.get("note", "") for k, v in rig.PRESETS.items()},
             "head": {"center": rig.HEAD_CENTER, "radii": rig.HEAD_RADII}, "pelvis_height": rig.PELVIS_HEIGHT,
+            "face": {"parts": rig.FACE_PARTS, "order": rig.PART_ORDER, "spec": rig.FACE_SPEC, "yaw": rig.FACE_YAW,
+                     "pitch": rig.FACE_PITCH, "seen": rig.FACE_SEEN, "up": rig.FACE_UP, "roll_min": rig.FACE_ROLL_MIN},
             "limits": {k: [list(r) for r in v] for k, v in rig.LIMITS.items()}, "conventions": rig.__doc__}
 
 

@@ -161,9 +161,9 @@ PRESETS = "; ".join(f"{k} ({v.get('note', '')})" for k, v in rig.PRESETS.items()
 RIG = ("Angles: degrees [x, y, z], mirrored for the right side. x flex: shoulder/hip + swings the limb FORWARD, "
        "elbow/knee + bends, spine/neck/head + bends forward, ankle + points the toes down. z: limbs + away from the "
        "midline (shoulder z 90 = arm out sideways); spine/neck/head + tilts to the character's own LEFT. y twist: "
-       "spine/neck/head + turns left, limbs + rotate outward. A joint moves everything below it. root {pos [x,y,z] = the "
-       "floor point under the pelvis (m, +Y up); yaw 0 faces the camera (+Z), 90 screen right (+X), 180 away; pitch + "
-       "forward (360 = a front flip); roll + tips to its left}. Never wrap angles back past 360: the body would spin.")
+       "spine/neck/head + turns left, limbs + rotate outward. A joint moves everything below it. root {pos [x,y,z]: the "
+       "floor point under the pelvis, m, +Y up; yaw: 0 faces the camera (+Z), 90 screen right (+X), 180 away; pitch: + "
+       "forward, 360 = a front flip; roll: + tips to its own left}. Never wrap angles back past 360.")
 LAYER_FIELDS = {
     "name": STR(), "visible": BOOL(), "opacity": NUM("0..1", minimum=0, maximum=1), "blend": STR(enum=model.BLENDS),
     "parallax": NUM("2D camera follow: 1 = with the stage, <1 far away, 0 = fixed to the screen"),
@@ -413,27 +413,27 @@ def _export(api, a):
 
 
 # Tools: studio ------------------------------------------------------------------------------------------------------
-tool("studio_overview", "Start here: settings (review policy, workers, paused), projects (shot ids, script version), "
-     "library and job counts, open notes, agents, `throughput` (a line: drawings approved, first-try rate, accepted seconds). "
-     "Call it first and whenever you lose track.",
+tool("studio_overview", "Start here, and whenever you lose track: settings (review policy, workers, paused), projects "
+     "(shot ids, script version), library and job counts, open notes, agents, `throughput` (a line: drawings approved, "
+     "first-try rate, accepted seconds).",
      fn=lambda api, a: {**api.get("/api/state"), "you": api.agent}, ro=True)
-tool("studio_guide", "The director's guide: workflow, cheap-motion rules, consistency, resource discipline, review manners. "
-     "Read it once if you were not already briefed.", fn=lambda api, a: GUIDE.read_text("utf-8"), ro=True)
-tool("say", "Tell the person in one or two plain sentences what you are doing or just did ('Posing Bob's reach at frame 12'); "
-     "they watch the activity feed, not your terminal. Narrate each meaningful step, before queueing drawings, and when you "
-     "need a decision.", {"message": STR(), "shot_id": SHOT, "frame": FRAME}, ["message"],
+tool("studio_guide", "The director's guide: workflow, cheap-motion rules, consistency, resources, review manners. "
+     "Read it once if not briefed.", fn=lambda api, a: GUIDE.read_text("utf-8"), ro=True)
+tool("say", "Tell the person in a sentence what you are doing or just did ('Posing Bob's reach at frame "
+     "12'). They watch the activity feed, not your terminal: narrate each step, before you queue drawings, and "
+     "when you need a decision.", {"message": STR(), "shot_id": SHOT, "frame": FRAME}, ["message"],
      http=("POST", "/api/agents/say"), post=lambda r, a: "ok")
-tool("set_status", "Show your state on your chip: working, thinking, waiting (for the person) or idle, plus a short task phrase.",
+tool("set_status", "Show your state on your chip: working, thinking, waiting (for the person) or idle, plus a short task. "
+     "Set working when you start, waiting/idle when you stop.",
      {"state": STR(enum=["working", "thinking", "waiting", "idle"]), "task": STR("e.g. 'Posing the walk cycle'")},
      ["state"], http=("POST", "/api/agents/status"), post=lambda r, a: "ok")
 tool("settings_get", "Studio settings: review_policy (human | agent | auto per class: reference, key, inbetween, background, "
-     "audio), image_workers, queue_paused, gen_size, audio settings. Only the person changes them.",
+     "audio), image_workers, queue_paused, gen_size. Only the person changes them.",
      http=("GET", "/api/settings"))
 
 # Tools: library -----------------------------------------------------------------------------------------------------
-tool("library_list", "List library assets (digest): kind, name, description, tags, parents and each view's approved version "
-     "(null = not approved); ready=true when every view is approved. Check here before creating anything: reuse "
-     "existing items.", {"kind": STR(enum=model.KINDS), "q": STR("Search name/description/tags")},
+tool("library_list", "List library assets: kind, name, description, tags, parents and each view's approved version "
+     "(null = not approved); ready=true when every view is approved. Look here before creating anything.", {"kind": STR(enum=model.KINDS), "q": STR("Search name/description/tags")},
      http=("GET", "/api/assets"), post=lambda r, a: [_asset(x) for x in r])
 tool("library_get", "One asset in full: description, body, parents, every view with its approved image (blob: look at it with "
      "view_image) and history.", {"asset_id": ASSET_DOC}, http=("GET", "/api/assets/{asset_id}"))
@@ -457,13 +457,12 @@ tool("library_update", "Change name, description, tags, style_id, key_color (chr
       "plan": OBJ("Environments: floor plan {size, elements [{kind wall|platform|block|tree|rock|asteroid|floor|road|"
                   "water, ...}], cameras}")}, http=("PATCH", "/api/assets/{asset_id}"))
 tool("request_sheet", "Queue reference-sheet views for an asset (all by default). The hero (first) view is drawn first; the "
-     "others wait for its approval and are drawn FROM it. Parents of composites/variants must be approved first. One image "
-     "per view.",
+     "others wait for its approval and are drawn FROM it. Parents of composites/variants must be approved first.",
      {"asset_id": ASSET, "views": ARR("Subset of views (default all); characters also: expressions, mouths, hands", STR()),
       "direction": DIRECTION},
      http=("POST", "/api/assets/{asset_id}/sheet"), post=lambda r, a: [_job(j) for j in r])
 tool("create_composite", "'Bob wearing uniform A': a character plus outfits/accessories (wear_ids), drawn from the parts' "
-     "approved views (approve them first) and then itself a reference. Cast it instead of redrawing clothes per frame.",
+     "approved views (approve them first), then itself a reference. Cast it instead of redrawing clothes.",
      {"name": STR(), "character_id": STR("Base character or composite id"), "wear_ids": ARR("Outfit/accessory ids", STR()),
       "description": STR(), "request_sheet": BOOL("Default true")}, ["name", "character_id", "wear_ids"],
      http=("POST", "/api/composites"))
@@ -483,8 +482,8 @@ tool("project_update", "Change a project's settings or reorder `shots` (same ids
       "shots": ARR(items=STR())},
      http=("PATCH", "/api/projects/{project_id}"))
 tool("shot_create", "One continuous setup. Give `duration` in frames or `seconds`. It starts with a background layer, the "
-     "default staging camera (pos [0,1.4,6], target [0,1,0], fov 35) and no cast. `action` says what happens; it feeds the "
-     "drawing prompts.",
+     "default staging camera and no cast. `action` says in words what happens; it "
+     "feeds the drawing prompts.",
      {"project_id": STR(), "name": STR(), "action": STR(), "duration": INT("Frames"), "seconds": NUM(),
       "environment_id": STR("Environment asset"), "source": SRC}, ["name"],
      http=("POST", "/api/projects/{project_id}/shots"), post=lambda r, a: _shot(r))
@@ -506,35 +505,35 @@ tool("cast_add", "Put a character or composite in a shot; creates its mannequin 
      "floor point in meters (+X screen right, +Z toward the default camera), preset = starting pose (see pose_preset).",
      {"shot_id": SHOT, "asset_id": ASSET, "name": STR(), "pos": VEC(), "yaw": NUM(), "preset": STR(default="stand"),
       "source": SRC}, ["asset_id"], http=("POST", "/api/shots/{shot_id}/cast"))
-tool("cast_update", "Recast or rename a cast member, keeping its animation, cel layer and drawings: stage with the base "
-     "character, then swap in the composite (character + outfit) before drawing. body adjusts this member's mannequin.",
+tool("cast_update", "Recast or rename a cast member, keeping its animation, cel layer and drawings: e.g. stage "
+     "with the base character, then swap in the composite (character + outfit) before drawing. `body` adjusts its mannequin.",
      {"shot_id": SHOT, "cast_id": CAST, "asset_id": ASSET, "name": STR(),
-      "body": OBJ("Merged into the member's body; null removes a key (schema: library_create body)")},
+      "body": OBJ("Merged into the member's body; null removes a key (schema: library_create body)"),
+      "blinks": ARR("Frames the eyes shut; [] clears", INT()), "auto_blinks": BOOL("Natural blinks: every 2-5 s and on head turns")},
      http=("PATCH", "/api/shots/{shot_id}/cast/{cast_id}"))
 tool("cast_remove", "Remove a cast member and its cel layer from a shot.", {"shot_id": SHOT, "cast_id": CAST},
      http=("DELETE", "/api/shots/{shot_id}/cast/{cast_id}"))
 tool("pose_set", "Create or edit the pose key at `frame`. Angles interpolate per component between keys, shaped by the "
      "EARLIER key's ease; expression switches at the midpoint. Omitted joints keep their evaluated value (unless "
-     "replace=true), so you can nudge one. Start from pose_preset; check with render_guide. " + RIG,
+     "replace=true). Start from pose_preset; check with render_guide. " + RIG,
      {"shot_id": SHOT, "cast_id": CAST_DOC, "frame": FRAME_DOC,
       "joints": OBJ("{joint: [x, y, z]} degrees. Joints: pelvis, spine, chest, neck, head, and l_/r_ shoulder, elbow, wrist, hip, "
                     "knee, ankle"),
-      "root": OBJ("{pos: [x, y, z], yaw, pitch, roll}"), "expression": STR("Face for the drawing prompt (the mannequin has none), e.g. "
-                                                            "'smiling', 'shouting'"),
+      "root": OBJ("{pos: [x, y, z], yaw, pitch, roll}"), "expression": STR("Face for the drawing prompt, e.g. 'smiling'"),
       "ease": EASE_DOC, "replace": BOOL("Drop the evaluated pose; keep only the joints you give"),
       "hands": OBJ("{l|r: shape or {shape, curl[5] 0..1, spread}}; shapes: " + ", ".join(rig.HAND_SHAPES))},
      ["frame"], http=("PUT", "/api/shots/{shot_id}/cast/{cast_id}/keys"), ren={"frame": "f"})
+JUMP_PRESETS = ("takeoff_crouch", "takeoff_extend", "tuck", "superhero_landing", "knee_slide")   # (pose_jump sets these)
 tool("pose_preset", "Set the pose key at `frame` from a preset (replaces that key's joints, keeps root x/z, adjusts height). "
-     "mirror swaps left/right. Presets include stand, walk_contact, run_stride, sit_chair, crouch, wave_right, point_right, "
-     "jump_up, sprint, superhero_landing (rig_info lists all " + str(len(rig.PRESETS)) + " with notes).",
+     "mirror swaps left/right. Presets (notes in rig_info): " + ", ".join(k for k in rig.PRESETS if k not in JUMP_PRESETS),
      {"shot_id": SHOT, "cast_id": CAST, "frame": FRAME, "preset": STR(), "mirror": BOOL(), "expression": STR()},
      ["frame", "preset"], http=("POST", "/api/shots/{shot_id}/cast/{cast_id}/preset"), ren={"frame": "f"})
 tool("pose_delete", "Delete the pose key at a frame.", {"shot_id": SHOT, "cast_id": CAST, "frame": FRAME},
      http=("DELETE", "/api/shots/{shot_id}/cast/{cast_id}/keys/{frame}"))
 tool("pose_walk", "Walk (or run) from where they stand (or `from`) through `via` to `to` ([x, z] m) over start..end, "
      "from standing to standing, feet planted; too fast to walk becomes a run (see `note`). Replaces keys there.",
-     {"shot_id": SHOT, "cast_id": CAST, "start": FRAME, "end": FRAME, "to": VEC("[x, z]", 2), "from": VEC("[x, z]", 2),
-      "via": ARR("Points to pass on the way, [x, z] m", VEC("[x, z]", 2)), "run": BOOL(),
+     {"shot_id": SHOT, "cast_id": CAST, "start": FRAME, "end": FRAME, "to": VEC("", 2), "from": VEC("", 2),
+      "via": ARR("Points to pass on the way, [x, z] m", VEC("", 2)), "run": BOOL(),
       "style": STR("normal, tired, sneak, confident, happy, march, waddle (big-footed bodies waddle anyway)"),
       "stride": NUM("Meters per step (default from speed and leg length)")},
      ["start", "end", "to"], http=("POST", "/api/shots/{shot_id}/cast/{cast_id}/walk"))
@@ -544,12 +543,12 @@ tool("pose_turn", "Turn on the spot to face `yaw` (degrees: 0 toward +z, 90 towa
       "toward": VEC("[x, z] to face", 2)}, ["start", "end"], http=("POST", "/api/shots/{shot_id}/cast/{cast_id}/turn"))
 tool("pose_jump", "Jump from where they stand (or `from`) to `to` ([x, z] m) over start..end: crouch, push-off, an arc "
      "`height` m high, a landing pose (default superhero_landing). flips (negative back) and twist (degrees).",
-     {"shot_id": SHOT, "cast_id": CAST, "start": FRAME, "end": FRAME, "to": VEC("[x, z]", 2), "from": VEC("[x, z]", 2),
+     {"shot_id": SHOT, "cast_id": CAST, "start": FRAME, "end": FRAME, "to": VEC("", 2), "from": VEC("", 2),
       "height": NUM("Apex of the pelvis arc above the floor, meters (default 1)"), "flips": NUM(), "twist": NUM(),
       "land": STR("Landing preset (default superhero_landing)")},
      ["start", "end", "to"], http=("POST", "/api/shots/{shot_id}/cast/{cast_id}/jump"))
-tool("pose_get", "The evaluated pose at a frame with joint world positions (meters) and screen positions (0..1, [0,0] "
-     "top-left) from the staging camera: where hands and feet land relative to props and each other.",
+tool("pose_get", "The evaluated pose at a frame with joint world positions (m) and screen positions (0..1, [0,0] "
+     "top-left): where hands and feet land relative to props and each other.",
      {"shot_id": SHOT, "cast_id": CAST, "frame": FRAME}, http=("GET", "/api/shots/{shot_id}/cast/{cast_id}/pose"),
      ren={"frame": "f"})
 tool("rig_info", "Rig reference: conventions, posable joints, the joint tree, pose presets with notes, the body schema and "
@@ -564,7 +563,7 @@ tool("camera3d_key", "Key the STAGING camera (3D): pos/target m, fov vertical de
       "follow": OBJ("as look_at"), "ease": EASE}, ["frame"],
      http=("PUT", "/api/shots/{shot_id}/camera3d/keys"), ren={"frame": "f"})
 tool("camera_key", "Key the 2D compositing camera: pan_x/pan_y in pixels (+pan_x moves the view right, content left), zoom "
-     "(1 = none), rotation in degrees. Layers with parallax < 1 move less (free depth). Pans, push-ins and shakes cost no "
+     "(1 = none), rotation in degrees. Layers with parallax < 1 move less. Pans, push-ins and shakes cost no "
      "images: prefer them to redrawing.",
      {"shot_id": SHOT, "frame": FRAME, "pan_x": NUM(), "pan_y": NUM(), "zoom": NUM(), "rotation": NUM(), "ease": EASE},
      ["frame"], http=("PUT", "/api/shots/{shot_id}/camera/keys"), ren={"frame": "f"})
@@ -581,7 +580,7 @@ tool("object_update", "Move, resize or recolor a layout block (one that moves ov
 tool("object_fit", "Match a layout block to where the approved plate painted it: from render_frame give base = [[x, y], [x, y]] "
      "frame px of its front-bottom ends on the floor and top = [x, y] above them.",
      {"shot_id": SHOT, "object_id": STR("Object id (obj_...)"), "frame": FRAME,
-      "base": ARR("[[x, y], [x, y]] frame pixels", ARR(items=NUM())), "top": VEC("[x, y] frame pixels", 2),
+      "base": ARR("", ARR(items=NUM())), "top": VEC("", 2),
       "depth": NUM("Meters"), "floor": NUM("Meters")}, ["shot_id", "object_id", "base"],
      http=("POST", "/api/shots/{shot_id}/objects/{object_id}/fit"))
 tool("object_delete", "Remove a layout block.", {"shot_id": SHOT, "object_id": STR("obj_...")},
@@ -597,8 +596,8 @@ tool("layer_update", "Change layer fields (same as layer_add) or reorder with `i
      {"shot_id": SHOT, "layer_id": LAYER, "index": INT(), **LAYER_BARE},
      http=("PATCH", "/api/shots/{shot_id}/layers/{layer_id}"))
 tool("layer_reregister", "Conform every approved drawing on a cast member's cel layer to the rig again, from its raw image. "
-     "After moving the character or the staging camera, refit=true re-frames each drawing around the mannequin, so modest "
-     "re-staging needs no redraws.",
+     "After moving the character or camera, refit=true re-frames each drawing around the mannequin: modest re-staging "
+     "needs no redraws.",
      {"shot_id": SHOT, "layer_id": LAYER, "refit": BOOL()}, ["shot_id", "layer_id"],
      http=("POST", "/api/shots/{shot_id}/layers/{layer_id}/reregister"))
 tool("layer_delete", "Delete a non-cel layer (remove the cast member to drop a cel layer).", {"shot_id": SHOT, "layer_id": LAYER},
@@ -619,9 +618,8 @@ TITLE_LOOK = {
                  "outline, shadow, box, line_spacing, align, anchor (tl..br), dx, dy, width, caps"),
     "anim": OBJ("in (fade|slide|type), out (fade|slide), side, in_frames, out_frames, motion (roll|crawl)")}
 
-tool("title_add", "Text on the picture from a template (a layer every export includes): opening_title, title_card, "
-     "lower_third (name, role), caption, chapter_card, end_credits (no text: made from the project). Each `text` line "
-     "fills the next slot; the style is already good.",
+tool("title_add", "Text on the picture from a template (a layer every export includes). lower_third takes name and role, "
+     "end_credits no text (made from the project). Each `text` line fills the next slot; the style is already good.",
      {"shot_id": SHOT, "template": STR(enum=["opening_title", "title_card", "lower_third", "caption", "chapter_card", "end_credits"]),
       "text": STR(), **TITLE_TIME, **TITLE_LOOK}, ["shot_id", "template"],
      fn=lambda api, a: _title_call(api, "POST", f"/api/shots/{a['shot_id']}/titles", a))
@@ -629,27 +627,28 @@ tool("title_update", "Change a title's words, template, style, timing or animati
      {"shot_id": SHOT, "layer_id": LAYER, "template": STR(), "text": STR(), **TITLE_TIME, "style": OBJ("As title_add"),
       "anim": OBJ("As title_add")}, ["shot_id", "layer_id"],
      fn=lambda api, a: _title_call(api, "PATCH", f"/api/shots/{a['shot_id']}/titles/{a['layer_id']}", a))
-tool("credits_generate", "End credits made from the project (the person's name and roles, characters and voices, music, "
+tool("credits_generate", "End credits made from the project (name and roles, characters and voices, music, "
      "tools) in a new final shot as long as the roll needs, or in `shot_id`; replace=true remakes over edits.",
      {"project_id": STR(), "shot_id": SHOT, "seconds": NUM("Roll length"), "replace": BOOL()}, ["project_id"],
      http=("POST", "/api/projects/{project_id}/credits"))
 
 # Tools: drawing -----------------------------------------------------------------------------------------------------
-tool("draw_key", "Queue ONE key drawing on a cast member's cel layer at `frame`. The worker gets the sheet, pose guide and "
-     "extra views, neighbouring drawings and the plate. Give `after` the previous key's frame so keys are drawn in order "
+tool("draw_key", "Queue ONE key drawing on a cast member's cel layer at `frame`. The worker gets the sheet, pose guide, "
+     "extra views, neighbouring drawings and the plate. `after`: the previous key's frame, so keys are drawn in order "
      "from each other. render_guide first.",
      {"shot_id": SHOT, "layer_id": LAYER, "frame": FRAME, "direction": DIRECTION_DOC,
       "after": ARR("Frames of drawings on this layer to wait for and draw from", INT())}, ["frame"],
      http=("POST", "/api/shots/{shot_id}/layers/{layer_id}/key-drawing"), ren={"frame": "f"}, post=lambda r, a: _job(r))
 tool("plan_inbetweens", "In-betweens between two requested key drawings (`start`, `end`), midpoint first on the layer's cadence "
-     "(step 1 ones, 2 twos, 3 threes), each drawn from both neighbours once approved. One image per slot: read the count; "
-     "prefer twos, holds and cycles.",
+     "(step 1 ones, 2 twos, 3 threes), each drawn from both neighbours once approved. One image per slot: prefer twos, "
+     "holds and cycles.",
      {"shot_id": SHOT, "layer_id": LAYER, "start": FRAME, "end": FRAME, "step": INT(minimum=1, maximum=4),
       "direction": DIRECTION, "frames": ARR("Explicit frames to draw instead of a cadence", INT())}, ["start", "end"],
      http=("POST", "/api/shots/{shot_id}/layers/{layer_id}/inbetweens"))
 tool("fill_motion", "Time a cel layer from its rig: plan drawings wherever the shown drawing strays more than `bound` "
      "(default 0.03 of figure height) from the rig; in-betweens midpoint first, keys at run ends drawn from neighbours. "
-     "Then shot_qa, and review_sequence once drawn.",
+     "Then shot_qa, and review_sequence once drawn. Mouth and eyes layers get a drawing where the shape, blink, expression "
+     "or head drawing changes; one drawn for the same shape is reused (`reused`, no job).",
      {"shot_id": SHOT, "layer_id": LAYER, "bound": NUM(), "direction": DIRECTION,
       "every": INT("Longest hold while the rig moves (default 2: at least twos)"), "key_every": INT("Extra keys this often in a run (default 0: only at its end)")},
      ["shot_id", "layer_id"], http=("POST", "/api/shots/{shot_id}/layers/{layer_id}/fill"))
@@ -710,16 +709,18 @@ tool("scene_cuts", "Set a scene's edit: [{camera_id, start, end}] scene frames i
      http=("PUT", "/api/scenes/{scene_id}/cuts"))
 tool("depth_order", "Stack cast and set-piece layers by camera depth at `frame` (farthest first).",
      {"shot_id": SHOT, "frame": FRAME}, ["shot_id"], http=("POST", "/api/shots/{shot_id}/depth-order"))
-tool("part_layer", "Split a cast member: a separately animated head layer over their (body) layer.",
-     {"shot_id": SHOT, "cast_id": STR("Cast member id"), "part": STR("head", enum=["head"])}, ["shot_id", "cast_id"],
+tool("part_layer", "Split a cast member into cels: a head over the body, then eyes (with brows) and a mouth: small drawings "
+     "laid on the head, the only ones redrawn to talk, blink and emote. Draw the head first; fill_motion plans each layer.",
+     {"shot_id": SHOT, "cast_id": CAST, "part": STR("Default head", enum=["head", "eyes", "mouth"])}, ["shot_id", "cast_id"],
      http=("POST", "/api/shots/{shot_id}/cast/{cast_id}/part-layer"))
 tool("clear_drawings", "Remove drawings from a cel layer (all, `frames`, except `keep`) after re-animating it.",
      {"shot_id": SHOT, "layer_id": LAYER, "frames": ARR("Frames to remove (default all)", INT()),
       "keep": ARR("Frames to keep", INT())}, ["shot_id", "layer_id"],
      http=("POST", "/api/shots/{shot_id}/layers/{layer_id}/clear"))
 tool("shot_qa", "Per cast layer: pose error vs the rig, under-drawn frames (over pose_bound), scale spread, pops; smooth = "
-     "near zero. outdated: drawings whose pose, camera, end key or design changed since (frames, why, job_ids for "
-     "job_redraw). acceptance: the plan's criteria, pass/fail/unknown + why; done when all pass.",
+     "near zero; face layers: wrong-shape frames. outdated: drawings whose pose, camera, end key or design "
+     "changed since (frames, why, job_ids for job_redraw). acceptance: the plan's criteria, pass/fail/unknown + why; "
+     "done when all pass.",
      {"shot_id": SHOT, "pose_bound": NUM(), "jump_bound": NUM()}, ["shot_id"],
      http=("GET", "/api/shots/{shot_id}/qa"), ro=True)
 tool("review_sequence", "SEE and judge a run of drawn frames together, from their pixels: a contact sheet (flagged frames "
@@ -746,7 +747,7 @@ tool("paint_plates", "Cover a camera move with the fewest camera-mapped plates f
      {"shot_id": SHOT, "first": FRAME, "last": FRAME, "name": STR("Layer name prefix"), "direction": DIRECTION,
       "min_res": NUM(), "depth": NUM("Meters (for a travelling camera)"), "start": STR(enum=["first", "last", "middle"]),
       "plan_only": BOOL(), "after": STR("Background layer whose approved plate the first one continues"),
-      "blocks": ARR("Layout block ids the guides show (default all; leave out set pieces drawn as their own cut-outs)",
+      "blocks": ARR("Block ids the guides show (default all; leave out set pieces drawn as cut-outs)",
                     STR())},
      ["shot_id", "first", "last"], http=("POST", "/api/shots/{shot_id}/plates"))
 tool("draw_prop", "Queue a layout block's linked library item as its own cut-out layer, drawn where the block stands "
@@ -765,14 +766,14 @@ tool("job_get", "One job in full: request, exact prompt and images sent, result,
      "adds its strip among its neighbours in the shot, guide over it, and checks.",
      JOBID, ["job_id"], fn=_job_get, ro=True)
 tool("review_queue", "Images waiting for review, with the review policy and whether YOU may approve each (you_may_approve). "
-     "Look at each with view_image against its references (library_get) and the pose guide.",
+     "Check each with view_image against its references and the pose guide.",
      {"shot_id": SHOT}, fn=_review_queue, ro=True)
 tool("job_approve", "Approve an image in review so it becomes a source of truth. Allowed only when the review policy lets "
      "agents approve that class, else refused: give your opinion with note_add. Approve only what matches the references "
      "and the pose guide.", {**JOBID, "note": NOTE},
      ["job_id"], http=("POST", "/api/jobs/{job_id}/approve"), post=lambda r, a: _job(r))
-tool("job_reject", "Reject an image in review (rejected images never become references or endpoints). regenerate=true queues "
-     "a fresh attempt with your note as corrections: say precisely what to fix and which reference to follow.", {**JOBID, "note": NOTE_DOC, "regenerate": BOOL()},
+tool("job_reject", "Reject an image in review (it never becomes a reference or endpoint). regenerate=true queues "
+     "a fresh attempt with your note as corrections: say what to fix and which reference to follow.", {**JOBID, "note": NOTE_DOC, "regenerate": BOOL()},
      http=("POST", "/api/jobs/{job_id}/reject"))
 tool("job_redraw", "Queue another attempt of a job with correction notes (the earlier result stays in review until you "
      "reject it). One image.", {**JOBID, "note": NOTE}, ["note"], http=("POST", "/api/jobs/{job_id}/redraw"),
@@ -820,8 +821,8 @@ tool("voice_design", "Design a voice from a description (20-1000 characters: age
       "asset_id": ASSET}, ["description"], http=("POST", "/api/voices/design"),
      post=lambda r, a: {"design_id": r["id"], "previews": [{"index": p["index"], "seconds": p["seconds"]} for p in r["previews"]],
                         "text": r["text"]})
-tool("voice_save", "Give a character its voice: voice_id (voices_list), or design_id + index (a voice_design preview, kept "
-     "as a new voice of the account). Composites and variants speak with their character's voice. settings: stability "
+tool("voice_save", "Give a character its voice: voice_id (voices_list), or design_id + index (a voice_design preview). "
+     "Composites and variants speak with their character's voice. settings: stability "
      "(eleven_v3: 0 creative, 0.5 natural, 1 robust), similarity_boost, style, speed 0.7-1.2.",
      {"asset_id": ASSET, "voice_id": STR(), "design_id": STR(), "index": INT(), "name": STR(), "description": STR(),
       "settings": OBJ(), "model": STR("Overrides the studio's tts_model for this voice")}, ["asset_id"],
@@ -837,8 +838,8 @@ tool("audio_cue_update", "Change a cue. An approved take stays (stale=true when 
 tool("audio_cue_delete", "Remove a cue and cancel its takes in flight.", {"shot_id": SHOT, "cue_id": CUE},
      http=("DELETE", "/api/shots/{shot_id}/audio/{cue_id}"))
 tool("audio_take", "Queue take(s) of a cue with ElevenLabs (count 1-4 alternatives); they wait for review like drawings. You "
-     "cannot hear them: ask the person to listen, unless policy lets you approve. A line needs its speaker's voice; refused "
-     "past the monthly allowance.",
+     "cannot hear them: tell the person to listen unless policy lets you approve. A line "
+     "needs its speaker's voice; refused past the monthly allowance.",
      {"shot_id": SHOT, "cue_id": CUE, "count": INT(), "note": NOTE}, ["shot_id", "cue_id"],
      http=("POST", "/api/shots/{shot_id}/audio/{cue_id}/take"), post=lambda r, a: [_job(j) for j in r])
 tool("audio_list", "A shot's sound: cues (start, end, text, speaker, voice, approved take, stale, each take's status) and "
@@ -897,8 +898,8 @@ tool("notes_list", "Review notes, optionally for one shot and/or status.",
      {"shot_id": SHOT, "status": STR(enum=["open", "resolved"])},
      http=("GET", "/api/notes"), ren={"shot_id": "shot"})
 tool("note_add", "Pin a review note to a shot (optionally a frame or range, layer, point x/y in 0..1, job or drawing). "
-     "verdict: good, fix, idea, question. Be specific: compare with the references and pose guide, name what is off. Use it "
-     "to hand a decision to the person when approval is reserved for them.",
+     "verdict: good, fix, idea, question. Be specific: name what is off against the references and pose guide. Use it "
+     "to hand the person a decision when approval is theirs.",
      {"shot_id": SHOT, "text": STR(), "frame": FRAME, "frame_end": FRAME, "layer_id": STR(), "x": NUM(), "y": NUM(),
       "verdict": STR(enum=["good", "fix", "idea", "question"]), "job_id": STR(), "drawing_id": STR()}, ["shot_id", "text"],
      http=("POST", "/api/notes"))
@@ -908,9 +909,9 @@ tool("note_resolve", "Mark a note resolved once the issue is handled.", NOTE_ID,
      fn=lambda api, a: api.request("PATCH", f"/api/notes/{a['note_id']}", {"status": "resolved"}))
 
 # Tools: seeing and exporting ----------------------------------------------------------------------------------------
-tool("render_guide", "SEE the pose guide for a frame (layout, mannequin with a color per limb, onion ghosts). cutout=true (with "
+tool("render_guide", "SEE the pose guide for a frame (mannequin with a color per limb, onion ghosts). cutout=true (with "
      "cast_id) shows the drawing canvas exactly as the image worker gets it; layout=true only floor and blocks. Check "
-     "before draw_key / plan_inbetweens.",
+     "before drawing.",
      {"shot_id": SHOT, "frame": FRAME, "cast_id": STR("Show only this cast member"),
       "onion": ARR("Frames to ghost, e.g. neighboring keys", INT()), "layout": BOOL(), "cutout": BOOL(), "width": WIDTH_DOC},
      ["shot_id"],
@@ -924,7 +925,7 @@ tool("view_image", "SEE any stored image by blob id: an approved view's (library
      {"blob": STR("64-hex blob id"), "width": WIDTH}, ["blob"], fn=_view_image, ro=True)
 tool("export_shot", "Render a shot to mp4 or a PNG zip, or with project_id join every shot into one mp4, approved sound "
      "mixed in. mode final = approved pixels, animatic = mannequin stand-ins. Waits up to wait_s (20, max 90); "
-     "if still running call again with export_id.",
+     "call again with export_id if it still runs.",
      {"shot_id": SHOT, "project_id": STR("Export all shots of this project as one mp4"),
       "format": STR(enum=["mp4", "png"]), "mode": STR(enum=["final", "animatic"]), "wait_s": NUM(),
       "rig": NUM("Mannequin opacity 0..1 over the characters"),

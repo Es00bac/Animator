@@ -9,6 +9,7 @@ overscan. So the image model's canvas shape never dictates the shot's framing.
 
 import math
 
+import numpy as np
 from PIL import Image
 
 # Canvas shapes the image model draws well.
@@ -58,13 +59,19 @@ def cover_placement(W: float, H: float, iw: int, ih: int) -> list:
     return [(W - iw * s) / 2, (H - ih * s) / 2, iw * s, ih * s]
 
 
-def place_into(img: Image.Image, placement, window, size) -> Image.Image:
-    """Re-project an image that sits at `placement` (shot-frame rect) into a canvas showing `window` at `size`."""
+def place_into(img: Image.Image, placement, window, size, carry=None) -> Image.Image:
+    """Re-project an image that sits at `placement` (shot-frame rect) into a canvas showing `window` at `size`. carry: a
+    3x3 matrix of the shot frame (compose.carry_matrix, face_matrix) that moves the image first, as the compositor does."""
     sx, sy = size[0] / window[2], size[1] / window[3]
     a = placement[2] / img.width * sx
     e = placement[3] / img.height * sy
     ox, oy = (placement[0] - window[0]) * sx, (placement[1] - window[1]) * sy
     data = (1 / a, 0, -ox / a, 0, 1 / e, -oy / e)
+    if carry is not None:   # image pixels -> canvas pixels = window scale . T(-window) . carry . placement; sampled backwards
+        to_frame = np.array([[placement[2] / img.width, 0, placement[0]], [0, placement[3] / img.height, placement[1]], [0, 0, 1]], float)
+        to_canvas = np.array([[sx, 0, -window[0] * sx], [0, sy, -window[1] * sy], [0, 0, 1]], float)
+        inv = np.linalg.inv(to_canvas @ np.asarray(carry, float) @ to_frame)
+        data = tuple(float(v) for v in (*inv[0], *inv[1]))
     return img.convert("RGBA").convert("RGBa").transform(tuple(size), Image.AFFINE, data,
                                                          resample=Image.BICUBIC).convert("RGBA")
 

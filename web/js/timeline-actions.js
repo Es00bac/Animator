@@ -65,6 +65,20 @@ export function createTimelineActions(ctx) {
       ctx.refresh('drawings'); ctx.refresh('jobs');
     },
 
+    // A mouth or eyes cel has no in-betweens: planning it asks for a drawing where the voice, a blink, an expression or a head drawing at
+    // another angle changes what it shows, and shows a picture already drawn for the same shape on that head drawing again (no job:
+    // docs/design.md "Face layers").
+    async planFace(row) {
+      const what = row.layer.part === 'mouth' ? 'mouth' : 'eyes';
+      const res = await guard(`Could not plan the ${what}`, () => ctx.api.post(`${base()}/layers/${row.layer.id}/fill`, {}));
+      if (!res) return;
+      const drawn = res.jobs?.length || 0, again = res.reused?.length || 0;
+      ctx.toast(drawn || again
+        ? `Planned ${drawn} ${what} drawing${drawn === 1 ? '' : 's'}${again ? `, and ${again} more frame${again === 1 ? '' : 's'} show${again === 1 ? 's' : ''} a drawing made for another (no new drawing needed)` : ''}.${heldNote(shot())}`
+        : `Nothing new to plan: every change of the ${what} already has its drawing.`, 'ok', 7000);
+      ctx.refresh('drawings'); ctx.refresh('jobs');
+    },
+
     async setCadence(layer, step) {
       if (layer.step === step) return;
       layer.step = step; publish();
@@ -153,6 +167,7 @@ export function legendNode() {
       el('div', {}, el('b', {}, 'Tall cell'), ' key drawing (an extreme pose). ', el('b', {}, 'Short cell'), ' in-between; the number is the order it is drawn in (1 = the middle first).'),
       el('div', {}, el('b', {}, 'Light bar'), ' hold: the last approved drawing stays on screen until the next one.'),
       el('div', {}, el('b', {}, 'Outlined box'), ' an empty slot on the layer’s cadence (ones, twos or threes).'),
+      el('div', {}, el('b', {}, 'Mouth and eyes rows'), ' (a character split into cels): the body and head hold; only the mouth and eyes are redrawn. Each bar says what it shows ("wide", "blink", "open · smiling"); ', el('b', {}, '↺'), ' is a drawing shown again, not drawn again. Hover the strip for what a frame wants and what it shows.'),
       el('div', {}, el('span', { class: 'tl-dia pose' }), ' pose key: a pose you set on purpose; the computer fills in between. ', el('span', { class: 'tl-dia xform' }), ' small hollow: a layer move key (slide, scale, rotate, fade).'),
       el('div', {}, el('span', { class: 'tl-dia cam' }), ' staging camera key · ', el('span', { class: 'tl-dia move' }), ' camera move key.'),
       el('div', {}, el('b', {}, 'Cuts row'), ' (a shot in a scene): the edit. Each coloured stretch is one cut, filmed by the camera named on it, and each cut is a shot. The ruler counts the scene’s frames. Drag the edge between two cuts to move the cut point, click a cut to choose its camera, ', el('b', {}, 'Cut here'), ' cuts at the playhead, ', el('b', {}, 'Play scene'), ' plays every cut in turn. The staging-camera row shows the camera picked in Rig & staging, in its colour.'),
