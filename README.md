@@ -81,6 +81,23 @@ from, so when you change a line it shows what is out of date and what to update.
 | Director / Activity / Review / Notes / Agents (right) | The conversation; a live feed of every action by every agent; the review queue; notes; agent and queue management |
 | Timeline (bottom) | Transport and a dope sheet: one row per layer, each frame coloured by its drawing's status, pose and transform keys, note markers. A strip under each drawing layer shows what every frame shows now (drawn, held, stale, in review, drawing, queued, waiting, failed). Shift-drag selects a range of frames with a primary frame, and **Note on frames…** turns it into a note (with an intent) that can go straight to the director. For a shot in a scene the axis is the scene's and a **Cuts** row sits above the layers: one coloured stretch per cut, named for its camera. Drag the edge between two cuts to move the cut point, click a cut to choose its camera, **Cut here** cuts to another camera at the playhead, **Play scene** plays every cut in turn (the picture, the camera badge and the viewport follow into each shot); hovering says what each thing is and does |
 
+### Sound in the interface
+
+- **Writing a sound.** **+ Sound** (or a double-click in a lane) opens the editor for a line of dialogue (who says it, the words, how
+  they say it: short phrases such as “whispering” become Eleven v3 audio tags like `[whispers]`, and the editor shows exactly what
+  the voice is given), an effect (what you hear, how long), music (the mood) or an ambience (the place, repeating). Each form has a
+  one-line hint, says what a take costs, and has **Ask the director**, which sends the same request in words.
+- **Takes.** In the editor a cue lists its takes with play buttons and waveforms: approve, reject, redo with a note, bring an
+  earlier one back, or **A/B** a new take against the one in use (both play together and one button switches which you hear). The
+  same cards, with the same A/B, wait in the Review tab.
+- **Voices.** A character's **Voice** tab (Characters workspace) explains what a voice is for and sets it: search the account's
+  voices and hear each one, or describe a voice, hear the three ElevenLabs makes, and keep the one you like.
+- **Playing it.** Approved takes play with the picture from the playhead, with the levels, fades and cuts the export will mix.
+  Exports list any sound that has no approved take and will be silent.
+
+`web/js/sound-math.js` holds the arithmetic (what plays when, what a take costs, tags, mouths) and is tested against the
+studio's own (`tests/test_sound_ui.py`).
+
 ## Desktop app
 
 `electron/` turns the studio into a desktop application: an Electron window around the same localhost studio, with
@@ -120,10 +137,10 @@ animator               # installed: the launcher that goes with animator.desktop
 
 ## Who may approve what
 
-**Settings → Review policy** sets, for each class (references, key drawings, in-betweens,
-backgrounds), whether approval needs **you**, can come from an **agent**, or is **automatic**.
-By default only in-betweens may be agent-approved. Agents cannot change limits, models or the
-policy.
+**Settings → Who approves what** sets, for each class (references, key drawings, in-betweens,
+backgrounds, sound takes), whether approval needs **you**, can come from an **agent**, or is **automatic**.
+By default only in-betweens may be agent-approved; a director cannot hear a take, so sound is yours to
+approve. Agents cannot change limits, models or the policy.
 
 ## Watching the director work
 

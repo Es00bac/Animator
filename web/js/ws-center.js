@@ -1,5 +1,5 @@
 // The centre of a design workspace: the open item's name and description (editable), then tabs for what it has: its reference
-// sheet (every item), body, rig and markers (characters), the floor plan (environments). With nothing open it explains the
+// sheet (every item), body, rig and markers and the voice (characters), the floor plan (environments). With nothing open it explains the
 // workspace and offers to describe a new item to the director.
 //
 // Floor-plan hook: when an environment is open, `./plan-editor.js` is imported if it exists and its
@@ -11,6 +11,7 @@ import { el } from './ui.js';
 import { KIND_HINT, KIND_LABEL } from './review.js';
 import { BODY_KINDS, PLAN_KINDS, WORKSPACES } from './wsdata.js';
 import { mountRig } from './ws-body.js';
+import { mountVoice } from './voices.js';
 
 const field = (label, input, help) => el('label', { class: 'field' }, el('span', {}, label), input, help ? el('small', {}, help) : null);
 const planSummary = (plan) => {
@@ -22,7 +23,7 @@ const planSummary = (plan) => {
   return `Saved plan: ${(plan.size || []).join(' × ')} m${parts.length ? `, ${parts.join(', ')}` : ', empty'}${cams ? `, ${cams} camera${cams > 1 ? 's' : ''}` : ''}.`;
 };
 
-// hooks: { startNew(), byHand(), fill(text), onTab(tab) }
+// hooks: { startNew(), byHand(), fill(text), ask(text), onTab(tab) }   (ask sends to the workspace's director at once, fill only types it)
 export async function mountCenter(host, ctx, hooks) {
   const S = { ws: null, asset: null, isNew: false, tab: 'sheet', editing: null, sheetReady: false };
   const intro = el('div', { class: 'ws-intro' });
@@ -30,13 +31,15 @@ export async function mountCenter(host, ctx, hooks) {
   const tabs = el('nav', { class: 'tabs ws-tabs', 'aria-label': 'Parts of this item' });
   const sheetHost = el('div', { class: 'ws-sheet' });
   const rigHost = el('div', { class: 'ws-rig-host' });
+  const voiceHost = el('div', { class: 'ws-voice-host' });
   const planHost = el('div', { id: 'plan-editor-host', class: 'ws-plan-host' });
   const planCard = el('div', { class: 'ws-plan' },
     el('div', { class: 'ws-plan-head' }, el('h3', {}, 'Floor plan'), el('span', { class: 'p-hint' }, 'A top-down plan of the place: walls, rooms, streets, trees. It builds the 3D layout blocks a shot is staged in.')), planHost);
-  const panes = { sheet: sheetHost, body: rigHost, plan: planCard };
-  const item = el('div', { class: 'ws-item' }, head, tabs, sheetHost, rigHost, planCard);
+  const panes = { sheet: sheetHost, body: rigHost, voice: voiceHost, plan: planCard };
+  const item = el('div', { class: 'ws-item' }, head, tabs, sheetHost, rigHost, voiceHost, planCard);
   host.replaceChildren(intro, item);
   const rig = mountRig(rigHost, ctx);
+  const voice = mountVoice(voiceHost, ctx, { ask: (t) => hooks.ask?.(t) });
 
   // ---- the reference sheet (the same component as the Studio's Reference sheet tab) -------------------------------------------------
   async function ensureSheet() {
@@ -70,7 +73,7 @@ export async function mountCenter(host, ctx, hooks) {
   }
 
   // ---- tabs -----------------------------------------------------------------------------------------------------------------------
-  const tabsFor = (a) => [['sheet', 'Reference sheet'], ...(BODY_KINDS.includes(a.kind) ? [['body', 'Body & rig']] : []), ...(PLAN_KINDS.includes(a.kind) ? [['plan', 'Floor plan']] : [])];
+  const tabsFor = (a) => [['sheet', 'Reference sheet'], ...(BODY_KINDS.includes(a.kind) ? [['body', 'Body & rig'], ['voice', 'Voice']] : []), ...(PLAN_KINDS.includes(a.kind) ? [['plan', 'Floor plan']] : [])];
   function drawTabs(a) {
     const list = tabsFor(a);
     if (!list.some(([k]) => k === S.tab)) S.tab = 'sheet';
@@ -137,6 +140,7 @@ export async function mountCenter(host, ctx, hooks) {
     if (S.tab === 'sheet') ensureSheet();
     rig.set(BODY_KINDS.includes(a.kind) ? a : null);
     if (S.tab === 'body') rig.activate();
+    if (S.tab === 'voice') voice.show(a);
     if (PLAN_KINDS.includes(a.kind) && S.tab === 'plan') mountPlan(a);
   }
   return {

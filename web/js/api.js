@@ -68,6 +68,7 @@ export const api = {
   patch: (p, b = {}, extra) => request('PATCH', p, b, false, extra),
   del: (p) => request('DELETE', p),
   blobUrl: (hash) => (hash ? `/blobs/${hash}.png` : ''),
+  audioUrl: (hash, ext = 'mp3') => (hash ? `/blobs/${hash}.${ext}` : ''),   // takes keep their real extension (mp3 or wav)
 };
 
 // Subscribe to the studio event stream. fn(event) for each event; reconnects automatically.

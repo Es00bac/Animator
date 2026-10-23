@@ -17,6 +17,8 @@ const ctx = {
     range: null,        // the frame range selected on the timeline: {start, end, primary, layerId}
     jobs: [],           // recent jobs (all statuses)
     notes: [],          // notes of the current shot
+    audio: null,        // the current shot's sound: GET /api/shots/{id}/audio (cues with their takes, voices, usage)
+    muted: false,       // the sound is off during playback (kept in the browser)
     agents: [],
     frame: 0,           // playhead
     playing: false,
@@ -26,8 +28,11 @@ const ctx = {
   },
   _handlers: {},
   // Local pub/sub between modules. Events: 'frame', 'select', 'shot', 'scene', 'assets', 'drawings', 'frames', 'jobs',
-  // 'notes', 'agents', 'overview', 'range', 'event' (raw studio event), 'tab' ({area, tab}).
-  on(name, fn) { (this._handlers[name] ||= []).push(fn); },
+  // 'notes', 'audio', 'mute', 'agents', 'overview', 'range', 'event' (raw studio event), 'tab' ({area, tab}).
+  on(name, fn) {
+    (this._handlers[name] ||= []).push(fn);
+    return () => { this._handlers[name] = (this._handlers[name] || []).filter((h) => h !== fn); };   // for a dialog that listens while it is open
+  },
   emit(name, data) { (this._handlers[name] || []).forEach((fn) => { try { fn(data); } catch (e) { console.error(e); } }); },
   setFrame(f) {
     const shot = this.state.shot;
@@ -46,6 +51,11 @@ const ctx = {
     const parent = document.querySelector(`[data-tabs="${area}"]`).parentElement;
     parent.querySelectorAll(':scope > [data-pane]').forEach((p) => p.classList.toggle('active', p.dataset.pane === tab));
     this.emit('tab', { area, tab });
+  },
+  setMuted(on) {
+    this.state.muted = !!on;
+    try { localStorage.setItem('animator.muted', on ? '1' : ''); } catch { /* storage unavailable */ }
+    this.emit('mute', this.state.muted);
   },
   toast, modal, form, el,
   // "What the model sees" for a job (model-sees.js is loaded when first needed): the pictures and words the image model is given.
@@ -79,7 +89,17 @@ const ctx = {
         if (same() && (sc || s.scene)) { s.scene = sc; this.emit('scene', sc); }
       }
     } catch (e) { console.error(e); }
+    if ((what === 'audio' || what === 'all') && s.shot) await this.refreshAudio();
     if ((what === 'frames' || what === 'all') && s.shot) await this.refreshFrames();
+  },
+  // The shot's sound (cues, their takes, who speaks with which voice). An answer for a shot we have left is dropped.
+  async refreshAudio() {
+    const id = this.state.shot?.id;
+    if (!id) return;
+    try {
+      const audio = await api.get(`/api/shots/${id}/audio`);
+      if (this.state.shot?.id === id) { this.state.audio = audio; this.emit('audio', audio); }
+    } catch (e) { console.error(e); }
   },
   // What each frame of each drawing layer shows. The studio works the answer out from the rig for every held frame, so on a long
   // shot it is not cheap: one request at a time, and a request that arrives meanwhile is answered by one more run afterwards.
@@ -120,6 +140,8 @@ const ctx = {
     if (id) localStorage.setItem('animator.shot', id);
     s.frame = shot ? Math.max(0, Math.min(shot.duration - 1, Math.round(frame) || 0)) : 0;
     s.frames = {};
+    s.audio = null;
+    if (!id) this.emit('audio', null);
     if (keep && shot) {
       const member = shot.cast.find((c) => c.id === s.selection.castId) || shot.cast[0];
       s.selection.castId = member?.id || null;
@@ -129,13 +151,15 @@ const ctx = {
       s.selection.layerId = null;
     }
     this.refresh('frames');   // started now, not waited for: on a long shot it takes a moment, and the timeline fills its strips in when it arrives
-    await Promise.all([this.refresh('drawings'), this.refresh('notes'), this.refresh('scene')]);
+    await Promise.all([this.refresh('drawings'), this.refresh('notes'), this.refresh('scene'), this.refresh('audio')]);
     if (token !== this._opening) return;
     this.emit('shot', s.shot);
     this.emit('frame', s.frame);
   },
 };
+try { ctx.state.muted = !!localStorage.getItem('animator.muted'); } catch { /* storage unavailable */ }
 window.animator = ctx; // handy for debugging in the console
+import('./sound-player.js').then((m) => m.mount(ctx)).catch((e) => console.error('sound-player.js', e));   // plays the shot's sound with the picture (no pane of its own)
 if (window.animatorDesktop) import('./desktop.js').then((m) => m.mount(ctx)).catch((e) => console.error('desktop.js', e));   // inside the desktop app (electron/): its menus drive the page
 
 // Debounced refreshes driven by studio events.
@@ -152,9 +176,19 @@ function onEvent(ev) {
   const t = ev.type;
   const shotId = ctx.state.shot?.id;
   if (t.startsWith('asset.')) schedule('assets');
-  if (t.startsWith('job.') || t === 'plan.inbetweens') { schedule('jobs'); schedule('overview'); if (ev.data.shot_id === shotId) { schedule('drawings'); schedule('frames'); } }
+  if (t.startsWith('job.') || t === 'plan.inbetweens') {
+    schedule('jobs'); schedule('overview');
+    // A take (job_type audio) changes the sound only: no drawing or frame state moves, and the frame states are the costly refresh.
+    if (ev.data.job_type === 'audio') { if (!ev.data.shot_id || ev.data.shot_id === shotId) schedule('audio'); }
+    else if (ev.data.shot_id === shotId) { schedule('drawings'); schedule('frames'); }
+  }
   if (t.startsWith('job.approved') || t === 'asset.view_approved') schedule('assets');
-  if (t === 'shot.updated' && ev.data.shot_id === shotId) { schedule('shot'); schedule('frames'); if (ctx.state.shot?.scene) schedule('scene'); }   // a pose or camera edit can make a held drawing stale
+  if (t === 'voice.designed' || t === 'voice.assigned') { schedule('assets'); schedule('audio'); }
+  if (t === 'shot.updated' && ev.data.shot_id === shotId) {   // a pose or camera edit can make a held drawing stale; a sound cue edit cannot
+    schedule('shot');
+    if (ev.data.cue_id) schedule('audio'); else schedule('frames');
+    if (ctx.state.shot?.scene) schedule('scene');
+  }
   if (t.startsWith('drawings.') && ev.data.shot_id === shotId) { schedule('drawings'); schedule('frames'); }
   // A scene's cameras and cuts changed: the cuts reshape the project's shots, a camera's keys are the keys of the shots cut from it.
   if (t.startsWith('scene.')) {
@@ -192,8 +226,12 @@ function renderQueue() {
   const o = ctx.state.overview;
   if (!o) return;
   const j = o.jobs || {};
+  // Takes of sound are jobs too and the counts include them: say "recording" for those and keep "drawing" for pictures.
+  const recording = (ctx.state.jobs || []).filter((x) => x.type === 'audio' && x.status === 'running').length;
+  const drawing = Math.max(0, (j.running || 0) - recording);
   const parts = [];
-  if (j.running) parts.push(`${j.running} drawing`);
+  if (drawing) parts.push(`${drawing} drawing`);
+  if (recording) parts.push(`${recording} recording`);
   if (j.queued) parts.push(`${j.queued} queued`);
   if (j.waiting) parts.push(`${j.waiting} waiting`);
   if (j.review) parts.push(`${j.review} to review`);
@@ -314,6 +352,7 @@ async function boot() {
   const at = parseInt(hash.get('f'), 10);
   if (owner && Number.isFinite(at) && ctx.state.shot?.id === linked) ctx.setFrame(at);
   if (hash.get('job')) ctx.showModelSees(hash.get('job'));   // #job=job_… opens "What the model sees" for that job
+  if (hash.has('settings')) setTimeout(() => $('#settings-open').click(), 500);   // dev hook for screenshots: #settings opens the dialog
   listen(onEvent);
   // Playback clock shared by all modules.
   // Frames fall on a fixed beat (lastT advances by one frame length), not on the display's refresh ticks: restarting the

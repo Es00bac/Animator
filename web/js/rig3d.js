@@ -356,6 +356,28 @@ const HEAD_RAMP = Array.from({ length: 8 }, (_, i) => {
 
 const EYES = [[-0.33, 0.14, 0.93], [0.33, 0.14, 0.93]].map(norm);
 
+// The mouth, as guide_mesh.py draws it (_mouth_mask): a short dark mark on the face disc below the nose, whose center sits at -0.47
+// (in units of the head's radius) and whose shape follows the lip sync of the line being spoken (animator/lipsync.py SHAPES; none, or
+// `rest`, is the plain line). Each shape is a rectangle (half width, half height) or an ellipse (radii) at an offset above the
+// resting line, in the same units; `teeth` adds a row of teeth over the lower lip. It is drawn in the plane of the face disc, so it
+// foreshortens with the face.
+const MOUTH_Y = -0.47;
+const MOUTH = { rest: ['rect', 0.24, 0.045, 0], closed: ['rect', 0.2, 0.03, 0], small: ['ellipse', 0.12, 0.055, 0], wide: ['ellipse', 0.17, 0.10, 0.01],
+  round: ['ellipse', 0.085, 0.095, 0.01], teeth: ['rect', 0.2, 0.04, 0], ee: ['rect', 0.3, 0.05, 0] };
+function mouthOutline([kind, a, b, dy], steps = 5) {
+  const out = [];
+  if (kind === 'ellipse') for (let i = 0; i < 16; i++) out.push([a * Math.cos((i * TAU) / 16), dy + b * Math.sin((i * TAU) / 16)]);
+  else {   // a rectangle with its edges cut up, so they bend over the head
+    for (let i = 0; i < steps; i++) out.push([-a + (2 * a * i) / steps, -b]);
+    for (let i = 0; i < 2; i++) out.push([a, -b + (2 * b * i) / 2]);
+    for (let i = 0; i < steps; i++) out.push([a - (2 * a * i) / steps, b]);
+    for (let i = 0; i < 2; i++) out.push([-a, b - (2 * b * i) / 2]);
+  }
+  return out;
+}
+const MOUTH_SHAPES = Object.fromEntries(Object.entries(MOUTH).map(([k, v]) => [k, mouthOutline(v)]));
+const TEETH_SHAPE = mouthOutline(['rect', 0.17, 0.012, 0], 4);
+
 const rgb = (c, k) => `rgb(${Math.min(255, c[0] * k) | 0},${Math.min(255, c[1] * k) | 0},${Math.min(255, c[2] * k) | 0})`;
 
 // v made perpendicular to the unit vector d and normalized; null when v is (nearly) parallel to d.
@@ -412,7 +434,8 @@ export function diamond(P, C, radius, rot = I3, girth = 1) {
 }
 
 // Draw mannequins of the given cast ids (all when null) as seen from `cam` into a W x H area of a 2D canvas context.
-// opts: {camera, alpha=1, ghost=false (desaturated, for onion skins), highlight=castId (gold edges), outline=width of
+// opts: {camera, alpha=1, ghost=false (desaturated, for onion skins), highlight=castId (gold edges), mouths={castId: lip-sync
+// shape} (sound-math.js mouthsAt; a character not in it shows the resting mouth), outline=width of
 // the facet edges in context units (only honored above two device pixels; the default is a one-pixel hairline),
 // interleave(sortedParts) -> [{at, draw(g)}] (extra drawables, e.g. layout blocks, painted after the first `at` parts
 // so they can hide a figure)}.
@@ -493,8 +516,16 @@ export function drawMannequins(g, rig, shot, f, castIds, W, H, opts = {}) {
         const rr = Math.max(sil.r1, sil.r2, 2), nb = NOSE_WIDE * Math.min(rx, ry);
         const box = [Math.min(sil.x - rr, pt[0] - nb), Math.min(sil.y - rr, pt[1] - nb), Math.max(sil.x + rr, pt[0] + nb), Math.max(sil.y + rr, pt[1] + nb)];
         const faceLit = LIGHT_BASE + LIGHT_GAIN * Math.max(0, dotv(b.facing, light));
+        // The mouth, drawn in the plane of the face disc: the mask's units are the disc's (its radius is 0.587 of them, 0.59 of the head's
+        // mean radius here), so it sits as far down the face as guide_mesh.py puts it. opts.mouths[castId] is the lip-sync shape.
+        const Rm = (R[0] + R[1]) / 2, shape = opts.mouths?.[cast.id] || 'rest';
+        const onFace = ([u, v]) => {
+          const pe = apply(b.rot, [u * Rm, (MOUTH_Y + v) * Rm, DISC_AT * R[2]]);
+          return view([b.center[0] + pe[0], b.center[1] + pe[1], b.center[2] + pe[2]]);
+        };
+        const mouth = !opts.ghost && toward > 0.02 ? { pts: (MOUTH_SHAPES[shape] || MOUTH_SHAPES.rest).map(onFace), teeth: shape === 'teeth' ? TEETH_SHAPE.map(onFace) : null } : null;
         parts.push({ depth: pc[2], b, cast, pc, r: rx, ry, box });
-        stream.push({ head: true, z: pc[2] - 0.5 * R[2], b, cast, pc, fig, sil, rb, pf, ps, pt, toward, phi, eyes, nb, faceLit });   // a little ahead of the neck it sits on
+        stream.push({ head: true, z: pc[2] - 0.5 * R[2], b, cast, pc, fig, sil, rb, pf, ps, pt, toward, phi, eyes, nb, faceLit, mouth });   // a little ahead of the neck it sits on
       }
     }
   }
@@ -543,7 +574,7 @@ export function drawMannequins(g, rig, shot, f, castIds, W, H, opts = {}) {
   };
 
   const paintHead = (it) => {
-    const { sil, rb, pf, ps, pt, toward, phi, eyes, nb, faceLit } = it;
+    const { sil, rb, pf, ps, pt, toward, phi, eyes, nb, faceLit, mouth } = it;
     const kc = kOf(it.pc[2], it.fig), c = SIDE.center;
     const squash = Math.max(Math.abs(toward), 0.12);                           // discs on the face foreshorten along its direction
     const nose = () => {   // a cone from the head's surface out to its tip
@@ -563,6 +594,11 @@ export function drawMannequins(g, rig, shot, f, castIds, W, H, opts = {}) {
       g.beginPath(); g.ellipse(pf[0], pf[1], DISC_R * rb * squash, DISC_R * rb, phi, 0, TAU);
       g.fillStyle = rgb(FACE_RGB, Math.min(1, (0.8 + 0.2 * faceLit) * kc)); g.fill();
       g.fillStyle = rgb(NOSE_RGB, Math.min(1, faceLit * kc));
+      if (mouth) {
+        const path = (pts) => { g.beginPath(); pts.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y))); g.closePath(); };
+        path(mouth.pts); g.fill();
+        if (mouth.teeth) { g.fillStyle = rgb(FACE_RGB, Math.min(1, (0.8 + 0.2 * faceLit) * kc)); path(mouth.teeth); g.fill(); g.fillStyle = rgb(NOSE_RGB, Math.min(1, faceLit * kc)); }
+      }
       for (const e of eyes) {
         const dx = e.p[0] - sil.x, dy = e.p[1] - sil.y, ang = Math.hypot(dx, dy) > 0.5 ? Math.atan2(dy, dx) : 0;
         g.beginPath(); g.ellipse(e.p[0], e.p[1], EYE_R * rb * Math.max(e.cosv, 0.15), EYE_R * rb, ang, 0, TAU); g.fill();

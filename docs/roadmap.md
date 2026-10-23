@@ -90,10 +90,14 @@ workspace they came from.
   text cues on the shot or scene timeline that become takes, reviewed like drawings; lip sync from each dialogue take (the
   mannequin's mouth and the drawing prompts follow it); the approved sound mixed into shot and project exports; HTTP routes,
   events, MCP tools and a short section in the director's guide.
-- **Interface to build**: a sound lane on the timeline (cue blocks with waveforms, drag to retime, take status, stale marks), voice
-  casting in the Character workspace (search the account's voices, design from a description and audition the previews), take
-  review with playback and A/B against the other takes, the mouth shapes shown on the mannequin as the playhead moves, audio
-  playback in the composite player, and the sound settings and allowance in Settings.
+- **Interface built** (docs/design.md "Audio", "In the interface"): sound lanes on the timeline (cue blocks with waveforms of the
+  approved take, drag to move or to change a length, status words on hover, "+ Sound" and a double-click to add or edit), the cue
+  editor (a form per kind with a one-line hint, delivery tags explained, the cost of a take, "Ask the director"), takes with play,
+  approve, reject, redo and A/B against the one in use (in the editor and in Review), the Voice tab of a character (the voice with a
+  sample, a search of the account's voices with previews, a voice designed from a description and auditioned), the sound playing in
+  step with the composite (mute switch; stepping and scrubbing silent), the speaker named over the picture and the mouth shapes on
+  the mannequin, and the Sound settings with the month's use. Not built: voice settings (stability, speed) per character, a
+  Playback menu entry for mute in the desktop app, waveforms for takes still in review on the timeline.
 - Later: sung lines with music, voice cloning from a recording, pronunciation dictionaries, ducking music under dialogue.
 
 ## Phase 8 — Script-driven production
@@ -115,4 +119,4 @@ workspace they came from.
   automatically.
 
 ## Order
-Phase 1 first (it changes how we work every day), then 2 and 3 (direct manipulation, scenes and cameras), 4 (character + environment workspaces first), 5, 6. Phases 7-9 started 2026-10-22 alongside: sound (backend done, interface next), the Script workspace (built), titles and the desktop app.
+Phase 1 first (it changes how we work every day), then 2 and 3 (direct manipulation, scenes and cameras), 4 (character + environment workspaces first), 5, 6. Phases 7-9 started 2026-10-22 alongside: sound (backend and interface built), the Script workspace (built), titles and the desktop app.

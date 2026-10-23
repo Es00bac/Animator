@@ -170,8 +170,8 @@ carrying linked library items and their 3D models, and `plan_camera` keys the st
 
 **In the interface** (`web/js/workspaces.js`) the top bar's switcher (Studio, Script, Characters, Outfits, Accessories, Props,
 Environments; Script has its own screen, see "Script") swaps the shot view for one screen per workspace: the Library list narrowed to the workspace's kinds (left), the
-open item (centre: name and description, tabs for its reference sheet, and for characters **Body & rig** with **Markers**, for
-environments **Floor plan**) and a director conversation scoped to the workspace and item (right: `createChat` of
+open item (centre: name and description, tabs for its reference sheet, and for characters **Body & rig** with **Markers** and
+**Voice** (`voices.js`, "Audio"), for environments **Floor plan**) and a director conversation scoped to the workspace and item (right: `createChat` of
 `director.js`, the same view as the Studio's Director tab). The URL hash keeps the place, `#ws=character&asset=ast_…&tab=body`
 (`#ws=character&new=1` while a new item is being described); Studio has no `ws` in it.
 - Conversations are filed by `workspace` and `asset_id` (`GET /api/directors` rows carry both). One that created an item
@@ -568,6 +568,14 @@ ellipsoid with its face disc and nose cone.
   `k = 1.18 − 0.5·clamp((z − z_min)/max(z_max − z_min, 0.6 m), 0, 1)` where z is camera depth and z_min/z_max span the
   figure being drawn: near parts brighter, far parts darker, so a limb reaching at the lens shades from bright to dark
   along its length.
+- The face: the disc and two eyes, a nose cone, and a **mouth** below the nose (`guide_mesh._mouth_mask`, `rig3d.js` MOUTH): a short
+  dark line while nobody speaks, and while a line is spoken the lip-sync shape of the frame (`lipsync.SHAPES`: a pressed line for
+  `closed`, a small oval, a wide oval, a round O, a slit with a row of teeth for `teeth`, a wide flat slit for `ee`). The shapes
+  are sizes in units of the head's radius with the resting line's center 0.47 below the middle of the disc; the browser draws them
+  on its face disc (a circle of the head's mean radius, as it draws the disc itself), so they have the guide image's proportions
+  and place on a round head, and on a head that is not round they are not stretched with it as the guide image's are.
+  `tests/test_sound_ui.py` compares the sizes of all seven with `guide_mesh._mouth_mask`. A head turned away, and the onion-skin
+  figures, have no mouth.
 - Thin darker edges (≈ 0.55 × the face color) outline each facet. Occluded parts (other bones, layout blocks) are hidden
   (the guide uses a depth buffer; the browser sorts faces far to near).
 - Joint markers in the interface are drawn on top; the image sent to the model has no markers or text.
@@ -828,6 +836,44 @@ the script*) shows the plain Fountain text in a box that saves 0.9 s after the l
 when the studio answers 428, and offers *Keep what I typed* or *Use the new version* when the director saved meanwhile.
 **Right**: the scoped conversation with the shortcuts *Write the opening scene from my idea*, *Break down this scene* and *Update what
 changed*. Every control has a hint.
+
+### In the interface (`web/js/sound*.js`, `timeline-sound.js`, `review-sound.js`, `voices.js`)
+Everything the person does with sound is in the browser, through the routes above; `ctx.state.audio` is the shot's
+`GET /api/shots/{id}/audio`, refreshed by `app.js` on `job.*` events with `job_type: "audio"`, on `shot.updated` carrying `cue_id`
+(the picture's own refreshes, which are costly, are not repeated for sound) and on `voice.*`.
+- **Sound lanes** (`timeline-sound.js`): three rows under the layers, Dialogue, Effects and Music & ambience. A cue is a block from
+  its `start` to its `end` (the studio's: the length, else the take's; a guess of 0.06 s a letter, or a second for an effect,
+  until there is a take), packed into sub-rows where blocks overlap. The state is `none` (written, not recorded), `queued` (a take is
+  waiting or being made), `review` (a take waits for approval), `approved`, or `stale` (the studio's `stale`: the words, the
+  delivery or the length changed after the approved take was made; hatched), with a mark when a newer take waits beside an approved
+  one and a red ring when the speaker has no voice or the last take failed. The approved take's waveform (`sound.js`: each take is
+  fetched and decoded once with an `OfflineAudioContext`, so no sound card is needed; peaks at 50 a second) is drawn in the block.
+  Dragging a block sends `PATCH …/audio/{cue}` `{start}`; dragging the right end of an effect, music or ambience sends `{length}`
+  (frames; Esc cancels): the cue changes on screen at once and the studio's answer replaces it. Both are the person's edits, so the
+  studio asks for their reason (HTTP 428, `api.js`). Double-click edits; a double-click on empty lane adds a cue of that lane's kind.
+- **The editor** (`sound-editor.js`) writes a cue in words, per kind, and shows for dialogue exactly what the voice will be given
+  (`sound-math.spokenText` repeats `audio.delivery_tags` and `supports_tags`: tags only for an Eleven v3 voice) and for every kind what
+  a take costs (`estimateChars` repeats `audio.estimate_chars`). Its takes list is `takes_info`: play, approve, reject, redo with a
+  note (a rejected take is redone with `reject {regenerate}`; an approved one with `redraw`), bring an earlier approved take back
+  (`…/use`), and an **A/B** that starts the take in use and the new one together and switches which is heard (`sound.abPlayer`).
+  "Ask the director" sends the request as a sentence to the Studio's own conversation (`director.sendToDirector`; a design
+  workspace's conversation is reached through its own `send`, so opening a workspace never takes the Studio's place).
+- **Voices** (`voices.js`, the Voice tab of a character): the voice in use with a sample (the design preview it was kept from, else
+  the voice's `preview_url`), `GET /api/voices` searched by words and kind (a trip to ElevenLabs over ssh, so results are kept for five
+  minutes), `POST /api/assets/{id}/voice` to use one, and `POST /api/voices/design` then `{design_id, index, name}` to keep one of the
+  three previews (which takes a voice slot).
+- **Playing** (`sound-player.js`): when playback starts, every cue with an approved take is scheduled on the audio clock from the
+  playhead with `sound-math.playPlan`, which makes the same slice as `audio.mix_tracks` (start, the part of the take, its length
+  or the rest of the shot when it loops, level, fade in and out; a cue that runs past the end of the shot is not faded out) and
+  `tests/test_sound_ui.py` checks the two against each other. The first frame after Play starts the sound (0.03 s of lead for
+  scheduling); each frame the audio clock is compared with the picture's and the sound starts again where the picture is when they
+  are three frames apart (a stall, the shot looping; at most every 0.4 s); pausing, stepping or scrubbing (also while it plays), the end
+  of the shot, hiding the page and mute stop it, and stepping and scrubbing never play it.
+- **Mouths**: `sound-math.mouthsAt(shot, f)` is `audio.mouth_at` for every speaker; the compositor and the rig view pass it to
+  `rig3d.drawMannequins({mouths})`, and the composite names who is speaking and the mouth in a chip over the picture.
+- **Settings**: Sound has `audio_enabled`, `audio_workers`, `elevenlabs_month_chars` and `tts_model` with the month's use (the studio's own
+  count at once, the ElevenLabs account's after its answer: `GET /api/audio/quota`). The review policy rows are the `CLASS_LABEL`
+  of `review.js`, which now includes `audio`, so saving the dialog keeps the sound policy.
 
 ## API
 `animator/server.py` lists every route; the MCP server wraps the same routes as tools. Mutations

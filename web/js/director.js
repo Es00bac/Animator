@@ -90,8 +90,10 @@ export function md(text) {
 
 // Other modules (the timeline's notes on frame ranges) can ask the open conversation to do something. Resolves true once the
 // studio has taken the message, false when there is no director service or it refused (the reason is shown as a toast).
-let sender = null;
+let sender = null, filler = null;
 export const sendToDirector = (text) => (sender ? sender(text) : Promise.resolve(false));
+// Put words in the message box of that same conversation for the person to finish and send; false when there is none.
+export const fillDirector = (text) => { if (!filler) return false; filler(text); return true; };
 
 // The Studio's Director tab: every conversation, the open project and shot as context.
 export async function mount(container, ctx) {
@@ -121,7 +123,7 @@ export async function mount(container, ctx) {
 //   placeholder   hint in the message box
 //   wait          show the "Waiting on you" strip (default true)
 //   follow        react to the Director tab and to "director-open" (default true)
-// Returns { open(id), sync(), refresh(), reload(), current(), list(), create(auto), setQuick(defs), fill(text), focus() }.
+// Returns { open(id), sync(), refresh(), reload(), current(), list(), create(auto), setQuick(defs), fill(text), send(text), focus() }.
 export async function createChat(container, ctx, opts = {}) {
   const cfg = { key: null, visible: () => true, wait: true, follow: true, need: (n) => studioNeed(ctx, n), pills: () => studioPills(ctx), quick: QUICK, ...opts };
   container.classList.add('dir');
@@ -266,7 +268,9 @@ export async function createChat(container, ctx, opts = {}) {
     drawTop(); drawWorking();
     return sent;
   }
-  if (cfg.follow) sender = (text) => send(text, { external: true }); // only the Studio's conversation answers other modules (timeline notes)
+  // Other modules reach the Studio's own conversation (the one that follows the Director tab); a design workspace's chat, which is
+  // scoped to one item, is reached through the `send` and `fill` it returns, so opening a workspace never takes the Studio's place.
+  if (cfg.follow) { sender = (text) => send(text, { external: true }); filler = (text) => fill(text); }
   async function stop(s) { try { await api.post(`/api/directors/${s.id}/stop`); ctx.toast('Stopped', 'ok'); loadOne(s.id); ctx.refresh('overview'); } catch (e) { ctx.toast(friendly(e.message), 'error'); } }
 
   // ---- live events -------------------------------------------------------------------------------------------------
@@ -438,6 +442,7 @@ export async function createChat(container, ctx, opts = {}) {
 
   return {
     open, reload: loadList, current: cur, list: () => S.list, create: newSession, setQuick, fill,
+    send: (text) => send(text, { external: true }),   // sends at once (resolves true when the studio took it)
     focus: () => input.focus(),
     // The host changed what it lists (another item, another workspace): keep the open conversation when it still belongs,
     // otherwise open the preferred one (or none), and redraw what depends on the host (shortcuts, "also sees").

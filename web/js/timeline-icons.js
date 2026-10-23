@@ -29,6 +29,10 @@ const ICONS = {
   cuts: '<rect x="2" y="4" width="12" height="8" rx="1.4"/><path d="M6.4 4v8M10 4v8"/>',
   cut: '<circle cx="4.4" cy="4.6" r="1.7"/><circle cx="4.4" cy="11.4" r="1.7"/><path d="M5.9 5.6L13.4 11.6M5.9 10.4L13.4 4.4"/>',
   scene: '<rect x="2" y="3" width="12" height="10" rx="1.6"/><path d="M6.6 5.8l3.6 2.2-3.6 2.2z" fill="currentColor" stroke="none"/>',
+  stop: `<rect x="4" y="4" width="8" height="8" rx="1.2" ${SOLID}/>`,
+  sound: '<path d="M2.6 6.2h2.4L8.6 3.4v9.2L5 9.8H2.6z"/><path d="M10.8 5.6a3.4 3.4 0 0 1 0 4.8M12.6 3.9a5.8 5.8 0 0 1 0 8.2"/>',
+  soundoff: '<path d="M2.6 6.2h2.4L8.6 3.4v9.2L5 9.8H2.6z"/><path d="M11 6l3 4M14 6l-3 4"/>',
+  wave: '<path d="M2 8h1.2M4.6 5.4v5.2M7 3.4v9.2M9.4 5v6M11.8 6.4v3.2M14 8h-.2"/>',
 };
 
 export function icon(name, size = 16) {
