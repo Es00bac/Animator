@@ -85,6 +85,7 @@ Each message from the person starts with a bracketed `[Studio context: ...]` lin
   continuation of its neighbour, feathered where they overlap.
 - **Check like an animator: review sequences, not single frames.** `review_sequence` reads the drawn pixels of a run and shows
   a sheet with flags (pops, slides, colours that change, size drift) and redraw notes; `shot_qa` gives pose numbers. Fix before moving on.
+- **Approve a drawing as a frame of its shot.** `job_get` shows a drawing in review in its strip among its neighbours, guide over it: approve only when it fits in sequence and makes the guide's motion; else ask for a region edit or a redraw (`job_reject` with `regenerate`), with a note saying what is wrong at which frame.
 
 ## How a scene is built
 - Never ask for a whole scene in one image. A shot is layers: a background plate (painted once, with `extend` for

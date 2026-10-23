@@ -47,10 +47,10 @@ class RpcError(Exception):
 
 
 class Pic:
-    """A PNG tool result with a caption; downscaled to `width` when sent."""
+    """A PNG tool result with a caption; downscaled to `width` when sent. `lead` is text that comes before the picture."""
 
-    def __init__(self, png: bytes, caption: str, width: int = 1024):
-        self.png, self.caption, self.width = png, caption, width
+    def __init__(self, png: bytes, caption: str, width: int = 1024, lead: str = ""):
+        self.png, self.caption, self.width, self.lead = png, caption, width, lead
 
 
 # HTTP client --------------------------------------------------------------------------------------------------------
@@ -312,17 +312,24 @@ def _view_image(api, a):
     return _png(api, f"/blobs/{blob}.png", None, f"Image {blob[:10]}…", a.get("width"))
 
 
+def _redo(act, layer) -> str:
+    """The call that fixes what a flag found: redraw through the job that made the drawing, reject one still in review, or draw."""
+    note = act["note"].rstrip(".")
+    if act["do"] == "redraw" and act["job_id"] and act.get("under_review"):
+        return f"job_reject {act['job_id']} regenerate=true (it is waiting for review), note: {note}"
+    if act["do"] == "redraw" and act["job_id"]:
+        return f"job_redraw {act['job_id']} (frame {act['frame']}), note: {note}"
+    return f"draw_key {layer} frame {act['frame']}, direction: {note}"
+
+
 def _sequence_words(r) -> str:
     """What review_sequence says next to the picture: the flags in plain words, each with the redraw it suggests."""
     flags = sorted(r["flags"], key=lambda f: (-f["score"], f["frame"]))
     lines = [f"Contact sheet of {r['shot']}, frames {r['start']}-{r['end']}, in order: f12 is frame 12 (d9: it shows the drawing of "
              f"frame 9, held); an outlined frame is flagged. {r['summary']}"]
     for i, f in enumerate(flags[:12], 1):
-        act, who, note = f["action"], f"{f['layer']} (layer {f['layer_id']})", f["action"]["note"].rstrip(".")
-        if act["do"] == "redraw" and act["job_id"]:
-            do = f"job_redraw {act['job_id']} (frame {act['frame']}), note: {note}"
-        else:
-            do = f"draw_key {who} frame {act['frame']}, direction: {note}"
+        act = f["action"]
+        do = _redo(act, f"{f['layer']} (layer {f['layer_id']})")
         more = f" The same fault is in the drawings of frames {', '.join(str(x) for x in act['also'])}." if act["also"] else ""
         wait = (f" A new attempt at this drawing is already {act['pending']['status']} ({act['pending']['job_id']}): wait for it."
                 if act.get("pending") else "")
@@ -331,6 +338,39 @@ def _sequence_words(r) -> str:
         lines.append(f"... and {len(flags) - 12} lower flags: ask for a shorter range to see them.")
     lines.append(r["limits"])
     return "\n".join(lines)
+
+
+def _context_words(c) -> str:
+    """What job_get says next to the strip of a drawing in review: where it stands among its neighbours and what the checks found."""
+    nb = "".join([f", after the drawing of frame {c['before']}" if c["before"] is not None else "",
+                  f", before the drawing of frame {c['after']}" if c["after"] is not None else ""])
+    lines = [f"In its shot: the drawing of frame {c['frame']} of {c['cast']} (layer {c['layer_id']}), placed as if approved, shown at "
+             f"frames {c['shown'][0]}-{c['shown'][1]}{nb}. Strip of frames {c['frames'][0]}-{c['frames'][-1]}: top row as drawn, bottom row "
+             f"with the pose guide over it; blue outline = this drawing; dN = the drawing of frame N, held. {c['summary']}"]
+    for k in c["checks"]:
+        mark = {"flag": f"[{k.get('severity')}] ", "note": "[note] ", "ok": "ok, ", "unchecked": "not checked, "}[k["status"]]
+        lines.append(f"- {k['label']}: {mark}{k['text']}")
+    for f in c["flags"][:3]:
+        lines.append(f"Do: {_redo(f['action'], c['layer'] + ' (layer ' + c['layer_id'] + ')')}.")
+    if c["flags"]:
+        lines.append(f"Approve ({c['job_id']}) only when it fits in sequence; else ask for the fix above, saying what is wrong at which frame.")
+    lines.append("Numbers cannot judge acting, appeal or timing: trust your eyes over a flag.")
+    return "\n".join(lines)
+
+
+def _job_get(api, a):
+    jid = urllib.parse.quote(str(a["job_id"]), safe="")
+    job = api.get(f"/api/jobs/{jid}")
+    if job.get("type") not in ("key", "inbetween") or job.get("status") != "review" or not (job.get("result") or {}).get("blob"):
+        return job
+    try:   # a drawing waiting for review is judged as a frame of its shot, never alone
+        ctx = api.get(f"/api/jobs/{jid}/context")
+        png, ctype = api.request("GET", f"/api/jobs/{jid}/context.png", query={"w": 1600}, raw=True)
+        if "image" not in ctype:
+            raise ToolError("the studio did not return an image")
+    except ToolError as e:
+        return {**job, "in_shot": f"not available: {e}"}
+    return Pic(png, _context_words(ctx), 1600, json.dumps(job, ensure_ascii=False, separators=(",", ":")))
 
 
 def _review_sequence(api, a):
@@ -674,9 +714,9 @@ tool("shot_qa", "Measure a shot against its rig, per cast layer: pose error perc
      "Smooth = under-drawn frames and pops near zero, small scale spread.",
      {"shot_id": SHOT, "pose_bound": NUM(), "jump_bound": NUM()}, ["shot_id"],
      http=("GET", "/api/shots/{shot_id}/qa"), ro=True)
-tool("review_sequence", "SEE and judge a run of drawn frames together, from their pixels (shot_qa only compares poses): a contact "
-     "sheet (flagged frames outlined) and flags for pops, colour flicker, foot slips, size drift and off-model colours, each "
-     "with severity, a sentence and a redraw note for job_redraw or draw_key. At most 48 frames. Numbers cannot judge acting.",
+tool("review_sequence", "SEE and judge a run of drawn frames together, from their pixels: a contact sheet (flagged frames "
+     "outlined) and flags for pops, colour flicker, foot slips, size drift, off-model colours and pose, each with severity, a "
+     "sentence and a redraw note for job_redraw or draw_key. At most 48 frames. Numbers cannot judge acting.",
      {"shot_id": SHOT, "layer_id": STR("A cel layer (default every character layer)"), "start": FRAME, "end": FRAME,
       "overlay": BOOL("Mannequins over the drawings")}, ["shot_id", "start", "end"], fn=_review_sequence, ro=True)
 tool("paint_background", "Queue a background plate from the layout guide (staging camera at `frame`, blocks, scale figures) and "
@@ -713,8 +753,9 @@ tool("jobs_list", "Recent image jobs (digest, newest last). status: waiting, que
      "failed, cancelled (comma-separated for several). `blob` is the result image: look with view_image.",
      {"status": STR(), "shot_id": SHOT, "limit": INT("Default 40")}, http=("GET", "/api/jobs"), ren={"shot_id": "shot"},
      post=lambda r, a: [_job(j) for j in r[-int(a.get("limit") or 40):]])
-tool("job_get", "One job in full: request, the exact prompt and labeled images that were sent, result, review history, error.",
-     {"job_id": STR("Job id (job_...)")}, http=("GET", "/api/jobs/{job_id}"))
+tool("job_get", "One job in full: request, exact prompt and images sent, result, review history, error. A drawing in review "
+     "adds its strip among its neighbours in the shot, guide over it, and checks.",
+     JOBID, ["job_id"], fn=_job_get, ro=True)
 tool("review_queue", "Images waiting for review, with the review policy and whether YOU may approve each (you_may_approve). "
      "Look at each with view_image against its references (library_get) and the pose guide.",
      {"shot_id": SHOT}, fn=_review_queue, ro=True)
@@ -959,7 +1000,8 @@ def _image_block(png: bytes, width: int):
 def render_result(r) -> dict:
     if isinstance(r, Pic):
         block, note = _image_block(r.png, r.width)
-        return {"content": [block, {"type": "text", "text": r.caption + note}]}
+        lead = [{"type": "text", "text": r.lead[:MAX_TEXT]}] if r.lead else []
+        return {"content": [*lead, block, {"type": "text", "text": r.caption + note}]}
     text = r if isinstance(r, str) else "ok" if r is None else json.dumps(r, ensure_ascii=False, separators=(",", ":"))
     if len(text) > MAX_TEXT:
         text = text[:MAX_TEXT] + f"\n…[truncated {len(text) - MAX_TEXT} characters; ask for less: summary, filters, limit]"

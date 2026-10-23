@@ -363,7 +363,7 @@ async function boot() {
   if (owner && Number.isFinite(at) && ctx.state.shot?.id === linked) ctx.setFrame(at);
   if (hash.get('job')) ctx.showModelSees(hash.get('job'));   // #job=job_… opens "What the model sees" for that job
   const seq = /^(\d+)-(\d+)$/.exec(hash.get('sequence') || '');
-  if (seq) ctx.showSequence({ start: +seq[1], end: +seq[2] });   // #sequence=0-23 opens the sequence review of those frames of the first character layer
+  if (seq) ctx.showSequence({ start: +seq[1], end: +seq[2], candidates: hash.get('seqcand') || undefined });   // #sequence=0-23 opens the sequence review of those frames of the first character layer (&seqcand=job_… with that drawing waiting for review in place)
   if (hash.has('settings')) import('./settings.js').then((m) => m.open(ctx)).catch((e) => toast(e.message, 'error'));   // dev hook for screenshots: #settings opens the Settings dialog
   listen(onEvent);
   // Playback clock shared by all modules.

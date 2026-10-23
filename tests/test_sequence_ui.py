@@ -26,6 +26,7 @@ import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
 const M = await import(pathToFileURL(process.env.JS + '/sequence-math.js').href);
 const result = JSON.parse(process.env.RESULT);
+const under = JSON.parse(process.env.UNDER);   // the same run with the redraw waiting for review standing in its frame
 
 // 1. The run that opens: the selected frames (cut to what the view takes), else the frames around the playhead.
 {
@@ -83,6 +84,10 @@ const result = JSON.parse(process.env.RESULT);
     '/api/shots/sht_1/sequence/frame.png?layer=lyr_2&f=0&w=140&win=1.5%2C2%2C300%2C200&overlay=1&backdrop=plain&use=ab&at=3');
   assert.equal(M.sheetUrl('sht_1', 'lyr_2', 4, 20, { overlay: true }), '/api/shots/sht_1/sequence.png?layer=lyr_2&start=4&end=20&w=1280&overlay=1');
   assert.equal(M.reviewUrl('sht_1', undefined, 0, 7), '/api/shots/sht_1/sequence?start=0&end=7');
+  // a drawing waiting for review stands in its frame: the same word on every address, so the pictures and the answer agree
+  assert.equal(M.frameUrl('sht_1', 'lyr_2', 5, { candidates: 'job_7' }), '/api/shots/sht_1/sequence/frame.png?layer=lyr_2&f=5&w=560&candidates=job_7');
+  assert.equal(M.sheetUrl('sht_1', 'lyr_2', 4, 20, { candidates: 'job_7' }), '/api/shots/sht_1/sequence.png?layer=lyr_2&start=4&end=20&w=1280&candidates=job_7');
+  assert.equal(M.reviewUrl('sht_1', 'lyr_2', 0, 7, 'job_7'), '/api/shots/sht_1/sequence?layer=lyr_2&start=0&end=7&candidates=job_7');
 }
 
 // 5. Drawings and what they can be compared with (the studio's candidates), and the picture that shows one in place.
@@ -101,6 +106,24 @@ const result = JSON.parse(process.env.RESULT);
   assert.deepEqual(M.swapFor(result, id, 4, { 3: list[1].blob }), {}, 'a swap is for the frames that show that drawing');
 }
 
+// 5b. The same run with the redraw waiting for review in place of the drawing at frame 3: it is the drawing in use, the approved one
+// it would replace is its first candidate, and the headline says so.
+{
+  const id = under.layers[0].id;
+  assert.equal(under.candidates.length, 1);
+  const d = M.drawingAt(under, id, 3);
+  assert.equal(d.info.candidate, true);
+  assert.equal(M.drawingAt(result, id, 3).info.candidate, false);
+  assert.equal(under.layers[0].rows.filter((r) => r.candidate).map((r) => r.f).join(), '3');
+  const list = M.candidatesOf(under, id, 3);
+  assert.deepEqual(list.map((c) => c.kind), ['current', 'approved', 'earlier']);
+  assert.equal(list[0].label, 'Waiting for review');
+  assert.equal(list[1].blob, M.candidatesOf(result, id, 3)[0].blob, 'the approved drawing it would replace');
+  assert.match(M.headline(under), /^1 drawing waiting for review shown in place, as if approved\. /);
+  assert.doesNotMatch(M.headline(result), /waiting for review/);
+  assert.ok(M.KIND_LABEL.pose && M.KIND_HINT.pose, 'a pose off the guide has its words');
+}
+
 // 6. What a flag turns into.
 {
   const pal = result.flags.find((f) => f.kind === 'palette'), pop = result.flags.find((f) => f.kind === 'silhouette');
@@ -112,6 +135,10 @@ const result = JSON.parse(process.env.RESULT);
   assert.deepEqual(M.redrawRequest('sht_1', { layer_id: 'lyr_2', action: { do: 'redraw', frame: 6, job_id: null, layer_id: 'lyr_2' } }, 'x'),
     { path: '/api/shots/sht_1/layers/lyr_2/key-drawing', body: { f: 6, direction: 'x' } });
   assert.deepEqual(M.redrawRequest('sht_1', { layer_id: 'lyr_2', action: { do: 'draw', frame: 3, job_id: 'job_9', layer_id: 'lyr_2' } }, 'x').path, '/api/shots/sht_1/layers/lyr_2/key-drawing');
+  // a drawing still in review is rejected (and asked for again) with the note, not redrawn through itself
+  const waiting = { layer_id: 'lyr_2', action: { do: 'redraw', frame: 4, job_id: 'job_9', layer_id: 'lyr_2', under_review: true } };
+  assert.equal(M.redrawLabel(waiting), 'Reject it, redraw frame 4 with this note');
+  assert.deepEqual(M.redrawRequest('sht_1', waiting, 'arms down'), { path: '/api/jobs/job_9/reject', body: { note: 'arms down', regenerate: true } });
   const n = M.noteOf(pop, 12);
   assert.equal(n.text, pop.text); assert.equal(n.intent, 'conform'); assert.equal(n.range.layerId, pop.layer_id);
   assert.ok(n.range.start <= n.range.primary && n.range.primary <= n.range.end);
@@ -141,17 +168,20 @@ def faulty_review():
                                        "result": {"blob": run.store.put_blob_image(run.mannequin(3, recolor=lambda rgb: rgb[..., [1, 0, 2]])[0]),
                                                   "placement": window}})
         result = json.loads(json.dumps(sequence.review(run.store, run.shot, run.layer_id, 0, 11)))
+        waiting = sequence.candidate_jobs(run.store, run.shot_id)
+        under = json.loads(json.dumps(sequence.review(run.store, run.shot, run.layer_id, 0, 11, candidates=waiting)))
         s.engine.stop()
         for handle in (getattr(s.store, "_db", None), getattr(s.bus, "_log", None)):
             if handle:
                 handle.close()
-        return result
+        return result, under
 
 
 @unittest.skipUnless(NODE, "node is needed to run the browser modules")
 class SequenceInterfaceTest(unittest.TestCase):
     def test_the_run_the_pace_the_flags_the_pictures_and_the_actions(self):
-        env = dict(os.environ, JS=str(ROOT / "web" / "js"), RESULT=json.dumps(faulty_review()))
+        result, under = faulty_review()
+        env = dict(os.environ, JS=str(ROOT / "web" / "js"), RESULT=json.dumps(result), UNDER=json.dumps(under))
         run = subprocess.run([NODE, "--no-warnings", "--input-type=module", "-e", SCRIPT], env=env, capture_output=True,
                              text=True, timeout=120)
         self.assertEqual(run.returncode, 0, (run.stderr or run.stdout)[-2500:])

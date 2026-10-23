@@ -1674,7 +1674,7 @@ button.ws-mq-img { cursor: zoom-in; }
 .sq-chip { display: inline-flex; align-items: center; padding: 0 9px; border-radius: 999px; font-size: 11px; line-height: 1.7; border: 1px solid var(--line-2); background: var(--panel-2); color: var(--text); }
 button.sq-chip { cursor: pointer; }
 .sq-chip.none { color: var(--muted); border-style: dashed; }
-.sq-chip.ab { border-color: var(--accent); background: var(--accent-weak); color: var(--accent); }
+.sq-chip.ab, .sq-chip.rev { border-color: var(--accent); background: var(--accent-weak); color: var(--accent); }
 .sq-chip.sev-high, .sq-sev.sev-high { border-color: var(--bad); background: color-mix(in srgb, var(--bad) 14%, transparent); color: var(--bad); }
 .sq-chip.sev-medium, .sq-sev.sev-medium { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); }
 .sq-chip.sev-low, .sq-sev.sev-low { border-color: var(--line-2); background: color-mix(in srgb, var(--warn) 7%, transparent); color: var(--muted); }
@@ -1692,6 +1692,7 @@ button.sq-chip { cursor: pointer; }
 .sq-cell.none { background: repeating-linear-gradient(135deg, var(--panel-2) 0 6px, var(--line) 6px 7px); }
 .sq-cell.held .sq-n { font-style: italic; }
 .sq-cell.cur { outline: 2px solid var(--accent); outline-offset: 1px; }
+.sq-cell.under::after { content: ''; position: absolute; inset: 0; box-shadow: inset 0 0 0 3px var(--accent); pointer-events: none; }
 .sq-side { display: grid; gap: 14px; min-width: 0; align-content: start; }
 .sq-flags { display: grid; gap: 8px; max-height: 46vh; overflow: auto; padding-right: 4px; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
 .sq-limit { margin: 0; }

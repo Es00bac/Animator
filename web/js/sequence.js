@@ -4,7 +4,9 @@
 // it), shows what the numbers flagged where it is, and lets the person act on a flag: a note on those frames (the timeline's range
 // note) or a redraw with its note. A drawing's earlier approved versions and the redraws waiting for review can be flipped against
 // the one in use, in place, in the strip and the player. Opened with ctx.showSequence({layerId, range | frame | start, end}) from
-// the timeline's selected frames, the Review tab and (for a look) the address #sequence=0-23. The arithmetic is sequence-math.js.
+// the timeline's selected frames, the Review tab and (for a look) the address #sequence=0-23. From the Review tab on a drawing
+// waiting for review it is opened with `candidates` (its job): that drawing stands in its frame as if approved, so it is judged
+// among its neighbours and the guide's motion. The arithmetic is sequence-math.js.
 import { api } from './api.js';
 import { el } from './ui.js';
 import { ask, widen, wireKeys } from './review.js';
@@ -29,7 +31,7 @@ export function openSequence(ctx, opts = {}) {
   const S = {
     shotId: shot.id, layerId: layer.id, start: first.start, end: first.end, notice: first.notice, result: null, error: '', loading: false,
     cur: opts.frame ?? opts.range?.primary ?? first.start, playing: false, timer: 0, speed: 1, loop: true, overlay: false, plain: false,
-    choice: {}, last: null, flagId: null, token: 0, closed: false, candsFor: null,
+    choice: {}, last: null, flagId: null, token: 0, closed: false, candsFor: null, candidates: opts.candidates || '',
   };
   S.cur = Math.min(first.end, Math.max(first.start, S.cur));
   const bitmaps = new Map();   // key -> ImageBitmap, null while asked for, false if the studio could not make it
@@ -40,8 +42,8 @@ export function openSequence(ctx, opts = {}) {
   // The frame as it looks now (the guide over it, the plain ground, a candidate in place of a drawing) is one picture of the studio's.
   const win = () => M.layerOf(S.result, S.layerId)?.window || null;
   const swap = (f) => M.swapFor(S.result, S.layerId, f, S.choice);
-  const keyOf = (f) => JSON.stringify([S.layerId, S.start, S.end, f, S.overlay, S.plain, swap(f)]);
-  const urlOf = (f) => M.frameUrl(S.shotId, S.layerId, f, { width: 560, window: win(), overlay: S.overlay, plain: S.plain, ...swap(f) });
+  const keyOf = (f) => JSON.stringify([S.layerId, S.start, S.end, f, S.overlay, S.plain, S.candidates, swap(f)]);
+  const urlOf = (f) => M.frameUrl(S.shotId, S.layerId, f, { width: 560, window: win(), overlay: S.overlay, plain: S.plain, candidates: S.candidates, ...swap(f) });
   const haveFrame = (f) => bitmaps.get(keyOf(f)) || null;
   const count = () => S.end - S.start + 1;
   const loaded = () => { let n = 0; for (let f = S.start; f <= S.end; f++) if (haveFrame(f)) n++; return n; };
@@ -133,6 +135,7 @@ export function openSequence(ctx, opts = {}) {
     const bits = [el('b', {}, `Frame ${S.cur}`), el('span', { class: 'p-hint' }, `${(S.cur / (shot.fps || 24)).toFixed(2)} s`)];
     if (S.result && !d) bits.push(el('span', { class: 'sq-chip none' }, 'no drawing'));
     else if (d) bits.push(el('span', { class: 'p-hint' }, d.held ? `shows the drawing of frame ${d.d}${d.cycle ? ' (a cycle)' : ' (held)'}` : 'its own drawing'));
+    if (d?.info?.candidate) bits.push(el('span', { class: 'sq-chip rev', title: 'This drawing is waiting for review: it is shown in place, as if it were approved' }, 'under review'));
     const shown = d && S.choice[d.d] ? M.candidatesOf(S.result, S.layerId, d.d).find((c) => c.blob === S.choice[d.d]) : null;
     if (shown) bits.push(el('span', { class: 'sq-chip ab', title: 'Click the picture or press B to go back to the drawing in use' }, `showing: ${shown.label.toLowerCase()}`));
     for (const fl of flags.slice(0, 3)) bits.push(el('button', { type: 'button', class: `sq-chip sev-${fl.severity}`, title: fl.text, onclick: () => pickFlag(fl.id, false) }, M.KIND_LABEL[fl.kind] || fl.kind));
@@ -154,8 +157,8 @@ export function openSequence(ctx, opts = {}) {
     for (let f = S.start; f <= S.end; f++) {
       const worst = M.worstSeverity(byFrame.get(f)), row = rows.find((r) => r.f === f);
       cells.push(el('button', { type: 'button', role: 'option', 'data-f': f,
-        class: `sq-cell${worst ? ` sev-${worst}` : ''}${row && row.shown == null ? ' none' : ''}${row?.held ? ' held' : ''}`,
-        title: `Frame ${f}${worst ? `: ${byFrame.get(f).map((x) => M.KIND_LABEL[x.kind]).join(', ')}` : ''}${row?.held ? ` (the drawing of frame ${row.shown}, held)` : ''}`,
+        class: `sq-cell${worst ? ` sev-${worst}` : ''}${row && row.shown == null ? ' none' : ''}${row?.held ? ' held' : ''}${row?.candidate ? ' under' : ''}`,
+        title: `Frame ${f}${worst ? `: ${byFrame.get(f).map((x) => M.KIND_LABEL[x.kind]).join(', ')}` : ''}${row?.held ? ` (the drawing of frame ${row.shown}, held)` : ''}${row?.candidate ? ' · the drawing under review' : ''}`,
         onclick: () => { stop(); show(f); } }, el('canvas', { width: THUMB_W, height: 74 }), el('span', { class: 'sq-n' }, f)));
     }
     strip.replaceChildren(...cells);
@@ -190,7 +193,7 @@ export function openSequence(ctx, opts = {}) {
       a.also?.length ? el('p', { class: 'p-hint' }, `The same fault is in the drawings of frames ${a.also.join(', ')}.`) : null,
       el('div', { class: 'p-btns' },
         el('button', { type: 'button', class: 'sm', title: 'Write a note about these frames for the director (the same note as on the timeline), with what is wrong already in it', onclick: (e) => { e.stopPropagation(); noteOn(fl); } }, 'Note on these frames'),
-        el('button', { type: 'button', class: 'sm primary', title: a.do === 'draw' ? 'Ask the image worker for a new drawing here, with this note' : 'Ask the image worker for another attempt at this drawing, with this note: the one in use stays until the new one is approved',
+        el('button', { type: 'button', class: 'sm primary', title: a.do === 'draw' ? 'Ask the image worker for a new drawing here, with this note' : a.under_review ? 'Reject the drawing waiting for review and ask the image worker for another attempt, with this note' : 'Ask the image worker for another attempt at this drawing, with this note: the one in use stays until the new one is approved',
           onclick: (e) => { e.stopPropagation(); redrawWith(fl); } }, M.redrawLabel(fl))));
   }
   function paintCands(force = false) {
@@ -204,7 +207,7 @@ export function openSequence(ctx, opts = {}) {
     const body = list.length > 1
       ? [el('div', { class: 'sq-cthumbs' }, list.map((c) => el('figure', { class: `sq-cand${c.blob === inUse ? ' sel' : ''}`, title: c.label, onclick: () => choose(d.d, c) },
         el('div', { class: 'checker' }, el('img', { src: api.blobUrl(c.blob), alt: c.label, loading: 'lazy', draggable: 'false' })),
-        el('figcaption', {}, c.kind === 'current' ? 'In use' : c.kind === 'redraw' ? 'Redraw' : 'Earlier')))),
+        el('figcaption', {}, c.kind === 'current' ? (d.info?.candidate ? 'Under review' : 'In use') : c.kind === 'redraw' ? 'Redraw' : c.kind === 'approved' ? 'Approved' : 'Earlier')))),
       el('p', { class: 'p-hint' }, 'Click one to see it in place of the drawing, here and in the strip; click the picture or press B to flip back.'),
       el('div', { class: 'p-btns' },
         el('button', { type: 'button', class: 'sm', onclick: () => flip() }, 'Flip A/B'),
@@ -280,21 +283,22 @@ export function openSequence(ctx, opts = {}) {
   }
   async function redrawWith(fl) {
     stop();
-    const a = fl.action;
+    const a = fl.action, rev = a.do === 'redraw' && a.under_review && a.job_id;
     const area = el('textarea', { rows: 6, 'data-fk': 'sq-redraw' }, a.note);
     const body = el('div', { class: 'form' },
       el('p', {}, a.do === 'draw' ? `Ask the image worker for a new drawing of ${fl.cast} at frame ${a.frame}.`
-        : `Ask the image worker for another attempt at the drawing of frame ${a.frame}. The one in use stays until you approve the new one.`),
+        : rev ? `Reject the drawing of frame ${a.frame} that is waiting for review and ask the image worker for another attempt with this note. Nothing else changes.`
+          : `Ask the image worker for another attempt at the drawing of frame ${a.frame}. The one in use stays until you approve the new one.`),
       el('label', { class: 'field' }, el('span', {}, 'The note it is given'), area, el('small', {}, 'Say what is wrong and what it should be: it goes to the image worker with the references.')),
       a.pending ? el('p', { class: 'p-hint' }, `Another attempt at this drawing is already ${({ waiting: 'waiting its turn', queued: 'queued', running: 'being drawn', review: 'waiting for review' })[a.pending.status] || a.pending.status}: asking again adds one more.`) : null,
       a.also?.length ? el('p', { class: 'p-hint' }, `The same fault is in the drawings of frames ${a.also.join(', ')}: when this one is right, redraw those the same way.`) : null);
-    const note = await ask(ctx, M.redrawLabel(fl), body, () => (area.value.trim() ? area.value.trim() : (ctx.toast('Write the note first', 'warn'), undefined)), 'Ask for it');
+    const note = await ask(ctx, M.redrawLabel(fl), body, () => (area.value.trim() ? area.value.trim() : (ctx.toast('Write the note first', 'warn'), undefined)), rev ? 'Reject and ask again' : 'Ask for it');
     if (!note) return;
     const req = M.redrawRequest(S.shotId, fl, note);
     try {
       await api.post(req.path, req.body);
       const held = heldNote(ctx.state.shot);
-      ctx.toast(`${a.do === 'draw' ? 'A drawing was asked for' : 'Another attempt was asked for'} at frame ${a.frame}. It waits in Review when it is ready.${held}`, held ? 'warn' : 'ok', held ? 9000 : 4500);
+      ctx.toast(`${a.do === 'draw' ? 'A drawing was asked for' : rev ? 'The drawing was rejected and another attempt asked for' : 'Another attempt was asked for'} at frame ${a.frame}. It waits in Review when it is ready.${held}`, held ? 'warn' : 'ok', held ? 9000 : 4500);
       ctx.refresh('jobs'); ctx.refresh('drawings');
     } catch (e) { ctx.toast(e.message, 'error', 6500); }
   }
@@ -311,7 +315,7 @@ export function openSequence(ctx, opts = {}) {
     fromIn.value = S.start; toIn.value = S.end;
     paintFlags();
     try {
-      const result = await api.get(M.reviewUrl(S.shotId, S.layerId, S.start, S.end));
+      const result = await api.get(M.reviewUrl(S.shotId, S.layerId, S.start, S.end, S.candidates));
       if (token !== S.token || S.closed) return;
       S.result = result; S.loading = false;
       S.cur = Math.min(S.end, Math.max(S.start, S.cur));
@@ -322,6 +326,10 @@ export function openSequence(ctx, opts = {}) {
       if (!S.hooked) { S.hooked = true; hooks(); }
     } catch (e) {
       if (token !== S.token || S.closed) return;
+      if (S.candidates && /not waiting for review|no job/.test(e.message)) {   // it was approved or rejected meanwhile: the drawings as they are now
+        S.candidates = ''; S.notice = 'The drawing under review has been approved or rejected: these are the drawings as they are now.';
+        reload(); return;
+      }
       S.loading = false; S.error = e.message; status.textContent = ''; paintFlags();
     }
   }
@@ -347,7 +355,9 @@ export function openSequence(ctx, opts = {}) {
 
   // A redraw that arrives (or is approved) while this is open changes what the candidates are: read the run again once things settle.
   let later = 0;
-  offs.push(ctx.on('drawings', () => { clearTimeout(later); later = setTimeout(() => { if (!S.closed && !S.playing && !S.loading) reload(false); }, 1500); }));
+  const settle = () => { clearTimeout(later); later = setTimeout(() => { if (!S.closed && !S.playing && !S.loading) reload(false); }, 1500); };
+  offs.push(ctx.on('drawings', settle));
+  if (S.candidates) offs.push(ctx.on('jobs', settle));   // (a drawing under review is approved or rejected: a job changes, not only a drawing)
   function onKey(e) {
     if (S.closed || e.metaKey || e.ctrlKey || e.altKey || document.querySelector('#modal-root .modal-wrap:last-child') !== root.closest('.modal-wrap')) return;
     if (e.target.closest?.('input[type=number], textarea, select')) return;

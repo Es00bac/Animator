@@ -4,6 +4,7 @@ The drawings here are made of the mannequin itself (guide.render_mannequins, cro
 exactly as an approved drawing is stored), so a clean run follows the rig to the pixel; faults are then made on purpose: a
 colour swapped, a drawing moved or scaled, a figure that drifts off its planted feet. No model turn is started."""
 
+import base64
 import io
 import json
 import math
@@ -85,6 +86,15 @@ class Run:
     def draw_all(self, frames, **kw):
         for f in frames:
             self.draw(f, *self.mannequin(f, **{k: (v(f) if callable(v) else v) for k, v in kw.items()}))
+
+    def candidate(self, frame, image, window, status="review", note=""):
+        """A key waiting for review, as the worker leaves it: a job with its picture; the drawing keeps its approved pixels."""
+        doc = next(d for d in self.store.list("drawings", shot_id=self.shot_id, layer_id=self.layer_id) if d["frame"] == frame)
+        job = {"id": new_id("job"), "type": "key", "status": status, "shot_id": self.shot_id, "layer_id": self.layer_id,
+               "drawing_id": doc["id"], "frame": frame, "title": f"Bob key f{frame}", "request": {"note": note}, "frozen": None,
+               "result": {"blob": self.store.put_blob_image(image), "placement": window}}
+        self.store.put("jobs", job)
+        return job
 
     def review(self, start=0, end=None, layer=True):
         return sequence.review(self.store, self.shot, self.layer_id if layer else None, start, self.shot["duration"] - 1 if end is None else end)
@@ -416,6 +426,118 @@ class SequenceTest(unittest.TestCase):
         self.assertEqual(kinds(result), ["palette"])
 
 
+    # -- a drawing under review, among its neighbours --------------------------------------------------------------------
+    def test_a_drawing_under_review_stands_in_its_frame_and_is_held_like_an_approved_one(self):
+        run = self.run_of()
+        run.draw_all([0, 4, 8])
+        shot = run.shot
+        layer = next(l for l in shot["layers"] if l["id"] == run.layer_id)
+        approved = next(d for d in run.store.list("drawings", shot_id=run.shot_id) if d["frame"] == 4)["blob"]
+        job = run.candidate(4, *run.mannequin(4, recolor=swap_rb))
+        self.assertEqual(sequence.candidate_jobs(run.store, run.shot_id), sequence.candidate_jobs(run.store, run.shot_id, [job["id"]]))
+        cands = sequence.candidate_jobs(run.store, run.shot_id, [job["id"]])
+        self.assertEqual((cands[0]["job_id"], cands[0]["frame"], cands[0]["placement"]), (job["id"], 4, job["result"]["placement"]))
+
+        plain = sequence.shown(run.store, shot, layer, 0, 11)
+        placed = sequence.shown(run.store, shot, layer, 0, 11, None, cands)
+        self.assertEqual([r["blob"] for r in plain[4:8]], [approved] * 4)
+        self.assertEqual([r["blob"] for r in placed[4:8]], [job["result"]["blob"]] * 4)          # at its frame, held until the next drawing
+        self.assertEqual([r.get("candidate") for r in placed], [None] * 4 + [job["id"]] * 4 + [None] * 4)
+        self.assertEqual([r["blob"] for r in placed[:4] + placed[8:]], [r["blob"] for r in plain[:4] + plain[8:]])
+        doc = next(d for d in run.store.list("drawings", shot_id=run.shot_id) if d["frame"] == 4)
+        self.assertEqual(doc["blob"], approved, "only the picture of the strip changes: the drawing in the store is still the approved one")
+
+        # the pictures: frames 4 to 7 show the candidate, the others are as they were
+        win = [0, 0, shot["width"], shot["height"]]
+        for f, differs in ((3, False), (4, True), (7, True), (8, False)):
+            a = sequence.cell(run.store, shot, [layer], f, win, 320, "plain")
+            b = sequence.cell(run.store, shot, [layer], f, win, 320, "plain", 0.0, None, None, cands)
+            self.assertEqual(a.tobytes() != b.tobytes(), differs, f)
+
+        # the review judges it as a drawing of the shot: the odd colour is its fault, and it is redrawn by rejecting it
+        res = sequence.review(run.store, shot, run.layer_id, 0, 11, candidates=cands)
+        self.assertEqual(kinds(res), ["palette"])
+        self.assertEqual(sequence.review(run.store, shot, run.layer_id, 0, 11)["flags"], [])
+        action = res["flags"][0]["action"]
+        self.assertEqual((action["frame"], action["job_id"], action["under_review"]), (4, job["id"], True))
+        info = res["layers"][0]["drawings"][4]
+        self.assertEqual((info["candidate"], info["blob"], [c["kind"] for c in info["candidates"]]), (True, job["result"]["blob"], ["approved"]))
+        self.assertEqual(info["candidates"][0]["blob"], approved)
+        self.assertEqual([c["job_id"] for c in res["candidates"]], [job["id"]])
+
+        # the sheet outlines it in blue and says so; without it there is no blue
+        blue = lambda im: int((np.asarray(im.convert("RGB")) == np.array(sequence.UNDER_REVIEW)).all(axis=2).sum())
+        self.assertGreater(blue(sequence.sheet(run.store, shot, res, backdrop="plain", width=800)), 400)
+        self.assertEqual(blue(sequence.sheet(run.store, shot, sequence.review(run.store, shot, run.layer_id, 0, 11), backdrop="plain",
+                                             width=800)), 0)
+
+    def test_only_a_key_or_in_between_waiting_for_review_is_a_candidate(self):
+        run = self.run_of()
+        run.draw_all(range(4))
+        waiting = run.candidate(1, *run.mannequin(1, recolor=swap_rb))
+        done = run.candidate(2, *run.mannequin(2), status="approved")
+        self.assertEqual([c["job_id"] for c in sequence.candidate_jobs(run.store, run.shot_id)], [waiting["id"]])
+        for job_id, words in ((done["id"], "not waiting for review"), ("job_nope", "no job")):
+            with self.assertRaisesRegex(sequence.SequenceError, words):
+                sequence.candidate_jobs(run.store, run.shot_id, [job_id])
+        reference = {"id": new_id("job"), "type": "reference_view", "status": "review", "shot_id": run.shot_id,
+                     "result": {"blob": waiting["result"]["blob"]}}
+        run.store.put("jobs", reference)
+        with self.assertRaisesRegex(sequence.SequenceError, "not a key drawing or in-between"):
+            sequence.context(run.store, run.shot, reference["id"])
+
+    def test_the_context_judges_the_drawing_among_its_neighbours_and_the_guide(self):
+        run = self.run_of(duration=24, walk=True)
+        run.draw_all(range(24))
+        other = self.run_of(duration=24, walk=True)
+        self.s.apply_preset(other.shot_id, other.cast["id"], 12, "t_pose")
+
+        fits = run.candidate(12, *run.mannequin(12, shift=(1, 0)))          # the same drawing, a pixel to the right
+        ctx = sequence.context(run.store, run.shot, fits["id"])
+        self.assertEqual((ctx["frame"], ctx["frames"], ctx["shown"], ctx["before"], ctx["after"]), (12, list(range(9, 16)), [12, 12], 11, 13))
+        self.assertEqual([c["kind"] for c in ctx["checks"]], ["pop", "colour", "slip", "size", "pose"])
+        self.assertTrue(ctx["fits"], ctx["summary"])
+        self.assertEqual({c["kind"]: c["status"] for c in ctx["checks"]}["pose"], "ok")
+        self.assertGreater(ctx["overlap"], 0.6)
+        self.assertIn("cannot judge acting", ctx["limits"])
+
+        cases = {"colour": run.mannequin(12, recolor=swap_rb), "pop": run.mannequin(12, shift=(30, 0)),
+                 "size": run.mannequin(12, scale=1.25), "pose": other.mannequin(12)}
+        for kind, (image, window) in cases.items():
+            job = run.candidate(12, image, window)
+            ctx = sequence.context(run.store, run.shot, job["id"])
+            status = {c["kind"]: c for c in ctx["checks"]}
+            flagged = [k for k, c in status.items() if c["status"] == "flag"]
+            self.assertIn("pop" if kind == "size" else kind, flagged, (kind, ctx["summary"]))   # (a drawing the wrong size pops in size)
+            self.assertFalse(ctx["fits"])
+            self.assertIn("before approving", ctx["summary"])
+            self.assertTrue(all(f["action"]["under_review"] and f["action"]["job_id"] == job["id"] for f in ctx["flags"]
+                                if f["action"]["frame"] == 12), kind)
+        pose = status["pose"]
+        self.assertLess(ctx["overlap"], ctx["overlap_median"] - sequence.POSE_IOU)
+        self.assertIn("does not follow the guide", pose["text"])
+        self.assertTrue(pose["flag"].startswith("flag"))
+
+        # the strip: the frames as they are, then with the guide over them; the drawing under review outlined in blue
+        strip = sequence.strip(run.store, run.shot, job["id"])
+        one_row = sequence.sheet(run.store, run.shot, sequence._context_view(run.store, run.shot, job["id"])[1], width=1600,
+                                 columns=7, frames=ctx["frames"])
+        self.assertGreater(strip.height, one_row.height * 1.9)
+        self.assertEqual(sequence.context(run.store, run.shot, job["id"])["flags"], ctx["flags"])   # (the same answer again)
+
+    def test_a_key_held_for_long_asks_for_in_betweens_and_not_a_redraw(self):
+        run = self.run_of(duration=40, walk=True)
+        run.draw_all(range(0, 40, 8))
+        job = run.candidate(16, *run.mannequin(16, shift=(1, 0)))
+        ctx = sequence.context(run.store, run.shot, job["id"])
+        self.assertEqual((ctx["frames"][-2:], ctx["shown"], ctx["after"]), ([23, 24], [16, 23], 24))   # (the cut to the next key is in the strip)
+        pop = next(c for c in ctx["checks"] if c["kind"] == "pop")
+        self.assertEqual(pop["status"], "note")
+        self.assertIn("in-betweens", pop["text"])
+        self.assertTrue(ctx["fits"], "the drawing itself is fine: what is missing is the drawings between")
+        self.assertEqual([(g["action"]["do"], g["action"]["frame"]) for g in ctx["gaps"]], [("draw", 15), ("draw", 23)])   # (either side of it)
+
+
 class SequenceRoutesTest(StudioCase):
     """The routes and the MCP tool, the way the interface and the director use them."""
 
@@ -485,6 +607,74 @@ class SequenceRoutesTest(StudioCase):
         self.assertEqual(data["flags"][0]["action"]["job_id"], job["id"])
         text = self.mcp.call("review_sequence", shot_id=run.shot_id, layer_id=run.layer_id, start=0, end=11)["content"][1]["text"]
         self.assertIn(f"job_redraw {job['id']}", text)
+
+
+    def test_a_drawing_in_review_is_shown_in_its_shot_by_the_routes(self):
+        run = Run(self.studio, duration=24, walk=True)
+        run.draw_all(range(24))
+        job = run.candidate(12, *run.mannequin(12, shift=(30, 0)))
+        body, ctype = self.get(f"/api/jobs/{job['id']}/context")
+        ctx = json.loads(body)
+        self.assertEqual((ctx["job_id"], ctx["frame"], ctx["fits"]), (job["id"], 12, False))
+        self.assertEqual([c["kind"] for c in ctx["checks"]], ["pop", "colour", "slip", "size", "pose"])
+        strip, ctype = self.get(f"/api/jobs/{job['id']}/context.png?w=1000")
+        self.assertEqual(ctype, "image/png")
+        self.assertLessEqual(Image.open(io.BytesIO(strip)).width, 1010)
+        # the review and its pictures take the candidate by id
+        base = f"/api/shots/{run.shot_id}"
+        data = json.loads(self.get(f"{base}/sequence?layer={run.layer_id}&start=9&end=15&candidates={job['id']}")[0])
+        self.assertEqual([c["job_id"] for c in data["candidates"]], [job["id"]])
+        self.assertEqual([r.get("candidate") for r in data["layers"][0]["rows"]], [None] * 3 + [job["id"]] + [None] * 3)
+        self.assertEqual(json.loads(self.get(f"{base}/sequence?layer={run.layer_id}&start=9&end=15&candidates=all")[0])["candidates"][0]["job_id"],
+                         job["id"])
+        win = ",".join(str(x) for x in data["layers"][0]["window"])
+        frame = f"{base}/sequence/frame.png?layer={run.layer_id}&f=12&w=400&win={win}"
+        self.assertNotEqual(self.get(frame)[0], self.get(frame + f"&candidates={job['id']}")[0])
+        for bad in (f"/api/jobs/job_nope/context", f"{base}/sequence?layer={run.layer_id}&start=9&end=15&candidates=job_nope"):
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                self.get(bad)
+            self.assertIn(caught.exception.code, (400, 404), bad)
+            self.assertTrue(json.loads(caught.exception.read())["error"])
+            caught.exception.close()
+        done = run.candidate(3, *run.mannequin(3), status="approved")
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self.get(f"/api/jobs/{done['id']}/context")
+        self.assertEqual(caught.exception.code, 400)
+        caught.exception.close()
+
+    def test_job_get_carries_the_drawing_in_its_shot_and_what_the_checks_found(self):
+        run = Run(self.studio, duration=24, walk=True)
+        run.draw_all(range(24))
+        other = Run(self.studio, duration=24, walk=True)
+        self.studio.apply_preset(other.shot_id, other.cast["id"], 12, "t_pose")
+        job = run.candidate(12, *other.mannequin(12), note="arms out")
+        res = self.mcp.call("job_get", job_id=job["id"])
+        self.assertFalse(res.get("isError"), res)
+        first, image, words = res["content"]
+        self.assertEqual(json.loads(first["text"])["id"], job["id"])                       # the job in full, as before
+        self.assertEqual((image["type"], image["mimeType"]), ("image", "image/png"))
+        strip = Image.open(io.BytesIO(base64.b64decode(image["data"])))
+        self.assertGreater(strip.width, 900)
+        text = words["text"]
+        self.assertIn("In its shot: the drawing of frame 12", text)
+        self.assertIn("frames 9-15", text)
+        self.assertIn("- Pose: [", text)                                                  # the pose does not follow the guide here
+        self.assertIn("does not follow the guide", text)
+        self.assertIn("- Pop: ok", text)
+        self.assertIn(f"job_reject {job['id']} regenerate=true", text)                    # still in review: reject it, with the note
+        self.assertIn("cannot judge acting", text)
+        calm = run.candidate(12, *run.mannequin(12, shift=(1, 0)))
+        says = self.mcp.call("job_get", job_id=calm["id"])["content"][2]["text"]
+        self.assertIn("Nothing flagged", says)
+        self.assertNotIn("job_reject", says)
+        # a job that is not a drawing waiting for review is the job and nothing else
+        done = run.candidate(3, *run.mannequin(3), status="approved")
+        plain = self.mcp.call("job_get", job_id=done["id"])
+        self.assertEqual([c["type"] for c in plain["content"]], ["text"])
+        self.assertEqual(json.loads(plain["content"][0]["text"])["status"], "approved")
+        self.assertEqual(self.mcp.call("job_get", job_id="job_nope")["isError"], True)
+        listed = self.mcp.rpc("tools/list")["result"]["tools"]
+        self.assertTrue(next(t for t in listed if t["name"] == "job_get")["annotations"]["readOnlyHint"])
 
 
 if __name__ == "__main__":

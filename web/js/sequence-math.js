@@ -7,13 +7,14 @@
 
 export const SEVERITY_ORDER = ['high', 'medium', 'low'];
 export const SEVERITY_WORD = { high: 'Needs a look', medium: 'Worth a look', low: 'Small' };
-export const KIND_LABEL = { silhouette: 'Pop', palette: 'Colour flicker', contact: 'Foot slip', scale: 'Size drift', design: 'Off-model colours', missing: 'No drawing' };
+export const KIND_LABEL = { silhouette: 'Pop', palette: 'Colour flicker', contact: 'Foot slip', scale: 'Size drift', design: 'Off-model colours', pose: 'Pose off the guide', missing: 'No drawing' };
 export const KIND_HINT = {
   silhouette: 'The figure jumps, or changes size or shape, between two drawings by more than its guide (the mannequin) does.',
   palette: 'The colours of the figure change from one drawing to the next: a jacket that turns blue and back.',
   contact: 'A foot the guide keeps planted on the floor slides in the drawings.',
   scale: 'The figure is drawn bigger or smaller than its guide, or grows or shrinks over the run.',
   design: 'A colour the approved front sheet does not have, or a main colour of the sheet that is gone.',
+  pose: 'The drawing’s outline follows its guide (the mannequin) much less than the drawings around it follow theirs: a limb where the guide does not have it.',
   missing: 'The layer shows no drawing at these frames.',
 };
 export const SPEEDS = [[0.25, '¼×'], [0.5, '½×'], [1, '1×']];
@@ -85,21 +86,23 @@ export function headline(result) {
   if (!result) return '';
   const c = result.counts || {};
   const n = (result.flags || []).length;
-  if (!n) return `Nothing flagged in ${framesWord(result.start, result.end)}. The numbers found nothing wrong: look at it anyway.`;
-  return `${plural(n, 'flag')} in ${framesWord(result.start, result.end)}: ${SEVERITY_ORDER.filter((s) => c[s]).map((s) => `${c[s]} ${s}`).join(', ')}.`;
+  const under = (result.candidates || []).length ? `${plural(result.candidates.length, 'drawing')} waiting for review shown in place, as if approved. ` : '';
+  if (!n) return `${under}Nothing flagged in ${framesWord(result.start, result.end)}. The numbers found nothing wrong: look at it anyway.`;
+  return `${under}${plural(n, 'flag')} in ${framesWord(result.start, result.end)}: ${SEVERITY_ORDER.filter((s) => c[s]).map((s) => `${c[s]} ${s}`).join(', ')}.`;
 }
 
 // Pictures -----------------------------------------------------------------------------------------------------------------
 const qs = (o) => Object.entries(o).filter(([, v]) => v !== undefined && v !== null && v !== '').map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
 // One frame of the review, as the contact sheet draws it. window: [x, y, w, h] frame pixels (the review's `window`). use + at: the
-// picture of a candidate to show in place of the drawing at frame `at`.
-export function frameUrl(shotId, layerId, f, { width = 560, window, overlay = false, plain = false, use, at } = {}) {
-  return `/api/shots/${shotId}/sequence/frame.png?${qs({ layer: layerId, f, w: width, win: window ? window.join(',') : '', overlay: overlay ? 1 : '', backdrop: plain ? 'plain' : '', use, at })}`;
+// picture of a candidate to show in place of the drawing at frame `at`. candidates: the job ids of drawings waiting for review that
+// stand in their frames as if approved (the same word on all three addresses, so they agree).
+export function frameUrl(shotId, layerId, f, { width = 560, window, overlay = false, plain = false, use, at, candidates } = {}) {
+  return `/api/shots/${shotId}/sequence/frame.png?${qs({ layer: layerId, f, w: width, win: window ? window.join(',') : '', overlay: overlay ? 1 : '', backdrop: plain ? 'plain' : '', use, at, candidates })}`;
 }
-export function sheetUrl(shotId, layerId, start, end, { overlay = false, plain = false, width = 1280 } = {}) {
-  return `/api/shots/${shotId}/sequence.png?${qs({ layer: layerId, start, end, w: width, overlay: overlay ? 1 : '', backdrop: plain ? 'plain' : '' })}`;
+export function sheetUrl(shotId, layerId, start, end, { overlay = false, plain = false, width = 1280, candidates } = {}) {
+  return `/api/shots/${shotId}/sequence.png?${qs({ layer: layerId, start, end, w: width, overlay: overlay ? 1 : '', backdrop: plain ? 'plain' : '', candidates })}`;
 }
-export function reviewUrl(shotId, layerId, start, end) { return `/api/shots/${shotId}/sequence?${qs({ layer: layerId, start, end })}`; }
+export function reviewUrl(shotId, layerId, start, end, candidates) { return `/api/shots/${shotId}/sequence?${qs({ layer: layerId, start, end, candidates })}`; }
 
 // Drawings and their candidates -------------------------------------------------------------------------------------------
 export function layerOf(result, layerId) { return (result?.layers || []).find((l) => l.id === layerId) || null; }
@@ -114,7 +117,7 @@ export function drawingAt(result, layerId, f) {
 export function candidatesOf(result, layerId, d) {
   const info = layerOf(result, layerId)?.drawings[d];
   if (!info) return [];
-  return [{ key: 'current', kind: 'current', label: 'Approved now', blob: info.blob, job_id: info.job_id },
+  return [{ key: 'current', kind: 'current', label: info.candidate ? 'Waiting for review' : 'Approved now', blob: info.blob, job_id: info.job_id },
     ...info.candidates.map((c, i) => ({ key: `c${i}`, ...c }))];
 }
 // The picture address parts for a frame while some drawings are being compared: choice {drawing frame: candidate blob}.
@@ -128,12 +131,14 @@ export function swapFor(result, layerId, f, choice) {
 // The words on the button: redraw the drawing, or draw a new one there.
 export function redrawLabel(flag) {
   const a = flag.action;
+  if (a.do === 'redraw' && a.under_review && a.job_id) return `Reject it, redraw frame ${a.frame} with this note`;
   return a.do === 'draw' ? `Draw a key at frame ${a.frame} with this note` : `Redraw frame ${a.frame} with this note`;
 }
 // The request that carries it out: a redraw goes through the job that made the drawing (so the studio keeps its place and its
 // attachments), a drawing made without a job (an import) or a new one asks for a key drawing with the note as direction.
 export function redrawRequest(shotId, flag, note) {
   const a = flag.action;
+  if (a.do === 'redraw' && a.under_review && a.job_id) return { path: `/api/jobs/${a.job_id}/reject`, body: { note, regenerate: true } };   // it is still in review: reject it
   if (a.do === 'redraw' && a.job_id) return { path: `/api/jobs/${a.job_id}/redraw`, body: { note } };
   return { path: `/api/shots/${shotId}/layers/${a.layer_id || flag.layer_id}/key-drawing`, body: { f: a.frame, direction: note } };
 }

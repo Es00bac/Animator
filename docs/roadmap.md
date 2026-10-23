@@ -20,7 +20,7 @@ everything the person does; what it does never makes the person's work irrelevan
 - **Frame notes on ranges.** Select a range on the timeline and a primary frame; write what is wrong and pick an
   intent — *conform* (redraw the primary to fit its neighbours), *replace*, *add frames between*, *retime*, *other* —
   which becomes a note and a director request with the frames attached.
-- **Sequence review.** *Built* (docs/design.md "Sequence review"): a run of frames judged from the drawn pixels, which `shot_qa` never reads: flags for pops, colour flicker, sliding feet, size drift and off-model colours, each with a sentence and a redraw note, a contact sheet for the director's eyes (`review_sequence`) and a dialog for the person (play, flags, note or redraw from a flag, A/B of a drawing's versions). Still to measure: its limits on real image-model drawings.
+- **Sequence review.** *Built* (docs/design.md "Sequence review"): a run of frames judged from the drawn pixels, which `shot_qa` never reads: flags for pops, colour flicker, sliding feet, size drift and off-model colours, each with a sentence and a redraw note, a contact sheet for the director's eyes (`review_sequence`) and a dialog for the person (play, flags, note or redraw from a flag, A/B of a drawing's versions). A drawing waiting for review is judged as a frame of its shot, placed as if approved among its neighbours with the guide over it: `job_get` carries its strip and its checks (pop, colour, feet, size, pose). Still to measure: its limits on real image-model drawings.
 
 ## Phase 2 — Direct manipulation
 - **Layers palette** with thumbnails, visibility, lock, order; **click on the canvas selects** the layer (or cast
