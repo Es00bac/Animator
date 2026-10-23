@@ -7,7 +7,7 @@ frames, and the interface asks again after every change to the shot. So the answ
 write in between can only make an answer newer than its key), and worked out again exactly when one of the two was written. The
 coverage check reads what every frame shows (`Studio.frame_states`, seconds on a long shot, which the timeline's strip asks for after
 every change as well): `frame_states` keeps its answer under the revisions of the shot, its scene and the settings and the counters of
-the drawings and the jobs (`Store.coll_rev`), and the checklist reuses it while nothing it is made from has been written.
+the drawings, the jobs and the assets (`Store.coll_rev`), and the checklist reuses it while nothing it is made from has been written.
 """
 
 from . import scenes, shotplan
@@ -19,14 +19,14 @@ class PlanMixin:
     # What the frames show, kept for the checklist ---------------------------------------------------------------------
     def _frames_signature(self, shot_id: str) -> tuple:
         """What `Studio.frame_states` is made from, as revisions (`Store.rev`): the shot and its scene, the settings (the previs gate) and
-        the collections of drawings and jobs (any write to them counts: reading which of them are the shot's would cost what the answer
+        the collections of drawings, jobs and assets (a replaced view makes drawings outdated; any write to them counts: reading which of them are the shot's would cost what the answer
         costs). Taken BEFORE the documents are read, so an answer kept under it is never newer than its key."""
         store = self.store
         rev = store.rev("shots", shot_id)
         row = store.peek("shots", shot_id, "scene")
         scene_id = ((row[0] if row else None) or {}).get("id") or ""
         return (rev, store.rev("scenes", scene_id) if scene_id else 0, store.rev("settings", "studio"),
-                store.coll_rev("drawings"), store.coll_rev("jobs"))
+                store.coll_rev("drawings"), store.coll_rev("jobs"), store.coll_rev("assets"))   # (assets: a replaced view outdates drawings)
 
     def _keep_frames(self, shot_id: str, sig: tuple, states: dict):
         kept = self.__dict__.setdefault("_frames_kept", {})

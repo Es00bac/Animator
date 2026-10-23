@@ -34,6 +34,7 @@ const ICONS = {
   sound: '<path d="M2.6 6.2h2.4L8.6 3.4v9.2L5 9.8H2.6z"/><path d="M10.8 5.6a3.4 3.4 0 0 1 0 4.8M12.6 3.9a5.8 5.8 0 0 1 0 8.2"/>',
   soundoff: '<path d="M2.6 6.2h2.4L8.6 3.4v9.2L5 9.8H2.6z"/><path d="M11 6l3 4M14 6l-3 4"/>',
   wave: '<path d="M2 8h1.2M4.6 5.4v5.2M7 3.4v9.2M9.4 5v6M11.8 6.4v3.2M14 8h-.2"/>',
+  redo: '<path d="M13 8.2A5 5 0 1 1 11.3 4.4M13.2 2.4v3h-3"/>',
 };
 
 export function icon(name, size = 16) {

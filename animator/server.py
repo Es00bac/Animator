@@ -11,6 +11,7 @@ import json
 import mimetypes
 import re
 import threading
+import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -380,7 +381,18 @@ def _credits(s, a, q, b, by):
 # Generation -------------------------------------------------------------------------------------
 @route("GET", "/api/shots/{id}/drawings")
 def _drawings(s, a, q, b, by):
-    return s.drawings(a["id"], q.get("layer"))
+    # (what each drawing was made from stays in the studio: outdated() and /outdated say what it means)
+    return [{k: v for k, v in d.items() if k != "made_from"} for d in s.drawings(a["id"], q.get("layer"))]
+
+
+@route("GET", "/api/shots/{id}/outdated")
+def _outdated(s, a, q, b, by):
+    return s.outdated_view(a["id"])
+
+
+@route("POST", "/api/shots/{id}/redraw-outdated")
+def _redraw_outdated(s, a, q, b, by):
+    return s.redraw_outdated(a["id"], b.get("layer_id"), b.get("frames"), by)
 
 
 @route("POST", "/api/shots/{id}/layers/{lid}/key-drawing")
@@ -417,9 +429,7 @@ def _fill(s, a, q, b, by):
 
 @route("GET", "/api/shots/{id}/qa")
 def _qa(s, a, q, b, by):
-    from . import qa
-
-    report = qa.report(s.store, s.shot(a["id"]), float(q.get("pose_bound") or 0.06), float(q.get("jump_bound") or 0.05))
+    report = s.qa_report(a["id"], float(q.get("pose_bound") or 0.06), float(q.get("jump_bound") or 0.05))
     return {"acceptance": s.acceptance(a["id"]), **report}   # (the plan's acceptance criteria, measured: docs/design.md "Shot plans")
 
 
@@ -485,6 +495,18 @@ def _job_action(s, a, q, b, by):
 @route("GET", "/api/review")
 def _review(s, a, q, b, by):
     return s.list_jobs("review", q.get("shot"))
+
+
+@route("GET", "/api/metrics")
+def _metrics(s, a, q, b, by):
+    """Throughput (docs/design.md "Throughput"): ?project=prj_… for one project, ?hours=24 or ?since=<epoch seconds> for a window
+    (neither: the whole history)."""
+    since = None
+    if q.get("since"):
+        since = float(q["since"])
+    elif q.get("hours"):
+        since = time.time() // 60 * 60 - float(q["hours"]) * 3600   # (starting on the minute: the answer can be kept for a while)
+    return s.metrics(q.get("project") or None, since)
 
 
 # Sound (docs/design.md "Audio") ---------------------------------------------------------------------

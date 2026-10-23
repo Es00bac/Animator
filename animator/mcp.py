@@ -179,8 +179,8 @@ LAYER_FIELDS = {
                   "M L Q C Z} speedlines{cx,cy,count,inner,outer,width} rain{count,angle,length,width,speed,x,y,w,h} "
                   "glow{cx,cy,r,color,falloff}; words: title_add", OBJ()),
     "blob": STR("Still/background layers: blob id of a stored image"),
-    "matte": OBJ("Image layers: {layer_id, objects, grow, invert}: show that background only where those blocks are "
-                 "(a counter in front of the cast); invert: everywhere but them."),
+    "matte": OBJ("Image layers: {layer_id, objects, grow, invert}: that background only where those blocks are "
+                 "(a counter in front of the cast), or everywhere else (invert)."),
     "crop": BOOL("Cel: draw only what the frame shows (extreme close-ups)"),
     "carry": BOOL("Cel: a held drawing follows the rig until the next drawing"),
     "motion_blur": NUM("Mapped plates: shutter (0.5 filmic) smearing fast turns", minimum=0, maximum=2),
@@ -337,9 +337,10 @@ def _export(api, a):
 
 
 # Tools: studio ------------------------------------------------------------------------------------------------------
-tool("studio_overview", "Start here. Settings (review policy per image class, image workers, queue_paused, gen_size), "
-     "projects with shot ids and script version, library counts per kind, job counts per status, open notes, active agents. "
-     "Call it first and whenever you lose track.", fn=lambda api, a: {**api.get("/api/state"), "you": api.agent}, ro=True)
+tool("studio_overview", "Start here: settings (review policy, workers, paused), projects (shot ids, script version), "
+     "library and job counts, open notes, agents, `throughput` (a line: drawings approved, first-try rate, accepted seconds). "
+     "Call it first and whenever you lose track.",
+     fn=lambda api, a: {**api.get("/api/state"), "you": api.agent}, ro=True)
 tool("studio_guide", "The director's guide: workflow, cheap-motion rules, consistency, resource discipline, review manners. "
      "Read it once if you were not already briefed.", fn=lambda api, a: GUIDE.read_text("utf-8"), ro=True)
 tool("say", "Tell the person, in one or two plain sentences, what you are doing or just did ('Posing Bob's reach at frame "
@@ -514,8 +515,8 @@ tool("object_delete", "Remove a layout block.", {"shot_id": SHOT, "object_id": S
 
 # Tools: layers ------------------------------------------------------------------------------------------------------
 tool("layer_add", "Add a layer (bottom to top; `index` inserts). kinds: background (a plate; paint_background fills it), "
-     "vector (speed lines, flashes, bars), image (a still from a blob), guide. Cel layers come from cast_add. Cheap motion "
-     "lives here: layer_key, parallax, `cycle` loops, `effects` shake/flash.",
+     "vector (speed lines, flashes, bars), image (a still from a blob), guide. Cel layers come from cast_add. Cheap motion: "
+     "layer_key, parallax, `cycle` loops, `effects` shake/flash.",
      {"shot_id": SHOT, "kind": STR(enum=model.LAYER_KINDS), "index": INT(), **LAYER_FIELDS}, ["kind"],
      http=("POST", "/api/shots/{shot_id}/layers"))
 tool("layer_update", "Change layer fields (same as layer_add) or reorder with `index`.",
@@ -642,9 +643,9 @@ tool("clear_drawings", "Remove drawings from a cel layer (all, `frames`, except 
      {"shot_id": SHOT, "layer_id": LAYER, "frames": ARR("Frames to remove (default all)", INT()),
       "keep": ARR("Frames to keep", INT())}, ["shot_id", "layer_id"],
      http=("POST", "/api/shots/{shot_id}/layers/{layer_id}/clear"))
-tool("shot_qa", "Per cast layer: shown-drawing pose error vs the rig, under-drawn frames (over pose_bound), drawn/rig "
-     "scale spread, pops (position/size jumps); smooth = near zero. acceptance: the plan's criteria, "
-     "pass/fail/unknown + why; done when all pass.",
+tool("shot_qa", "Per cast layer: pose error vs the rig, under-drawn frames (over pose_bound), scale spread, pops; smooth = "
+     "near zero. outdated: drawings whose pose, camera, end key or design changed since (frames, why, job_ids for "
+     "job_redraw). acceptance: the plan's criteria, pass/fail/unknown + why; done when all pass.",
      {"shot_id": SHOT, "pose_bound": NUM(), "jump_bound": NUM()}, ["shot_id"],
      http=("GET", "/api/shots/{shot_id}/qa"), ro=True)
 tool("paint_background", "Queue a background plate from the layout guide (staging camera at `frame`, blocks, scale figures) and "

@@ -5,7 +5,7 @@
   --ok: #2f9e62; --warn: #c98a12; --bad: #d1453b; --info: #2f7fc1;
   --st-planned: #c9c6bd; --st-waiting: #b9b5aa; --st-queued: #8fa8d8; --st-running: #4f5bd5;
   --st-review: #e0a526; --st-approved: #2f9e62; --st-rejected: #d1453b; --st-failed: #a33a32; --st-cancelled: #8d8a82;
-  --st-stale: #e8702a; --st-previs: #c98a12;
+  --st-stale: #e8702a; --st-previs: #c98a12; --st-outdated: #a448c8;
   --left-blue: #3b7bd9; --right-red: #d9483b;
   --radius: 8px; --font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: 12px/1.4 ui-monospace, "JetBrains Mono", monospace;
@@ -64,6 +64,8 @@ input[type=range] { padding: 0; }
 nav.tabs { display: flex; gap: 2px; padding: 6px 8px 0; border-bottom: 1px solid var(--line); background: var(--panel); flex-shrink: 0; overflow-x: auto; }
 nav.tabs button { border: none; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 6px 10px; color: var(--muted); white-space: nowrap; }
 nav.tabs button.active { color: var(--text); border-bottom-color: var(--accent); }
+#right nav.tabs { gap: 0; padding-left: 4px; padding-right: 4px; }   /* six tabs in 380 px */
+#right nav.tabs button { padding: 6px 7px; }
 .badge { display: inline-block; min-width: 16px; padding: 0 5px; border-radius: 8px; background: var(--st-review); color: #000; font-size: 11px; }
 .badge:empty { display: none; }
 .pane { display: none; flex: 1; min-height: 0; overflow: auto; }
@@ -819,6 +821,7 @@ button.p-link:hover { text-decoration: underline; }
 /* Frame-state chips (the legend's copy of the strip under each drawing layer) */
 .tl-fs { box-sizing: border-box; }
 .tl-fs.fs-drawn { background: var(--st-approved); }
+.tl-fs.fs-outdated { background: linear-gradient(to bottom, var(--st-outdated) 0 62%, var(--st-approved) 62% 100%); }
 .tl-fs.fs-held { background: color-mix(in srgb, var(--st-approved) 30%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--st-approved) 55%, transparent); }
 .tl-fs.fs-stale { background: repeating-linear-gradient(135deg, var(--st-stale) 0 1.5px, color-mix(in srgb, var(--st-stale) 30%, transparent) 1.5px 4px); box-shadow: inset 0 0 0 1px var(--st-stale); }
 .tl-fs.fs-review { background: var(--st-review); }
@@ -838,6 +841,45 @@ button.p-link:hover { text-decoration: underline; }
 .tl-range-p:empty { display: none; }
 .tl-range-x { width: 22px; height: 22px; padding: 0; line-height: 1; font-size: 15px; color: var(--muted); border-color: transparent; }
 .tl-range-x:hover { color: var(--text); }
+.tl-odd { flex: none; min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--st-outdated); color: #fff; font-size: 11px; font-weight: 700; text-align: center; line-height: 18px; }
+.tl-range-redo { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; border-color: var(--st-outdated); color: var(--st-outdated); }
+.tl-range-redo[hidden] { display: none; }
+
+/* === outdated drawings (outdated.js): the line above the timeline === */
+/* A drawing made from something that has since changed. Violet says "approved, but no longer right" (the strip and the dot on the cell use it too). */
+.od { --od: var(--st-outdated); display: flex; border: 1px solid color-mix(in srgb, var(--od) 55%, var(--line)); border-left: 4px solid var(--od); background: color-mix(in srgb, var(--od) 9%, var(--panel)); }
+.od[hidden], .od [hidden] { display: none !important; }
+.od-bar { flex: none; align-items: center; gap: 8px; padding: 3px 8px 3px 10px; min-height: 32px; border-width: 0 0 1px 0; border-left-width: 4px; font-size: 12px; }
+.od-ico { display: inline-grid; place-items: center; flex: none; color: var(--od); }
+.od-msg { flex: 1; min-width: 0; line-height: 1.35; }
+.od-title { font-weight: 600; }
+.od-detail { color: var(--muted); }
+.od-actions { display: inline-flex; gap: 6px; flex: none; }
+.od button { white-space: nowrap; }
+.od-sm { padding: 2px 10px; font-size: 12px; line-height: 1.5; }
+.od-redraw.primary { background: var(--od); border-color: var(--od); color: #fff; }
+.od button:disabled { opacity: .5; }
+@media (max-width: 1100px) { .od-bar { flex-wrap: wrap; } }
+/* === end outdated drawings === */
+
+/* === Progress (progress.js): how fast drawings become finished animation === */
+.pg { padding: 0 0 14px; }
+.pg-head { display: grid; gap: 7px; padding: 10px 12px 9px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--panel); z-index: 1; }
+.pg-line { display: flex; align-items: baseline; gap: 4px; flex-wrap: wrap; }
+.pg-wait { margin: 10px 12px 0; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--st-review); background: color-mix(in srgb, var(--st-review) 12%, var(--panel)); font-size: 12px; line-height: 1.4; }
+.pg-cards { display: grid; gap: 8px; padding: 10px 12px 0; }
+.pg-card { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 4px 12px; align-items: start; padding: 9px 10px; border: 1px solid var(--line); border-left: 4px solid var(--line-2); border-radius: 8px; background: var(--panel-2); }
+.pg-card.poor { border-left-color: var(--warn); background: color-mix(in srgb, var(--warn) 9%, var(--panel-2)); }
+.pg-num { display: grid; gap: 1px; align-content: start; }
+.pg-num b { font-size: 24px; line-height: 1.1; font-weight: 650; letter-spacing: -.01em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pg-num b small { font-size: 13px; font-weight: 600; color: var(--muted); letter-spacing: 0; }
+.pg-num span { font-size: 11px; color: var(--muted); line-height: 1.3; }
+.pg-label { font-weight: 600; margin-bottom: 2px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.pg-flag { font-size: 10px; font-weight: 700; letter-spacing: .03em; text-transform: uppercase; color: var(--warn); white-space: nowrap; }
+.pg-txt .p-hint { line-height: 1.45; }
+.pg-advice { color: var(--text); }
+.pg-foot { margin: 10px 12px 0; line-height: 1.5; }
+/* === end Progress === */
 
 /* The note-on-a-range dialog */
 .tl-note textarea { min-height: 84px; }

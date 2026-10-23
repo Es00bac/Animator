@@ -590,14 +590,16 @@ def check_coverage(ctx: Ctx, check: dict) -> dict:
         empty = [f for f in range(a, b + 1) if f < len(row) and row[f] == "empty"]
         stale = [f for f in range(a, b + 1) if f < len(row) and row[f] == "stale"]
         waiting = [f for f in range(a, b + 1) if f < len(row) and row[f] in ("review", "running", "queued", "waiting", "previs", "failed")]
-        if empty or stale or waiting:
+        outdated = [f for f in range(a, b + 1) if f < len(row) and row[f] == "outdated"]
+        if empty or stale or waiting or outdated:
             bits = []
             for frames, what in ((empty, "with no drawing"), (waiting, "waiting for a drawing or its approval"),
-                                 (stale, "showing a drawing the pose has left behind")):
+                                 (stale, "showing a drawing the pose has left behind"),
+                                 (outdated, "with a drawing made before its pose, key or design changed")):
                 if frames:
                     bits.append(f"{len(frames)} frame{'s' if len(frames) != 1 else ''} {what} ({_runs(frames)})")
             gaps.append(f"{name}: " + ", ".join(bits))
-            bad += empty + waiting + stale
+            bad += empty + waiting + stale + outdated
     if not total:
         return _result("unknown", "The studio has no frame states for the drawing layers yet.")
     if not gaps:

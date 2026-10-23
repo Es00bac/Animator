@@ -142,7 +142,7 @@ export function legendNode() {
   const frameState = ([k, label, hint]) => el('div', { class: 'tl-leg-row', title: `${label}: ${hint}` }, el('i', { class: `tl-fs fs-${k}` }), el('span', {}, label));
   return el('div', { class: 'tl-legend' },
     el('h4', {}, 'Frame strip'),
-    el('p', { class: 'tl-leg-note' }, 'Under each drawing layer’s drawings: one small cell for every frame, colored by what that frame shows right now. A dashed amber cell is a drawing on hold until you approve the shot’s previs (the banner above the timeline). Hover a cell for its job.'),
+    el('p', { class: 'tl-leg-note' }, 'Under each drawing layer’s drawings: one small cell for every frame, colored by what that frame shows right now. A dashed amber cell is a drawing on hold until you approve the shot’s previs (the banner above the timeline). A violet cell with a green foot (and a violet dot on its drawing) is an approved drawing that is out of date: what it was drawn from has changed since, and the line above the timeline says what and offers to redraw it. Hover a cell for its job.'),
     el('div', { class: 'tl-leg-grid cols3' }, FRAME_STATES.map(frameState)),
     el('h4', {}, 'Drawing status'),
     el('div', { class: 'tl-leg-grid' },
