@@ -108,6 +108,7 @@ PROMPT_PARTS = [
     (r"This is a combination of existing approved designs", "What it is made from"),
     (r"This is a variation of the referenced location", "What it varies"),
     (r"What happens in this shot:|Shot context \(", "What happens in the shot"),
+    (r"This moment:", "The moment of the story"),
     (r"Body check from the 3D rig", "The pose in words (from the 3D rig)"),
     (r"HELD:", "What the character holds"),
     (r"These things move in this shot", "Things that move (left out of the background)"),

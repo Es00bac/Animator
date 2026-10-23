@@ -9,6 +9,7 @@ import { barPart, secondsText } from './titles.js';
 import { describeSound, soundHit, soundRows } from './timeline-sound.js';
 import { holdWords, isAnimated, keyWords } from './props.js';
 import { PART_NAME, PART_HINT, isFace } from './faces.js';
+import { beatHit, beatTip } from './timeline-beats.js';
 
 export const HEAD_W = 220;
 export const RULER_H = 46;
@@ -27,7 +28,7 @@ export const lanes = (row) => (row.type === 'cel' ? { cells: 14, strip: 31, pose
 
 export function buildModel(state) {
   const shot = state.shot;
-  if (!shot) return { rows: [], total: 0, jobs: new Map(), duration: 0, origin: 0, span: 0, scene: null };
+  if (!shot) return { rows: [], total: 0, jobs: new Map(), duration: 0, origin: 0, span: 0, scene: null, beats: [] };
   const duration = shot.duration;
   const jobs = new Map((state.jobs || []).map((j) => [j.id, j]));
   const byLayer = new Map();
@@ -79,7 +80,7 @@ export function buildModel(state) {
   rows.push(...soundRows(state));   // dialogue, effects, music and ambience under the layers
   let y = 0;
   for (const r of rows) { r.y = y; y += r.h; }
-  return { rows, total: y, jobs, duration, origin, span, scene };
+  return { rows, total: y, jobs, duration, origin, span, scene, beats: shot.plan?.beats || [] };   // (the plan's story moments: drawn on the ruler, timeline-beats.js)
 }
 
 function latestJob(jobs, pred) {
@@ -146,7 +147,7 @@ function diamondsOf(row) {
 export function hitTest(M, geo, x, y, noteHits = []) {
   if (y < RULER_H) {   // a note is its pin or, on a range, its whole band; the pin nearest the pointer wins
     const near = noteHits.filter((n) => Math.abs(y - n.y) <= 7 && x >= n.x0 - 2 && x <= n.x1 + 2).sort((a, b) => Math.abs(x - a.x) - Math.abs(x - b.x));
-    return { area: 'ruler', frame: geo.clampFrame(geo.frameAt(x)), axis: Math.max(0, Math.min(geo.span - 1, geo.axisAt(x))), note: near[0]?.id || null, notePin: !!near[0] && Math.abs(x - near[0].x) <= 7 };
+    return { area: 'ruler', frame: geo.clampFrame(geo.frameAt(x)), axis: Math.max(0, Math.min(geo.span - 1, geo.axisAt(x))), note: near[0]?.id || null, notePin: !!near[0] && Math.abs(x - near[0].x) <= 7, beat: beatHit(M.beats, geo, x, y) };
   }
   const yy = y - RULER_H + geo.scrollY;
   const row = M.rows.find((r) => yy >= r.y && yy < r.y + r.h);
@@ -218,6 +219,7 @@ export function describe(hit, M, state) {
         return { title: `${n.verdict[0].toUpperCase()}${n.verdict.slice(1)} note · ${where}`, lines: [n.text, ...(n.intent ? [`Asks the director to ${intentPhrase(n.intent)}`] : []), n.status === 'resolved' ? 'Resolved' : 'Click to open the note'] };
       }
     }
+    if (hit.beat != null && M.beats[hit.beat]) return beatTip(M.beats, hit.beat, fps);
     if (M.scene) {
       const sf = hit.axis, i = SC.cutIndexAt(M.scene, sf), shotName = (M.scene.shots || []).find((s) => s.id === M.scene.cuts[i]?.shot_id)?.name;
       const elsewhere = sf - origin < 0 || sf - origin >= M.duration;
@@ -245,6 +247,8 @@ export function describe(hit, M, state) {
       const what = row.face ? `${PART_NAME[row.layer.part]} “${d.face?.label || ''}”` : '';
       const lines = [d.origin === 'reuse' ? `${what} — the picture drawn for frame ${d.made_for ?? '?'}, shown again here` : d.origin === 'key' ? `${what ? `${what} · ` : ''}Key drawing` : `In-between · drawn ${ordinal((d.level ?? 0) + 1)} (middle first)`, `Status: ${STATUS_LABEL[d.status] || d.status}${d.blob && d.status !== 'approved' ? ' — an approved picture is still shown meanwhile' : ''}`];
       if (job) lines.push(`Job: ${job.title || job.type}`, ...(job.error ? [`Problem: ${String(job.error).slice(0, 140)}`] : []));
+      const odd = row.fs?.outdated?.[d.frame];   // made from something that has since changed
+      if (odd) lines.push(`Out of date: ${odd.text}`, odd.redrawing ? 'A new attempt is on its way.' : 'Nothing is redrawn until you ask: “Redraw outdated drawings” above the timeline.');
       lines.push('Double-click to open it in Review · right-click for what the model sees');
       return { title: `${name} · ${at(frame)}`, lines };
     }

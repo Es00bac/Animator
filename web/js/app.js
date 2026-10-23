@@ -184,10 +184,11 @@ function onEvent(ev) {
     else if (ev.data.shot_id === shotId) { schedule('drawings'); schedule('frames'); }
   }
   if (t.startsWith('job.approved') || t === 'asset.view_approved') schedule('assets');
+  if (t === 'asset.view_approved' && shotId) schedule('frames');   // a model sheet view was replaced: drawings made from the old one are out of date
   if (t === 'voice.designed' || t === 'voice.assigned') { schedule('assets'); schedule('audio'); }
   if (t === 'shot.updated' && ev.data.shot_id === shotId) {   // a pose or camera edit can make a held drawing stale; a sound cue edit cannot
     schedule('shot');
-    if (ev.data.cue_id) schedule('audio'); else schedule('frames');
+    if (ev.data.cue_id) schedule('audio'); else if (!ev.data.plan) schedule('frames');   // (a sound cue or a change to the plan moves no drawing)
     if (ctx.state.shot?.scene) schedule('scene');
   }
   // Another cut of the open shot's scene was edited: the action is the scene's, shared by every cut, so what this shot is staged as (and so
@@ -321,6 +322,7 @@ const MODULES = [
   ['director.js', '#director-pane'],
   ['activity.js', '#activity-pane'],
   ['review.js', '#review-pane'],
+  ['progress.js', '#progress-pane'],
   ['notes.js', '#notes-pane'],
   ['agents.js', '#agents-pane'],
   ['timeline.js', '#timeline'],
@@ -357,6 +359,7 @@ async function boot() {
   const at = parseInt(hash.get('f'), 10);
   if (owner && Number.isFinite(at) && ctx.state.shot?.id === linked) ctx.setFrame(at);
   if (hash.get('job')) ctx.showModelSees(hash.get('job'));   // #job=job_… opens "What the model sees" for that job
+  if (hash.get('panel')) ctx.showTab('right', hash.get('panel'));   // #panel=progress opens that tab of the right-hand panel (dev hook for screenshots; `tab` is the design workspaces')
   if (hash.has('settings')) import('./settings.js').then((m) => m.open(ctx)).catch((e) => toast(e.message, 'error'));   // dev hook for screenshots: #settings opens the Settings dialog
   listen(onEvent);
   // Playback clock shared by all modules.

@@ -11,12 +11,15 @@ import threading
 import numpy as np
 from PIL import Image
 
-from . import audio, carry as carrying, faces, fonts, lights, model, previs, prompts, rig, scenes, timing, titles
+from . import audio, carry as carrying, faces, fonts, lights, model, previs, prompts, rig, scenes, shotplan, timing, titles
 from .config import DEFAULT_SETTINGS
 from .errors import Forbidden, NeedsReason, NotFound, StudioError  # noqa: F401 - re-exported for the rest of the studio
 from .events import EventBus
 from .store import Store, new_id, now
 from .studio_audio import AudioMixin
+from .studio_metrics import MetricsMixin
+from .studio_outdated import ACTIVE, OutdatedMixin
+from .studio_plan import PlanMixin
 from .studio_script import ScriptMixin
 from .studio_previs import PrevisMixin
 
@@ -43,7 +46,7 @@ def _footprint_gap(block: dict, x: float, z: float) -> float:
     return math.hypot(max(0.0, abs(lx) - hw), max(0.0, abs(lz) - hd))
 
 
-class Studio(AudioMixin, ScriptMixin, PrevisMixin):
+class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, MetricsMixin):
     def __init__(self, store: Store, bus: EventBus):
         self.store = store
         self.bus = bus
@@ -498,67 +501,85 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin):
 
     def frame_states(self, shot_id: str) -> dict:
         """Per cel layer and frame what the frame shows and where its drawing is: "drawn" (an approved drawing made for
-        this frame), "held" (an earlier drawing still stands for the rig), "stale" (an earlier drawing held far from
-        the rig's pose), "review" / "running" / "queued" / "waiting" / "failed" (a drawing for this frame in that
-        state), "previs" (a drawing for this frame is waiting for the person to approve the shot's previs), "empty"
-        (nothing yet). {layer_id: {"name", "states": [...], "jobs": {frame: job_id}}}."""
-        from . import compose
-        shot = self.shot(shot_id)
+        this frame), "outdated" (one made for this frame from something that has since changed: see outdated()), "held"
+        (an earlier drawing still stands for the rig), "stale" (an earlier drawing held far from the rig's pose), "review" /
+        "running" / "queued" / "waiting" / "failed" (a drawing for this frame in that state), "previs" (a drawing for this
+        frame is waiting for the person to approve the shot's previs), "empty" (nothing yet). {layer_id: {"name",
+        "states": [...], "jobs": {frame: job_id}, "outdated": {frame: {"why", "text", "redrawing"}}}} ("outdated" only for
+        a layer that has such drawings, whatever their frames show now: a redraw may be on its way). A mouth or eyes layer
+        adds "want" and "shows": [[frame, label]] where what the frame should show, and what it shows, change; it is
+        "stale" where it shows another shape than the frame wants or sits on a head drawing at another attitude."""
+        sig = self._frames_signature(shot_id)   # what this answer is made from, so that Studio.acceptance can reuse it (studio_plan.py)
+        key = self._shot_key(shot_id)   # what the held and stale frames of a layer are is kept under the shot's revisions
+        kept = self._kept(key)
+        lay = self._layout(key, kept)
         out = {}
         jobs = [j for j in self.store.list("jobs", shot_id=shot_id) if j.get("layer_id")
                 and j["status"] in ("review", "running", "queued", "waiting", "failed")]
         gate = self.previs_gate()   # a waiting drawing the previs holds back shows as "previs", not "waiting"
-        cache, heads = {}, {}
-        for layer in shot["layers"]:
-            if layer["kind"] != "cel":
+        docs = self.store.list("drawings", shot_id=shot_id)   # (read once for everything below)
+        flagged = self.outdated(shot_id, docs)
+        approved = {}   # the frames of each layer that have a drawing with an approved picture
+        for d in docs:
+            if d.get("blob") and self.store.has_blob(d["blob"]):
+                approved.setdefault(d["layer_id"], set()).add(int(d["frame"]))
+        by_id, by_job = {d["id"]: d for d in docs}, {j["id"]: j for j in jobs}
+        shot = None   # (the whole shot, for the mouth and eyes layers only)
+        for lid, info in lay["layers"].items():
+            if info["kind"] != "cel":
                 continue
-            frames, _blobs = compose._drawings(self.store, shot_id, layer["id"], None)
-            states, ids = [], {}
-            pending = {}
-            for j in jobs:
-                if j["layer_id"] == layer["id"] and j.get("frame") is not None:
-                    rank = ("failed", "waiting", "queued", "review", "running")
-                    cur = pending.get(j["frame"])
-                    if cur is None or rank.index(j["status"]) > rank.index(cur["status"]):
-                        pending[j["frame"]] = j
-            have = set(frames)
-            face = layer.get("part") in rig.FACE_PARTS
-            member = next((c for c in shot["cast"] if c["id"] == layer.get("cast_id")), None) if face else None
-            docs = {d["frame"]: d for d in self.drawings(shot_id, layer["id"])} if member else {}
+            frames = sorted(approved.get(lid, ()))
+            member = None
             want, shows = [], []   # (face layers) what the part should show and what it shows: [[frame, label]] at each change
-            rws = faces.rows(self.store, shot, layer, member, docs, heads) if member else []
+            if info.get("part") in rig.FACE_PARTS and info.get("cast_id"):
+                shot = shot or self._staged(key)
+                layer = next(l for l in shot["layers"] if l["id"] == lid)
+                member = next((c for c in shot["cast"] if c["id"] == layer.get("cast_id")), None)
             if member:
-                by_id, by_job = {d["id"]: d for d in docs.values()}, {j["id"]: j for j in jobs}
-                for fr, d in docs.items():   # a reused picture still to come waits for the job of its source
-                    j = by_job.get((by_id.get(d.get("reuse_of")) or {}).get("job_id")) if d.get("reuse_of") and not d.get("blob") else None
-                    if j and fr not in pending:
-                        pending[fr] = j
-            for f in range(int(shot["duration"])):
-                shown = timing.exposure(frames, f, layer.get("cycle"))
-                if member:   # a mouth or eyes drawing is stale when what it shows is not what the frame wants, or the head turned
-                    r = rws[f]
+                have = set(frames)
+                rws = faces.rows(self.store, shot, layer, member, {d["frame"]: d for d in docs if d["layer_id"] == lid},
+                                 kept.setdefault("faces", {}))
+                kinds = []
+                for f, r in enumerate(rws):   # a mouth or eyes drawing is stale when what it shows is not what the frame wants
                     shown = r["shown"]   # (None while the face is turned away from the lens: nothing is shown, nothing is wanted)
+                    kinds.append(("drawn" if f in have else "empty") if shown is None else
+                                 "stale" if r["stale"] else "drawn" if f in have else "held")
                     if r["want"] is not None and (not want or want[-1][1] != r["want"]):
                         want.append([f, r["want"]])
                     if not shows or shows[-1][1] != r["shows"]:
                         shows.append([f, r["shows"]])
+            else:
+                kinds, _shown = self._frame_kinds(key, kept, lid, frames)
+            states, ids = [], {}
+            pending = {}
+            for j in jobs:
+                if j["layer_id"] == lid and j.get("frame") is not None:
+                    rank = ("failed", "waiting", "queued", "review", "running")
+                    cur = pending.get(j["frame"])
+                    if cur is None or rank.index(j["status"]) > rank.index(cur["status"]):
+                        pending[j["frame"]] = j
+            if member:
+                for d in docs:   # a reused picture still to come waits for the job of its source
+                    if d["layer_id"] != lid or not d.get("reuse_of") or d.get("blob"):
+                        continue
+                    j = by_job.get((by_id.get(d["reuse_of"]) or {}).get("job_id"))
+                    if j and d["frame"] not in pending:
+                        pending[d["frame"]] = j
+            odd = flagged.get(lid) or {}
+            for f in range(lay["duration"]):
                 if f in pending:
                     held = pending[f]["status"] == "waiting" and not gate(pending[f])
                     states.append("previs" if held else pending[f]["status"])
                     ids[f] = pending[f]["id"]
-                elif member and shown is not None:
-                    states.append("stale" if rws[f]["stale"] else "drawn" if f in have else "held")
-                elif f in have:
-                    states.append("drawn")
                 else:
-                    if shown is None:
-                        states.append("empty")
-                    elif layer.get("cast_id") and compose._stale(shot, layer, shown, f, cache):
-                        states.append("stale")
-                    else:
-                        states.append("held")
-            out[layer["id"]] = {"name": layer["name"], "states": states, "jobs": ids,
-                                **({"want": want, "shows": shows} if member else {})}
+                    states.append("outdated" if kinds[f] == "drawn" and f in odd else kinds[f])
+            out[lid] = {"name": info["name"], "states": states, "jobs": ids}
+            if member:
+                out[lid].update(want=want, shows=shows)
+            if odd:
+                out[lid]["outdated"] = {f: {"why": e["why"], "text": e["text"], "redrawing": f in pending and pending[f]["status"] != "failed"}
+                                        for f, e in odd.items()}
+        self._keep_frames(shot_id, sig, out)
         return out
 
     def recent_actions(self, since: float = 0.0, project_id: str | None = None, limit: int = 60) -> list:
@@ -884,9 +905,10 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin):
 
     def update_shot(self, id: str, changes: dict, by: str = "user") -> dict:
         allowed = {"name", "action", "duration", "fps", "environment_id", "transition_in", "transition_out",
-                   "depth_sort", "lights"}
+                   "depth_sort", "lights", "plan"}
         with self.lock:
             shot = self.shot(id)
+            planned = None   # what the plan's change was, in words (docs/design.md "Shot plans")
             for k, v in changes.items():
                 if k not in allowed:
                     raise StudioError(f"cannot change {k} here")
@@ -894,7 +916,19 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin):
                     # The cut list is the edit: a later set_cuts would put the length back, and the next shot would overlap.
                     raise StudioError("This shot is a cut of a scene, so its length is the length of its cut: move the cut "
                                       "point on the timeline's Cuts row (scene_cuts) instead.")
+                if k == "plan":
+                    plan, planned = shotplan.merge(shot.get("plan"), v, by)   # (the person alone ticks a judged criterion)
+                    if plan:
+                        shot["plan"] = plan
+                    else:
+                        shot.pop("plan", None)
+                    continue
                 shot[k] = v
+            if set(changes) == {"plan"}:
+                if not planned:
+                    return shot   # nothing in it was new
+                self.set_why("")   # the plan is the person's own words about the shot: a reason given for an earlier edit is not its reason
+                return self._save_shot(shot, by, f"Updated the plan of “{shot['name']}”: {'; '.join(planned)}", plan=True)
             return self._save_shot(shot, by, f"Updated shot “{shot['name']}”: {', '.join(changes)}")
 
     def delete_shot(self, id: str, by: str = "user") -> dict:
@@ -2679,17 +2713,24 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin):
                              request={"direction": direction, "front": bool(front), "mapped": bool(mapped)},
                              review_class="background", title=f"{shot['name']} · {obj['name']} cut-out")
 
-    def redraw(self, job_id: str, note: str, by: str = "user") -> dict:
-        """Queue a new attempt of a job with correction notes."""
+    def redraw(self, job_id: str, note: str, by: str = "user", deps=None, flag: str | None = None) -> dict:
+        """Queue a new attempt of a job with correction notes. deps: the dependencies of the new job where they are not those of the
+        old one (a redraw of an outdated in-between waits for the new version of a drawing it is drawn between). flag: why it was asked,
+        beyond the note ("outdated": what the drawing was made from changed, so it is not a second try; the throughput numbers tell them apart)."""
         old = self._get("jobs", job_id)
         if old["type"] == "audio":
             return self._redo_take(old, note, by)
         request = dict(old.get("request") or {})
         request["note"] = note
+        request.pop("flag", None)   # (a second try of a redraw is a second try)
+        if flag:
+            request["flag"] = flag
         fields = {k: old.get(k) for k in ("shot_id", "layer_id", "drawing_id", "asset_id", "view", "frame", "object_id")}
-        job = self._new_job(old["type"], by, deps=old.get("deps") or [], request=request,
+        job = self._new_job(old["type"], by, deps=(old.get("deps") or []) if deps is None else deps, request=request,
                             review_class=old.get("review_class"), title=old.get("title"), priority=old.get("priority", 0),
                             attempt=old.get("attempt", 1) + 1, previous=job_id, **fields)
+        if old["status"] != "approved":   # (nothing waits for a job that is approved: what waits for a redraw names a job that is on its way)
+            self._follow_redraw(job_id, job["id"])
         return job
 
     # Jobs -----------------------------------------------------------------------------------------
@@ -2738,6 +2779,10 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin):
                     return "blocked"
                 if not d.get("blob"):  # approved pixels exist (a pending redraw does not block)
                     state = "blocked" if d["status"] in ("rejected", "failed", "cancelled") else "waiting"
+                elif dep.get("after"):   # ... unless this is drawn from the redraw's result: it waits until that is decided
+                    redo = self.store.get("jobs", dep["after"])
+                    if redo and redo["status"] in ACTIVE:
+                        state = "waiting"
             elif "plate" in dep:  # another background layer must have an approved picture first
                 sid, lid = dep["plate"]
                 shot = self.store.get("shots", sid)
@@ -2814,7 +2859,7 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin):
                     shot = self.shot(job["shot_id"])
                     placement = framing.legacy_window(shot["width"], shot["height"], frozen["size"])
                 d.update({"blob": blob, "approved_job": job_id, "status": "approved", "job_id": job_id,
-                          "placement": placement})
+                          "placement": placement, "made_from": frozen.get("made_from")})   # (outdated(): what it was drawn from)
                 if frozen.get("face"):   # a mouth or eyes drawing: what it shows and the head it was drawn at
                     d.update({"face": frozen["face"], "made_for": job["frame"]})
                 self.store.put("drawings", d)
@@ -2998,14 +3043,17 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin):
                             f"Approved drawing of this character at frame {d['frame']} ({when} in this shot), positioned "
                             "on this canvas where it was: the same character model; this frame's pose follows the "
                             "pose guide and must flow naturally from and into the neighbouring drawings")
+            used = []   # (view, blob) of the character's reference views the model is given: what the drawing is made from (made_from)
             for v in self._views_for_angle(subject, shot, member, f)[:3 if anchored else None]:
                 add((subject["views"][v].get("approved") or {}).get("blob"),
                     f"Model sheet of {subject['name']}, {v.replace('_', ' ')} view — exact design to follow")
+                used.append((v, (subject["views"][v].get("approved") or {}).get("blob")))
             own = faces.parts_of(shot, member["id"]) & set(rig.FACE_PARTS) if layer.get("part") != "body" else set()
             for v, label in self._detail_sheets(subject, shot, member, f):   # only the details this frame needs
                 if (v == "expressions" and "eyes" in own) or (v == "mouths" and "mouth" in own):
                     continue   # (the eyes and mouth cels carry those: this drawing keeps its face plain)
                 add(subject["views"][v]["approved"]["blob"], label)
+                used.append((v, subject["views"][v]["approved"]["blob"]))
             guide_img = guide.render_pose_guide(shot, f, size=size, cast_ids=[member["id"]], onion=onion, window=window,
                                                 occlude=False)  # drawn whole; holdouts put set pieces in front
             gblob = self.store.put_blob_image(guide_img)
@@ -3079,6 +3127,9 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin):
             frozen = {"prompt": prompt, "images": images, "size": list(size), "cutout": True,
                       "key_color": subject.get("key_color", "#00ff00"), "fit": "contain", "guide": gblob,
                       "placement": window}
+            attached = {im["blob"] for im in images}   # (a view the cap left out was not given)
+            frozen["made_from"] = self._made_from(shot, member, subject, f, [(x, d) for x, d, _w, _wh in ends],
+                                                  [(v, b) for v, b in used if b in attached])
             if job["request"].get("mapped"):
                 cam = rig.camera_at(shot, job.get("frame") or 0)
                 r, u, fw = rig.camera_basis(cam)
@@ -3366,9 +3417,10 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin):
                 what, status = f"{a['name'] if a else 'a deleted item'} · {view.replace('_', ' ')} view", (j or {}).get("status")
             elif "drawing" in dep:
                 d = self.store.get("drawings", dep["drawing"])
-                if d and d.get("blob"):
+                redo = self.store.get("jobs", dep["after"]) if d and d.get("blob") and dep.get("after") else None   # a redraw it is drawn from
+                if d and d.get("blob") and not (redo and redo["status"] in ACTIVE):
                     continue
-                j = latest(drawing_id=dep["drawing"]) if d else None
+                j = redo or (latest(drawing_id=dep["drawing"]) if d else None)
                 what = (j or {}).get("title") or f"the drawing at frame {d['frame'] if d else '?'}"
                 status = (j or d or {}).get("status")
             elif "plate" in dep:
@@ -3636,6 +3688,7 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin):
                          for p in self.list_projects()],
             "library": {k: len(self.store.list("assets", kind=k)) for k in model.KINDS},
             "jobs": counts,
+            "throughput": self.throughput_line(),   # drawings approved, first-time rate, accepted seconds (GET /api/metrics has the numbers)
             "previs": self.previs_overview(),
             "open_notes": len(self.store.list("notes", status="open")),
             "agents": self.list_agents(),
@@ -3670,4 +3723,5 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin):
             "audio": self.audio_summary(shot),
             "previs_state": self.previs_state(shot_id),
             "open_notes": len([n for n in self.list_notes(shot_id) if n["status"] == "open"]),
+            **({"plan": shot["plan"]} if shot.get("plan") else {}),
         }

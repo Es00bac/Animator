@@ -29,11 +29,12 @@ sends `{name, args}` to `web/js/desktop.js`, which presses the interface's own b
 | **Shot** | One continuous setup: action text, duration (frames), environment, *staging camera* (3D, used for pose guides), *camera move* (2D pans/zooms/roll over the layers), layout blocks, cast and layers. |
 | **Cast member** | An asset placed in a shot, with mannequin pose keys and its own cel layer (which can be split into body, head, eyes and mouth cels, "Split cels and face layers") and the frames it `blinks`. |
 | **Layer** | `background`, `cel` (generated drawings of one cast member, or of one `part` of it: body, head, eyes, mouth), `vector` (shapes and effects; a *title* is a vector layer made from words, see "Titles and credits"), `image` (a still), `guide`. Each has opacity, blend, parallax, cadence (`step`: ones/twos/threes), keyframed transform, effects and optional cycle. |
-| **Drawing** | A generated image at one frame of one cel layer. `origin` is `key` or `inbetween`. |
+| **Drawing** | A generated image at one frame of one cel layer. `origin` is `key` or `inbetween`. It remembers what it was made from (`made_from`), so that it can be flagged when that changes ("Outdated drawings"). |
 | **Job** | A frozen generation request: prompt + numbered images (references, pose guide, endpoints). Status: waiting → queued → running → review → approved / rejected / failed / cancelled. A job of type `audio` is a *take* of a sound cue. |
 | **Cue** | One sound written as text on a shot's (or scene's) timeline: `dialog`, `sfx`, `music` or `ambience`; made into audio by takes ("Audio"). |
 | **Voice** | `asset.voice` of a character: an ElevenLabs voice with its settings; composites and variants speak with their parent's. |
 | **Previs** | The staged, animated 3D animatic of a shot (its cast's pose keys, layout blocks, staging camera, lights and length) as the person last approved it: `previs` `{approved_at, by, signature, parts}` on the shot, or on its scene for a shot linked to one. While the setting `require_previs` is on (it is by default), no drawing of a shot is promoted or started until its previs is approved and current ("Previs" below). |
+| **Plan** | What a shot is for and when it is done, written once so that it survives from one director session to the next: `plan` on the shot (purpose, beats, contacts, key poses, notes on composition, timing and layers, and acceptance criteria that the studio measures or the person ticks). Each drawing is told the story moment its frame falls in ("Shot plans" below). |
 | **Note** | A review annotation pinned to a shot, frame (or range, `frame`…`frame_end`, with the `primary` frame it is mainly about), layer and optional point; verdict good / fix / idea / question; for a range an `intent` (conform / replace / add / retime / other); replies; open/resolved. |
 | **Script** | The project's screenplay: Fountain text with a version, parsed into elements (scene headings, action, character cues, parentheticals, dialogue, transitions). Anything made from a line carries `source = {project_id, element_id, text}` and is stale when the line changes ("Script"). |
 
@@ -266,6 +267,74 @@ until the person has watched that and approved it.
   Shot tab says so and the timeline line is hidden. The frame strip has the state **Waiting for previs** (dashed amber cell, in the legend and the cell's
   tooltip), the top bar says "N waiting for previs approval", the focus menu marks shots whose previs is not approved, the "queued" toasts say a drawing
   waits, and Settings has the toggle with its explanation.
+
+## Shot plans: what a shot is for and when it is done (`shotplan.py`, `studio_plan.py`, `web/js/shotpanel-plan.js`, `plan-model.js`, `timeline-beats.js`)
+A shot's intent has to survive from one director session to the next, and "done" has to be something that can be checked. The **plan** is a
+small document on the shot, `shot["plan"]` (a shot of a scene keeps its own: two cuts of one moment are planned apart, because they are drawn
+apart), every field optional and in plain words. The director writes it before it stages or draws and keeps it current; the person reads and
+edits it in the Shot tab. Nothing in it is a previs fingerprint: changing the plan never un-approves the animatic.
+
+| Field | What it is |
+|---|---|
+| `purpose`, `composition`, `screen_direction`, `timing`, `layer_strategy` | text (at most 300 to 600 characters each): what the shot is for, how it is framed, which way things move across it, its pace, what is drawn and what is cheap motion |
+| `beats` | `[{start, end, text}]`, the story moments by frame (the shot's own, `end` inclusive; `end` left out is one frame), kept in the order of time |
+| `contacts` | `[{who, part, start, end, note, tolerance?}]`: what must stay planted or touching. `who` is a cast member's name or id, `part` is `left foot`, `right foot`, `both feet`, `left hand`, `right hand` or `both hands` (the words people use are understood: `l_foot`, `feet`, `r wrist`), `end` left out is the end of the shot |
+| `key_poses` | `[{frame, text}]`, the poses the acting turns on |
+| `acceptance` | `[{id, text, kind, check?, status, note?, note_by?, by?, ts?}]`, the checklist that says the shot is done |
+
+- **Writing** (`Studio.update_shot` with `plan`, `shotplan.merge`): *merged by field*: a field given replaces that field (empty text, an empty list or null takes it
+  away), the others stay; `plan: null` clears it. Mistakes come back in plain words that say what was expected (`beats[2] ends (frame 10) before it starts (frame
+  30)`, `check.type 'vibes' ... cannot measure. coverage: every frame shows ...`), so the manual in the tool list stays small: the details are taught by the answers.
+  `acceptance` is merged *by id* instead, because the person owns part of it: an entry with an `id` changes only the fields it names, one without adds a criterion (the
+  same words again are the same criterion, so resending a list never doubles it), `{id, remove: true}` takes one away, criteria it does not mention stay. The studio gives
+  every criterion an id (`acc_1a2b`); `shot_update`'s answer carries the plan with them.
+- **Who ticks.** A criterion is `measured` (it has a `check`, and the studio decides) or `judged` ("Hana reads as surprised": only the person decides). A judged one has
+  `status` `open`, `pass` or `fail`, set by the person alone, with `by` and `ts` recorded by the studio. An agent may write the criterion and add a `note` (a criterion has one: whoever writes it last replaces it, and `note_by` says who), and is refused with 403 (`Forbidden`, "Only the person can tick a judged criterion ... Add a note to it") when it sends a different `status`, removes or
+  clears one the person ticked, or clears the plan; rewording a ticked criterion (text, kind or check) by anyone clears its tick, which was for the old words. Sending the
+  tick it already has changes nothing, so an agent that sends a list back as it read it is not refused. A measured criterion has nothing to tick (400).
+- **Measured checks** (`shotplan.evaluate`; no pixels, no model turn). Each answers `pass`, `fail` or `unknown` with one plain sentence `why` (and `at`, a frame worth going to);
+  `unknown` means it cannot be measured (nobody called that is cast, no contacts listed, no drawing layer yet, nothing registered for the kind). A check may name `who` (a
+  cast member's name, first name or id; without it, the only cast member, or everyone where that makes sense) and a stretch `start`..`end` (the shot's frames, default all).
+  Long stretches are sampled at 240 frames at most.
+
+  | `check.type` | Parameters | Passes when |
+  |---|---|---|
+  | `coverage` | `who?` | every frame of the cast's visible cel layers shows an approved drawing that still fits the pose: `Studio.frame_states` says `drawn` or `held`. A frame with no drawing, with one on its way (review, running, queued, waiting, previs, failed) or with a held drawing the pose has left behind (`stale`) is a gap; the sentence counts them per layer with their frames |
+  | `direction` | `who?`, `dir` = `right`, `left`, `toward`, `away` (also "left to right", "to the camera"...) | the character's travel across the stretch, in the camera's own axes, goes the way asked by at least max(0.2 m, 0.15 of their height): the pelvis' world movement along the camera's right and forward axis at each sampled frame, summed (a camera that tracks, pans or orbits is followed, and a dolly past someone standing still is no travel). It says how far they went and, if the other axis matters, how far that way |
+  | `contacts` | none (the plan's `contacts`, or those of `who`), or `who` + `part` + `start` + `end` | every contact holds. A foot: the floor under it is its lowest sole corner (`rig.sole_corners`) at `start`; a corner within 12 mm of it is touching; the planted spot drifts by how the touching corners that two frames in a row share move, added up (so a slow glide counts where a frame-to-frame test would not see it; a foot rolling heel to toe, lifting its heel or pivoting does not slide); a frame where no corner touches is a lift. It fails over 3 cm of drift or lift. A hand: the wrist (`rig.solve`) stays within 4 cm of where it was at `start`. Tolerances scale with the character's height over 1.7 m and a contact's own `tolerance` (metres) replaces them. The sentence says how far it moved and by which frame |
+  | `framing` | `who?` (everyone), `area` = `frame`, `action_safe` (5 % in), `title_safe` (10 % in, `titles.TITLE_SAFE`) | the mannequin's screen box (`rig.screen_bounds`) stays inside the area at every sampled frame (0.4 % of the width of slack); behind the camera is out. It says on which side and by how much |
+  | `duration` | `min?`, `max?` (seconds) | the shot's length is within them (half a frame of slack) |
+  | `sequence` | any | **the hook for pixel review**: `shotplan.register_check("sequence", fn)` with `fn(ctx, check) -> {status, why, at?}` (`ctx` is a `shotplan.Ctx`: the shot, the store, the studio, `find(who)`, `span(check)`, `sample(a, b)`, `states()`); until something registers it the answer is `unknown` |
+
+  The answers of the checks that only read the shot (direction, contacts, framing, duration) are kept under the revisions of the shot and its scene (`Store.rev`, as the previs's are:
+  `studio_plan.PlanMixin.acceptance`), because the interface asks again after every change. Coverage reads the drawings and jobs, whose frame states (`Studio.frame_states`: seconds on a long shot)
+  the timeline's strip has just asked for: `frame_states` keeps its answer under the revisions of the shot, its scene and the settings and `Store.coll_rev` of the drawings and the jobs (any write to
+  those collections, whichever document, makes it out of date: never wrong, only sometimes early), and the checklist reuses it while that key holds instead of working it out a second time.
+- **The answer** is `{done, summary, counts: {pass, fail, unknown, open}, criteria: [{id, text, kind, status, why, at?, note?, by?, ts?}]}`: `done` when there is at least one criterion
+  and every one passes (a judged one is `open` until the person ticks it). Routes: `GET /api/shots/{id}/acceptance`, and `GET /api/shots/{id}/qa` carries it as `acceptance` beside the
+  per-layer numbers (the MCP `shot_qa`); `GET /api/shots/{id}` and `/summary` (`shot_get`) carry the plan; `PATCH /api/shots/{id}` `{plan}` writes it (`shot_update`).
+  A change to nothing but `plan` by the person needs no reason (`server.is_plan_edit`: the plan is their own words) and is recorded as an action for the director's next turn
+  (`Updated the plan of “Letter”: noted “...”; ticked “Hana reads as surprised” as passing`), without the reason of some earlier edit; the event carries `plan: true`, so the
+  interface does not refresh the frame states for it.
+- **What the drawings are told.** `prompts.cel_drawing` adds one line after the shot's action, `This moment: <text>`, for the beat that covers the frame (the narrowest, then the one
+  that starts later, then the first listed; `shotplan.moment_at`, repeated by `plan-model.js beatAt`), and says nothing where no beat does. `sees.PROMPT_PARTS` names the paragraph
+  "The moment of the story" for the panel "What the model sees".
+- **In the interface.** The Shot tab's **Plan** section (`shotpanel-plan.js`; open when the shot has a plan, with "3 beats · 2 of 4 pass" in its header): every field has a one-line hint saying
+  what it is for (`plan-model.js HINTS`). Beats and key poses are cards with a chip of their frames (`f40–59`: it jumps the playhead, and lights while the playhead is inside) and the words in
+  a box that grows; **Set frames** sets a beat's or a contact's frames to the frames selected on the timeline (shift-drag), or moves it to the playhead keeping its length; the add forms use the
+  selection or the playhead and say so on their buttons. The checklist ("Done when") shows each point with a mark (✓ passes, ✕ fails, ? cannot tell yet, an open circle for a judged point
+  waiting for the person), "Measured: ..." or "Judged by you", the sentence the studio gave and **Go to frame N**; a judged point has **Passes** and **Not yet** (pressing the lit one takes the tick back)
+  and a note; a note an agent wrote is shown with its name. The results are fetched from `/acceptance` (debounced, after the shot, its drawings or its frames change) and painted in place, so the
+  panel does not jump. **Add a point to the checklist** asks "The studio measures it" (pick what, who, which way, how long: `plan-model.js CHECK_KINDS`) or "I judge it" (a sentence).
+  **Draft the plan from the script** (when the shot, its scene, its cast, their movements or its sound cues carry a script `source`) and **Ask the director to draft it** (from "What happens")
+  send one request through the Director conversation (`sendToDirector`, never started by drawing the panel) asking for the plan to be written with `shot_update`, without staging or drawing.
+  On the timeline's ruler the beats are numbered coloured stretches just above the frame ticks (`timeline-beats.js`, two colours in turn, stronger where the playhead is); hovering one says
+  the moment and its frames; the Legend explains them.
+- Tests: `tests/test_shot_plans.py` (merging and validation, who may tick, every check passing and failing on synthetic rigs: a walk that slides fails its contact and a real walk's stance holds,
+  a walk left to right passes its direction and a following camera changes nothing, framing, coverage, length, the beat in the frozen prompt, routes, the MCP tools) and `tests/test_plan_ui.py`
+  (hints, words, the beats on the ruler, and the Plan section driven on a stand-in for the DOM, in step with the studio's own validation).
+- Not built: ticking a measured criterion yourself (a measured one is the studio's call: change or remove it), checks of the drawn pictures (the `sequence` hook), a plan per scene, and plan
+  templates.
 
 ## Props that move (`rig.object_at`, `carry.py`, `web/js/props.js`)
 A layout block stands where its `pos` and `rot_y` say until it is given `keys` or `holds`; then it is somewhere at every
@@ -780,7 +849,92 @@ ellipsoid with its face disc and nose cone.
 In animatic mode a cel drawing held from frame d is not shown at frame f when it no longer stands for the rig: with J the
 head, wrists, elbows, knees and ankles projected at d (carried to f by `carry_matrix` when the layer carries) and at f,
 error = max |J_d − J_f| / (vertical span of J_f); above `STALE_POSE` = 0.12 the moving mannequin stands in instead.
-Final renders always show the drawings.
+Final renders always show the drawings. (A *held* drawing the rig has moved away from is "stale"; a drawing made for its own frame
+from something that has since changed is "outdated", below. The two are different cells on the timeline.)
+
+## Outdated drawings (`outdated.py`, `studio_outdated.py`, `web/js/outdated.js`)
+An approved drawing was made from things that can change afterwards: the pose and body of its character and the camera at its
+frame, the two drawings an in-between was drawn between, and the model sheet views the image model was given. When one of them
+changes the drawing is not wrong, but it was made for something that is no longer so. The studio says so and offers to redraw it;
+it never redraws on its own, and the person can leave a drawing as it is.
+- **What a drawing is made from** is `frozen.made_from`, written by `Studio.freeze` for a `key` or `inbetween` job (`outdated.made_from`)
+  and copied to the drawing by `approve`: `pose`, `body` and `camera` (short hashes of the character's evaluated pose at the drawing's
+  frame, of its body and markers, and of the staging camera there; numbers are rounded to 4 decimals as the previs fingerprint
+  rounds them and a joint at rest is a joint nobody mentioned, so saving the same keys again changes nothing), `ends` (an in-between's
+  two drawings: id, frame, blob, the job that approved each, key or in-between), `views` (the character's reference views the model
+  was given: library item, view, blob; a view the `MAX_IMAGES` cap left out is not named), `asset` (the library item that played the
+  character), `frame` and `v` (the record's version). The record is kept on the drawing (and so not sent with `GET
+  /api/shots/{id}/drawings`). **A drawing approved before this existed has none and is never flagged**, nor is one whose job was frozen
+  before; a record that does not say something is not compared on it.
+- **When a drawing is outdated** (`Studio.outdated(shot_id)`: `{layer_id: {frame: {drawing, job, origin, level, why, reasons, text}}}`):
+  `pose` ("The pose at frame 34 changed after this was drawn."), `body`, `camera`, `endpoint` (a drawing it was drawn between was
+  redrawn, replaced or cleared: "Drawn from Hana's key at 34 before that key was redrawn."; what is compared is the job that approved
+  the end drawing, so one registered to the rig again, which keeps its job, is still the same drawing) and `design` (an approved view it
+  was given was replaced: "The approved front view of Hana was replaced after this was drawn."; or the member was recast as another
+  library item). A drawing can have several reasons and all are told. It is right again, and the mark goes, when the cause is undone
+  (the pose put back, the same picture approved again: the hashes and blobs match) or when it is redrawn. Not covered: the 2D camera
+  move, layout blocks, lights and sound; a change to those that matters is asked for with a redraw or a note.
+- **Computed on read, cheaply.** Nothing is stored about the answer. The signatures of a shot's poses, bodies and cameras and what each
+  frame of a cel layer shows (drawn, held, stale, empty: the stale check projects the rig twice per frame, about 3 ms) are kept under
+  `(shot, Store.rev(shot), scene, Store.rev(scene))`, revisions read before the documents as the previs summary does (`_shot_key`,
+  `_kept`), and a library item's approved views under the item's revision. A shot with no drawing that has a record costs one query.
+  `frame_states` uses the same kept classification, so a long shot's timeline no longer works its stale frames out on every refresh
+  (0.7 s a layer for 240 frames, once per edit now).
+- **What shows.** `frame_states` (`GET /api/shots/{id}/frames`) gives the frame of an outdated drawing the state `outdated` (a pending
+  job for the frame still shows its own state) and each layer an `outdated` map `{frame: {why, text, redrawing}}`;
+  `GET /api/shots/{id}/outdated` says it in full; `shot_qa` (`Studio.qa_report`) adds `outdated` to each cast layer: `{count, frames,
+  reasons: [{why, text, frames, job_ids}]}`, the job ids being what `job_redraw` takes. The timeline: a violet cell with a green foot in
+  the frame strip, a violet dot on the drawing's cell, the reason on hover, **a line above the transport** ("3 drawings are out of date:
+  the pose changed (2) and the camera changed (1)", *Show*, *Redraw outdated drawings*), the same action in the selected layer's toolbar
+  and menu and, for a range of selected frames, a *Redraw outdated (N)* button beside *Note on frames*. The Review card of a redraw says
+  why it was drawn again.
+- **Redrawing** (`POST /api/shots/{id}/redraw-outdated {layer_id?, frames?}`, `Studio.redraw_outdated`) asks for a new attempt of each
+  outdated drawing through `Studio.redraw`, the existing path: the reasons are the job's note ("The pose at frame 34 changed after this
+  was drawn. Draw it again for the pose guide and references as they are now."; it reaches the image model as the correction of the last
+  attempt), the job is a second attempt of the one that drew it (`previous`, `request.flag = "outdated"`), review applies as to any
+  drawing of its class, and the previs gate holds it like any other (`held` says how many wait). A drawing already being redrawn is left
+  alone. Keys are asked for first, and **an in-between is drawn from the new version of a drawing it is drawn between**: its `deps` entry
+  for that drawing carries `after: <the redraw's job>` and the engine does not freeze it until that job is decided (`deps_state`;
+  `_waiting_on` and the Review tab say what it waits for; a second try of the redraw takes over what waited for the first,
+  `_follow_redraw`). When the redraw of a key is approved, the in-betweens that were drawn from the old one become outdated in their turn
+  (`endpoint`) unless they were redrawn in the same batch. The person's request is recorded as an action for the director.
+- **Interface and director.** The director sees the same list in `shot_qa`; it is told to say which drawings an edit left behind and to
+  redraw (`job_redraw`, the reason as the note, keys before the in-betweens drawn from them) only when the person wants the drawings to
+  follow the change. No tool was added.
+
+## Throughput (`studio_metrics.py`, `web/js/progress.js`)
+How fast does the studio turn requests for drawings into accepted animation? `Studio.metrics(project_id=None, since=None)` answers from the
+jobs' own histories (`events`, `review.ts`, `created`) and from what the shots show now; `GET /api/metrics?project=…&hours=24` (or
+`&since=<epoch>`; neither: the whole history) returns it, the interface's **Progress** tab (right-hand panel, beside Review) shows it, and
+`studio_overview` carries a one-line `throughput` (the last 24 hours, worked out at most every 5 s).
+- **Counted**: the drawings of characters (`key` and `inbetween` jobs). Reference sheets, backgrounds, set pieces and sound have their own
+  cost and their own review. A job is in the window by when things happened to it: *asked* when it was made (a second try is asked for too),
+  *approved* or *rejected* when it was decided.
+- **Numbers**: `drawings.asked / approved / rejected` (and per class, `by_class`); `redraws`: the asked jobs that were a second try (`previous`,
+  which `redraw` and a rejection with a new attempt set; `attempt` also rises when a failed job is retried, which is not a second try of a
+  picture) and `redone_for_changes`: those made because what the drawing was made from changed (`request.flag = "outdated"`: not a failure, so
+  `redraws_per_approved` = redraws ÷ approved leaves them out); `first_pass`: of the first attempts decided in the window, the share
+  approved (`rate`, with `decided` and `approved`); `time.machine_s`: the median of *ready for review − the last start before it* (the
+  image worker's time on a drawing, `n` samples); `time.review_wait_s`: the median of *decided − ready for review* (automatic approvals wait
+  for nobody and are left out); `waiting`: drawings in review now and how long the oldest has waited.
+- **Accepted screen-seconds** (`screen`): the frames of every cel layer of every shot (of the project) that approved drawings cover now:
+  the layer's own drawing for a frame ("drawn", outdated ones included: they are approved), or an earlier drawing the rig still fits
+  ("held"); a held drawing the rig has moved away from ("stale") does not count, so one key does not accept the rest of the shot. Over the
+  shot's frame rate. A frame counts once for each character on it (two characters for one second are two). `per_hour` is what the drawings
+  approved in the window cover (`in_window_seconds`), over the hours of the window (`hours`: the window, or since the first job when it is the
+  whole history, at least a minute). The frames come from the same kept classification as the timeline.
+- **Kept** under `Store.changes(collection)` of jobs, drawings, shots and scenes (a write to any document of the collection changes it) and the
+  half minute; the jobs are read with `Store.rows`, which takes the named fields and the `updated` column's window without parsing the
+  prompts and image lists a job carries. `line` is the sentence: "Last 24 hours: 12 drawings approved of 18 asked for, 83% right the first
+  time, 2 rejected. 4.3 s of animation accepted in all, 0.9 s for each hour of the window. Typically a drawing takes 70 s to draw and waits 14
+  min for review."
+- **The Progress tab** has seven cards in plain words, each with its number and a line on what it means: *Drawings accepted*, *Right the
+  first time*, *Extra tries per drawing*, *Time to draw one*, *Wait for a decision*, *Animation accepted*, *Accepted per hour*; when a
+  number is poor (`POOR` in `progress.js`: at least 6 asked and under half accepted; at least 5 decided and under 60 % first time; more
+  than one redraw per drawing; a drawing taking over 4 min; waiting over 15 min; under 0.5 s an hour) the card is marked and the line adds
+  what to do (improve the model sheet, check the pose in Rig & staging, add image workers, open Review or let a director approve in-betweens,
+  use cheaper motion). A line on top says what is waiting for review and for how long. The window is the day, the week or all time, for the
+  open project or every project.
 
 ## Depth sort (`compose.plate_order`, `web/js/compositor-plate.js` plateOrder)
 With `shot.depth_sort`, the cast's cel layers and the set pieces' cut-out layers (image layers with `object_id`) are
@@ -934,6 +1088,9 @@ the front view) come only when the frame needs one (`_detail_sheets`: an express
 relaxed). Drawing selection (`qa.needed_frames`) also asks for a drawing where the expression or the lip-sync mouth changes, unless
 the face is split off onto cels of its own, which are drawn small and only where the face changes ("Split cels and face layers": a mouth or
 eyes job is given a close-up of its patch, the head drawing it sits on and the character's mouths or expressions sheet, and nothing of the body).
+A key or an in-between also records what it is made from (`frozen.made_from`: the pose, body and camera at its frame, the
+drawings it is drawn between and the model sheet views it is given), which is how a drawing is later found to be out of date
+("Outdated drawings").
 
 In this order, most important first, each with a label that says what it is for: the neighbouring drawings placed on
 this canvas (an in-between's start and end; a key's nearest approved drawings before and after), the model sheet views,

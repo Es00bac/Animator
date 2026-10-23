@@ -7,6 +7,8 @@ import { layerInspector } from './shotpanel-layer.js';
 import { createExports } from './shotpanel-export.js';
 import { sceneSection } from './shotpanel-scene.js';
 import { createTitles } from './shotpanel-titles.js';
+import { createPlan } from './shotpanel-plan.js';
+import { hasPlan } from './plan-model.js';
 import { voiceOfAsset } from './sound-math.js';
 import { heldNote, previsBanner } from './previs.js';
 import { PART_NAME, PART_HINT, SPLIT_HINT, isFace } from './faces.js';
@@ -59,6 +61,7 @@ export function mount(container, ctx) {
   };
   const exportsKit = createExports(kit);
   const titlesKit = createTitles(kit);
+  const planKit = createPlan(kit);
 
   // ---- Shot ------------------------------------------------------------------------------------------------
   function shotSection() {
@@ -112,6 +115,14 @@ export function mount(container, ctx) {
       ctx.toast((ctx.state.overview?.settings?.queue_paused ? 'Background queued — the queue is paused, resume it from the top bar to start drawing' : 'Background queued — approve it in Review when it arrives') + held, held ? 'warn' : 'ok', held ? 9000 : 3500);
       ctx.refresh('jobs');
     } catch (e) { ctx.toast(e.message, 'error'); }
+  }
+
+  // ---- Plan ------------------------------------------------------------------------------------------------
+  function planSection() {
+    const shot = ctx.state.shot;
+    const sec = section('plan', 'Plan', 'what this shot is for', planKit.build(), { open: hasPlan(shot) });
+    planKit.attach(sec);
+    return sec;
   }
 
   // ---- Cast ------------------------------------------------------------------------------------------------
@@ -237,7 +248,7 @@ export function mount(container, ctx) {
       root.replaceChildren(el('div', { class: 'empty' }, ctx.state.project ? 'This project has no shots yet. Use + Shot above, or ask the director to stage one.' : 'No shot to inspect yet. Ask the director to start a project, or use + Project above.'));
       return;
     }
-    root.replaceChildren(previsBanner(ctx, 'panel'), shotSection(), sceneSection(kit), castSection(), layersSection(), titlesSection(), layerInspector(kit), cameraSection());
+    root.replaceChildren(previsBanner(ctx, 'panel'), shotSection(), planSection(), sceneSection(kit), castSection(), layersSection(), titlesSection(), layerInspector(kit), cameraSection());
   }
 
   // Rebuild only when the data behind the panel changed, keep the scroll position and the field being edited.
@@ -289,7 +300,8 @@ export function mount(container, ctx) {
   ctx.on('event', (ev) => exportsKit.onEvent(ev));
   render();
 
-  // Dev hook for screenshots: #shot opens this tab; &layer=N selects the Nth layer from the top; &section=titles shows only that section.
+  // Dev hook for screenshots: #shot opens this tab; &layer=N selects the Nth layer from the top; &section=titles shows only that section;
+  // &block=acceptance scrolls that part of the Plan to the top.
   const hp = new URLSearchParams(location.hash.slice(1));
   if (hp.has('shot')) ctx.showTab('left', 'shot');
   if (hp.has('section')) {
@@ -299,6 +311,10 @@ export function mount(container, ctx) {
       root.querySelectorAll(':scope > details.sp-sec').forEach((d) => { d.open = d.dataset.id === want; });
       if (!shown) { shown = true; (hp.has('editor') ? root.querySelector('.ti-editor') : root.querySelector(`:scope > details[data-id="${want}"]`))?.scrollIntoView(); }
     }, 400));
+  }
+  if (hp.has('block')) {   // &block=acceptance scrolls that part of the Plan section into view
+    let again = 0;
+    ctx.on('shot', () => { if (!again++) setTimeout(() => root.querySelector(`[data-block="${hp.get('block')}"]`)?.scrollIntoView(), 700); });
   }
   if (hp.has('layer')) {
     let done = false;

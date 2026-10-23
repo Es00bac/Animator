@@ -4,6 +4,7 @@
 // director. Notes on ranges are drawn as bands on the ruler too, with a pin on their primary frame.
 import { NOTE_Y, RULER_H } from './timeline-model.js';
 import { icon } from './timeline-icons.js';
+import { list as outdatedList } from './outdated.js';
 import { el } from './ui.js';
 import { rr, star } from './timeline-shapes.js';
 
@@ -67,12 +68,14 @@ export function createRange(ctx, S, redraw) {
 }
 
 // The floating action over the timeline: "Note on frames A–B" and a way to let go of the selection.
-export function createRangeAction(ctx, S, side, onNote, onClear) {
+export function createRangeAction(ctx, S, side, onNote, onClear, onRedraw) {
   const label = el('span', {});
   const primary = el('span', { class: 'tl-range-p' });
   const note = el('button', { type: 'button', class: 'primary sm tl-range-note', title: 'Write a note about these frames for the director', onclick: () => onNote(), onmousedown: (e) => e.preventDefault() }, icon('note', 14), label);
+  const redoLabel = el('span', {});
+  const redo = el('button', { type: 'button', class: 'sm tl-range-redo', hidden: true, onclick: () => onRedraw?.(), onmousedown: (e) => e.preventDefault() }, icon('redo', 14), redoLabel);
   const clear = el('button', { type: 'button', class: 'ghost sm tl-range-x', title: 'Clear the selected frames (Esc)', 'aria-label': 'Clear the selected frames', onclick: () => onClear(), onmousedown: (e) => e.preventDefault() }, '×');
-  const box = el('div', { class: 'tl-range', role: 'group', 'aria-label': 'Selected frames', hidden: true }, note, primary, clear);
+  const box = el('div', { class: 'tl-range', role: 'group', 'aria-label': 'Selected frames', hidden: true }, note, redo, primary, clear);
   return {
     node: box,
     update() {
@@ -82,6 +85,11 @@ export function createRangeAction(ctx, S, side, onNote, onClear) {
       label.textContent = `Note on ${rangeText(r.start, r.end)}`;
       primary.textContent = r.end > r.start ? `primary f${r.primary}` : '';
       primary.title = 'The frame the note is mainly about: the playhead while it is inside the selection (move the playhead to change it)';
+      // The drawings in the selection that are out of date (the layer the range was made on, or every layer when it was made on the ruler).
+      const n = onRedraw ? outdatedList(ctx.state.frames, { layerId: r.layerId, start: r.start, end: r.end }).filter((d) => !d.redrawing).length : 0;
+      redo.hidden = !n;
+      redoLabel.textContent = `Redraw outdated (${n})`;
+      redo.title = `Ask for a new attempt of the ${n} outdated drawing${n === 1 ? '' : 's'} among the selected frames: made from something (the pose, the camera, a neighbouring key, the model sheet) that has changed since`;
       const x = clamp(S.geo.x(r.start), 6, Math.max(6, S.geo.viewW - box.offsetWidth - 6));
       box.style.left = `${side.offsetWidth + x}px`;
     },
