@@ -15,7 +15,7 @@ import copy
 from . import model
 from .store import new_id
 
-SCENE_FIELDS = ("cast", "objects", "lights", "environment_id", "audio")
+SCENE_FIELDS = ("cast", "objects", "lights", "environment_id", "audio", "look")   # (look: docs/design.md "Lit look")
 
 
 def camera_name(scene: dict, wanted: str = "") -> str:
@@ -111,6 +111,10 @@ def resolve(store, shot: dict | None) -> dict | None:
         out["cast"].append(m)
     out["objects"] = _shift_objects(copy.deepcopy(sc.get("objects") or []), -start)   # (keys and holds are in frames)
     out["lights"] = _shift_lights(copy.deepcopy(sc.get("lights") or []), -start)
+    if sc.get("look"):
+        out["look"] = copy.deepcopy(sc["look"])
+    else:
+        out.pop("look", None)
     out["audio"] = _shift_cues(copy.deepcopy(sc.get("audio") or []), -start)  # every cue, even before or after this shot
     out["environment_id"] = sc.get("environment_id")
     cam = next((c for c in sc.get("cameras") or [] if c["id"] == ln.get("camera_id")), None)
@@ -144,6 +148,10 @@ def split(store, view: dict) -> dict:
     sc["cast"] = cast
     sc["objects"] = _shift_objects(copy.deepcopy(view.get("objects") or []), start)
     sc["lights"] = _shift_lights(copy.deepcopy(view.get("lights") or []), start)
+    if view.get("look"):
+        sc["look"] = copy.deepcopy(view["look"])
+    else:
+        sc.pop("look", None)
     if "audio" in view:  # a view built without sound must not wipe the scene's
         sc["audio"] = _shift_cues(copy.deepcopy(view["audio"]), start)
     sc["environment_id"] = view.get("environment_id")

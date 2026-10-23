@@ -45,6 +45,9 @@ DEFAULT_SETTINGS = {
     # the approval ask again, and work already prepared or running carries on. Reference sheets and sound are never held. Only
     # the person can change it.
     "require_previs": True,
+    # The animatic's stand-ins (docs/design.md "Lit look"): "auto" lights them (colors, lights, fog, bloom) when the shot has a look or
+    # lights and keeps the grey guide otherwise; "lit" and "plain" decide for every shot.
+    "animatic_look": "auto",
     # Director agents that operate the studio through MCP tools.
     "director_backend": "claude",  # "claude" or "codex"
     "director_model": "",           # empty = the CLI's own default

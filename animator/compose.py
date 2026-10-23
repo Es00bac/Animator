@@ -9,7 +9,9 @@ vector shapes) is expressed in the shot's width x height and scaled when a diffe
   export(store, shot, out_path, fmt, mode, progress) -> Path   (mp4 through ffmpeg, or a zip of PNGs)
 
 mode "animatic" fills gaps so a shot can be judged early: a background without a picture shows the
-layout guide and a cel without an approved drawing shows the mannequin. mode "final" skips them.
+layout guide and a cel without an approved drawing shows the mannequin. mode "final" skips them. A shot with a look or lights
+(docs/design.md "Lit look") is shown lit instead: the layout and the mannequins are one lit picture of the 3D scene (look="plain"
+brings the grey guide back; look="lit" lights a shot that has no look or lights).
 
 Camera-mapped plates (layer.projection) are re-projected through the staging camera at every frame, so a plate
 stays put in the 3D world while the camera pans, tilts and rolls across it. Cel layers with `carry` move a held
@@ -33,7 +35,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageColor, ImageDraw, ImageFont
 
-from . import faces, framing, guide, rig, timing, vector
+from . import faces, framing, guide, lit, rig, timing, vector
 from .model import CAMERA2D_PROPS, LAYER_PROPS
 
 FACE_PARTS = rig.FACE_PARTS   # (render_frame has a parameter that hides the module `rig`)
@@ -440,17 +442,69 @@ def _face_notes(store, shot_id: str, layer_id: str, cache):
     return out
 
 
-def _layout_image(shot, f, size):
+def _layout_image(shot, f, size, plan=None):
+    """The layout stand-in of a background without a picture: the grey guide, or (plan: the lit plan of the frame) the lit scene,
+    with the characters standing in when the plan is unified, else without them."""
     cam = rig.camera_at(shot, f)
+    if plan is not None:
+        figures = sorted(plan["standing"]) if plan["unified"] else []
+        sig = json.dumps(["lit", rig.objects_at(shot, f), cam, list(size), shot.get("width"), shot.get("height"), shot.get("look"),
+                          lit.lights_at(shot, f, cam), figures,
+                          [guide_mesh_state(shot, c, f) for c in shot.get("cast") or [] if c["id"] in figures]], sort_keys=True,
+                         default=str)
+        return _IMAGES.get(("layout", hashlib.sha1(sig.encode()).hexdigest()),
+                           lambda: _premultiplied(guide.render_lit(shot, f, size, cast_ids=figures, scene=True)))
     sig = json.dumps([rig.objects_at(shot, f), cam, list(size), shot.get("width"), shot.get("height")], sort_keys=True,
                      default=str)
     return _IMAGES.get(("layout", hashlib.sha1(sig.encode()).hexdigest()),
                        lambda: _premultiplied(guide.render_layout(shot, f, size)))
 
 
-def _stand_in(shot, f, size, cast_ids):
-    img = guide.render_mannequins(shot, f, size, cast_ids)
+def guide_mesh_state(shot, member, f):
+    """What a character's lit picture depends on at frame f besides the shot's look, lights and set: its pose, body, markers,
+    palette, place in the cast and the face it makes (a spoken mouth shape, a blink)."""
+    return [member.get("id"), rig.evaluate(member.get("keys") or [], f), member.get("body"), member.get("markers"), member.get("palette"),
+            [c["id"] for c in shot.get("cast") or []].index(member["id"]), guide._mouth(shot, member, f), guide._eyes(member, f)]
+
+
+def _stand_in(shot, f, size, cast_ids, plan=None):
+    """The mannequins (cast_ids, None = all) as a premultiplied picture the size of the frame, or None when nothing shows: the grey
+    guide mannequins, or (plan: the lit plan of the frame) lit ones, hidden by the blocks in front of them."""
+    img = guide.render_lit(shot, f, size, cast_ids=cast_ids, scene=False) if plan is not None else guide.render_mannequins(shot, f, size, cast_ids)
     return _premultiplied(img) if img.getbbox() else None
+
+
+def _standing(store, shot, layer, f, cache, candidates=False) -> bool:
+    """Whether a cast member's cel layer shows its mannequin at frame f in the animatic: nothing is drawn for it yet, or the drawing
+    that holds is too far from the pose (_stale). Same rule as _source's."""
+    frames, _ = _drawings(store, shot.get("id"), layer["id"], cache)
+    cand = _candidates(store, shot, layer["id"], cache) if candidates else None
+    if cand:
+        frames = sorted(set(frames) | set(cand))
+    shown = timing.exposure(frames, f, layer.get("cycle"))
+    return shown is None or (shown != f and _stale(shot, layer, shown, f, cache))
+
+
+def lit_plan(store, shot, f, cache=None, candidates=False, look=None):
+    """How an animatic frame is lit, or None when it is grey (docs/design.md "Lit look"): the shot has a look or lights, or the call
+    (look="lit") or the setting animatic_look asks for it. {standing: the cast ids whose cel layer shows a mannequin, unified: the
+    layout stand-in is one lit picture that holds them all (every cast member in view is a mannequin, no layer of theirs is
+    moved, faded or blended, and a background without a picture carries it): otherwise each mannequin is a lit layer of its own}."""
+    setting = ((store.get("settings", "studio") if store is not None else None) or {}).get("animatic_look")
+    if not lit.is_lit(shot, look, setting):
+        return None
+    layers = [l for l in shot.get("layers") or [] if l.get("visible", True)]
+    cels = [l for l in layers if l.get("kind") == "cel" and l.get("cast_id") and l.get("part") not in FACE_PARTS]
+    stand = [l for l in cels if _standing(store, shot, l, f, cache, candidates)]
+    painted = any(l.get("kind") == "background" and l.get("blob") for l in layers)
+    carriers = [l for l in layers if l.get("kind") == "background" and not l.get("blob")]
+
+    def plain(l, parallax):   # a layer the lit picture can stand in for: where it is, as strong as it is, like the layer that carries it
+        p = _props(l, f)
+        return all(abs(p[k] - PROP_DEFAULT[k]) < 1e-9 for k in PROP_DEFAULT) and not l.get("effects") \
+            and (l.get("blend") or "normal") == "normal" and float(l.get("opacity", 1.0)) == 1.0 and l.get("parallax", 1.0) == parallax
+    unified = bool(carriers) and not painted and len(stand) == len(cels) and all(plain(l, carriers[0].get("parallax", 1.0)) for l in stand)
+    return {"standing": {l["cast_id"] for l in stand}, "unified": unified}
 
 
 def _frame_sized(shot, scale):
@@ -500,8 +554,9 @@ def _stale(shot, layer, shown, f, cache) -> bool:
     return err > STALE_POSE
 
 
-def _source(store, shot, layer, f, mode, scale, cache, candidates=False, marks=None):
+def _source(store, shot, layer, f, mode, scale, cache, candidates=False, marks=None, lit=None):
     """What a layer shows at frame f: (premultiplied image, nominal width, nominal height, (ox, oy, sx, sy)) or None.
+    lit: the frame's lit plan (lit_plan), None for the grey animatic.
 
     The nominal size is the image the placement math sees; the image itself may be a cropped or resampled
     piece of it whose top-left sits at nominal (ox, oy) and whose pixels are sx, sy nominal units wide.
@@ -562,7 +617,9 @@ def _source(store, shot, layer, f, mode, scale, cache, candidates=False, marks=N
                 _stale(shot, layer, shown, f, cache):
             # A drawing held far from the rig's pose (its in-betweens are still being drawn) would only be warped by
             # carry into nonsense: the animatic shows the moving mannequin there instead.
-            return placed(_stand_in(shot, f, _frame_sized(shot, scale), [layer["cast_id"]]), None)
+            if lit and lit["unified"]:
+                return None   # (it is in the lit picture the layout stands in with)
+            return placed(_stand_in(shot, f, _frame_sized(shot, scale), [layer["cast_id"]], lit), None)
         if shown is not None:
             blob, rect = blobs[shown]
             if cand and shown in cand and marks is not None:
@@ -576,7 +633,9 @@ def _source(store, shot, layer, f, mode, scale, cache, candidates=False, marks=N
                     src = (*src, carry)
             return src
         if animatic and layer.get("cast_id"):
-            return placed(_stand_in(shot, f, _frame_sized(shot, scale), [layer["cast_id"]]), None)
+            if lit and lit["unified"]:
+                return None
+            return placed(_stand_in(shot, f, _frame_sized(shot, scale), [layer["cast_id"]], lit), None)
         return None
     if kind == "guide" and not animatic:
         return None
@@ -595,9 +654,11 @@ def _source(store, shot, layer, f, mode, scale, cache, candidates=False, marks=N
             if any(l.get("kind") == "background" and l.get("blob") and l.get("visible", True)
                    for l in shot.get("layers") or []):
                 return None
-            return placed(_layout_image(shot, f, _frame_sized(shot, scale)), None)
+            return placed(_layout_image(shot, f, _frame_sized(shot, scale), lit), None)
         if kind == "guide":
-            return placed(_stand_in(shot, f, _frame_sized(shot, scale), None), None)
+            if lit and lit["unified"]:
+                return None
+            return placed(_stand_in(shot, f, _frame_sized(shot, scale), None, lit), None)
     return None
 
 
@@ -828,13 +889,13 @@ def frame_matrix(shot: dict, layer: dict, f: float, size=None) -> np.ndarray:
 
 
 def _place(store, shot: dict, layer: dict, f: float, mode: str, ow: int, oh: int, cam: dict, cache, given=None, props=None,
-           candidates: bool = False, marks: dict | None = None):
+           candidates: bool = False, marks: dict | None = None, lit=None):
     """Where a layer's picture lands in a render of ow x oh at frame f: ((x, y, premultiplied piece), m, picture, clip), m taking
     the picture's pixels to the output's, clip the base layer a face part is cut to (else None); None when the layer shows
     nothing there. `given` is a picture to place instead of
     the layer's own (render_frame's rig overlay). candidates and marks: see _source."""
     W, H = int(shot.get("width", 1920)), int(shot.get("height", 1080))
-    src = given or _source(store, shot, layer, f, mode, ow / W, cache, candidates, marks)
+    src = given or _source(store, shot, layer, f, mode, ow / W, cache, candidates, marks, lit)
     if src is None:
         return None
     img, nw, nh, (ox, oy, sx, sy), *placed = src
@@ -875,7 +936,7 @@ def layer_rgba(store, shot: dict, layer: dict, f: float, size=None, mode: str = 
 
 
 def render_frame(store, shot: dict, f: float, mode: str = "animatic", size=None, cache: dict | None = None,
-                 rig: float = 0.0, trace: list | None = None, candidates: bool = False) -> Image.Image:
+                 rig: float = 0.0, trace: list | None = None, candidates: bool = False, look: str | None = None) -> Image.Image:
     """Composite frame f of a shot (RGB) at the shot's size or `size` (width, height).
 
     cache: optional dict reused across the frames of one render (the export passes one); decoded images
@@ -883,7 +944,8 @@ def render_frame(store, shot: dict, f: float, mode: str = "animatic", size=None,
     cel layer at this exact frame, following that layer's transform and camera move, so the rig moves on every
     frame even while drawings are held. candidates: show the drawings awaiting review in place of what their layers would show
     (at their frames, with their windows, holds and carry), each outlined and marked "IN REVIEW"; a preview aid for judging a
-    drawing in context. Exports never pass it, so a finished render never holds an unapproved drawing.
+    drawing in context. Exports never pass it, so a finished render never holds an unapproved drawing. look: "lit" or "plain" for
+    the animatic's stand-ins (None: the studio's setting animatic_look, whose default lights a shot that has a look or lights).
     """
     if mode not in ("animatic", "final"):
         raise ValueError("mode must be 'animatic' or 'final'")
@@ -894,6 +956,7 @@ def render_frame(store, shot: dict, f: float, mode: str = "animatic", size=None,
     cam = timing.keyed((shot.get("camera") or {}).get("keys") or [], f, CAMERA2D_PROPS, CAMERA_DEFAULT)
     out = np.zeros((oh, ow, 3), np.float32)
     layers = [(layer, None) for layer in plate_order(shot.get("layers") or [], f, shot)]
+    plan = lit_plan(store, shot, f, cache, candidates, look) if mode == "animatic" else None   # (None: grey stand-ins)
     marks, outlines = {}, []   # layer id -> the job of the candidate it shows; where those candidates landed (candidates=True)
     if rig > 0:  # the rig overlay: each cast member's mannequin, on top, through its cel layer's placement
         for layer in shot.get("layers") or []:
@@ -915,7 +978,7 @@ def render_frame(store, shot: dict, f: float, mode: str = "animatic", size=None,
             opacity = max(0.0, min(1.0, float(rig)))
         if opacity <= 0:
             continue
-        placed = _place(store, shot, layer, f, mode, ow, oh, cam, cache, given, props, candidates, marks)
+        placed = _place(store, shot, layer, f, mode, ow, oh, cam, cache, given, props, candidates, marks, plan)
         if placed is None:
             continue
         (x, y, im), m, img, clip = placed
@@ -923,7 +986,7 @@ def render_frame(store, shot: dict, f: float, mode: str = "animatic", size=None,
             outlines.append((m, img))
         pixels = np.asarray(im)
         if clip is not None:   # a face part: cut to the outline of the base drawing it is laid on
-            base = _place(store, shot, clip, f, mode, ow, oh, cam, cache, None, None, candidates)
+            base = _place(store, shot, clip, f, mode, ow, oh, cam, cache, None, None, candidates, None, plan)
             if base is not None:
                 pixels = _clipped(pixels, x, y, base[0])
         if trace is not None and given is None:  # where each layer landed: the corners of its picture and its pixels
@@ -967,19 +1030,19 @@ def _mark_candidates(frame: Image.Image, outlines: list):
 
 
 # Export -------------------------------------------------------------------------------------------
-def _frames(store, shot, mode, size, workers, rig=0.0):
+def _frames(store, shot, mode, size, workers, rig=0.0, look=None):
     """Rendered frames 0..duration-1 in order, a few rendered ahead on worker threads."""
     total, cache = int(shot["duration"]), {}
     if workers <= 1:
         for f in range(total):
-            yield render_frame(store, shot, f, mode, size, cache, rig)
+            yield render_frame(store, shot, f, mode, size, cache, rig, look=look)
         return
     with ThreadPoolExecutor(workers) as pool:
         pending, nxt = deque(), 0
         try:
             while nxt < total or pending:
                 while nxt < total and len(pending) < workers * 2:
-                    pending.append(pool.submit(render_frame, store, shot, nxt, mode, size, cache, rig))
+                    pending.append(pool.submit(render_frame, store, shot, nxt, mode, size, cache, rig, None, False, look))
                     nxt += 1
                 yield pending.popleft().result()
         finally:
@@ -993,7 +1056,7 @@ def _ffmpeg_tail(log) -> str:
     return "\n".join(lines[-8:]) or "no output"
 
 
-def _export_mp4(store, shot, tmp: Path, mode, progress, workers, rig=0.0):
+def _export_mp4(store, shot, tmp: Path, mode, progress, workers, rig=0.0, look=None):
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise ExportError("ffmpeg was not found; install it to export mp4 video")
@@ -1008,7 +1071,7 @@ def _export_mp4(store, shot, tmp: Path, mode, progress, workers, rig=0.0):
     with tempfile.TemporaryFile() as log:
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log)
         try:
-            for i, img in enumerate(_frames(store, shot, mode, size if size != (W, H) else None, workers, rig), 1):
+            for i, img in enumerate(_frames(store, shot, mode, size if size != (W, H) else None, workers, rig, look), 1):
                 proc.stdin.write(img.tobytes())
                 if progress:
                     progress(i, total)
@@ -1028,11 +1091,11 @@ def _export_mp4(store, shot, tmp: Path, mode, progress, workers, rig=0.0):
             raise ExportError(f"ffmpeg failed (exit {code}): {_ffmpeg_tail(log)}")
 
 
-def _export_png(store, shot, tmp: Path, mode, progress, workers, rig=0.0):
+def _export_png(store, shot, tmp: Path, mode, progress, workers, rig=0.0, look=None):
     total = int(shot["duration"])
     meta = {"fps": shot.get("fps") or 24, "duration": total, "width": int(shot["width"]), "height": int(shot["height"])}
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as zf:
-        for i, img in enumerate(_frames(store, shot, mode, None, workers, rig)):
+        for i, img in enumerate(_frames(store, shot, mode, None, workers, rig, look)):
             buf = io.BytesIO()
             img.save(buf, "PNG")
             zf.writestr(f"frame_{i:04d}.png", buf.getvalue())
@@ -1065,13 +1128,14 @@ def _add_sound(store, shots: list, total: float, video: Path) -> dict:
 
 
 def export(store, shot: dict, out_path, fmt: str = "mp4", mode: str = "final", progress=None, rig: float = 0.0,
-           sound: bool = True) -> Path:
+           sound: bool = True, look: str | None = None) -> Path:
     """Render frames 0..duration-1 of a shot to `out_path`.
 
     fmt "mp4": H.264 yuv420p through ffmpeg (frames are piped as raw RGB), with the shot's approved sound mixed in
     (sound=False leaves it out; a shot with no approved takes has no audio stream at all). fmt "png": a zip of
     frame_0000.png... plus timing.json {fps, duration, width, height}. progress(done, total) is called
-    after every frame. Raises ExportError when ffmpeg is missing or fails.
+    after every frame. Raises ExportError when ffmpeg is missing or fails. look: "lit" or "plain" for an animatic's stand-ins (see
+    render_frame).
     """
     if fmt not in ("mp4", "png"):
         raise ValueError("format must be 'mp4' or 'png'")
@@ -1083,7 +1147,7 @@ def export(store, shot: dict, out_path, fmt: str = "mp4", mode: str = "final", p
     big = max(1, 16_000_000 // max(1, int(shot.get("width", 1920)) * int(shot.get("height", 1080))))  # memory per frame
     workers = max(1, min(4, big, (os.cpu_count() or 2) // 2))
     try:
-        (_export_mp4 if fmt == "mp4" else _export_png)(store, shot, tmp, mode, progress, workers, rig)
+        (_export_mp4 if fmt == "mp4" else _export_png)(store, shot, tmp, mode, progress, workers, rig, look)
         if fmt == "mp4" and sound and shot.get("audio"):
             _add_sound(store, [(shot, 0.0)], int(shot["duration"]) / float(shot.get("fps") or 24), tmp)
         os.replace(tmp, out_path)
@@ -1093,7 +1157,7 @@ def export(store, shot: dict, out_path, fmt: str = "mp4", mode: str = "final", p
     return out_path
 
 
-def export_project(store, project: dict, out_path, mode: str = "final", progress=None) -> Path:
+def export_project(store, project: dict, out_path, mode: str = "final", progress=None, look: str | None = None) -> Path:
     """Render every shot of a project in order and join them into one H.264 mp4 (the episode cut).
 
     Shots are conformed to the project's size and frame rate. progress(done, total) counts frames
@@ -1123,7 +1187,7 @@ def export_project(store, project: dict, out_path, mode: str = "final", progress
                 if progress:
                     progress(base + i, total)
 
-            export(store, shot, part, "mp4", mode, step, sound=False)  # the sound is mixed once, over the joined picture
+            export(store, shot, part, "mp4", mode, step, sound=False, look=look)  # the sound is mixed once, over the joined picture
             parts.append(part)
             done += int(shot["duration"])
         inputs, chains = [], []

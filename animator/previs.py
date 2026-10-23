@@ -11,7 +11,7 @@ What the fingerprint covers:
            approved first and the character is recast as its composite before drawing; nor its blinks, a detail of the
            performance like the sound)
   set      the layout blocks (not their names)
-  lights   the light rig
+  lights   the light rig, the look (sky, fog, bloom) and the cast's palettes: the colour and mood of the lit animatic
   cameras  the staging camera's keys
   frames   the shot's length, frame rate and size, and where it starts in its scene
 Not covered: the action text, layers, the 2D camera move, transitions, sound and the environment: none of them moves the
@@ -67,20 +67,24 @@ def staging(doc: dict, scene: dict | None = None) -> dict:
     camera's keys), start (where the shot starts in its scene, 0 without one)}. `scene` is the stored scene the shot is linked to."""
     ln = doc.get("scene") if scene is not None else None
     if not ln:
-        return {"cast": doc.get("cast"), "objects": doc.get("objects"), "lights": doc.get("lights"),
+        return {"cast": doc.get("cast"), "objects": doc.get("objects"), "lights": doc.get("lights"), "look": doc.get("look"),
                 "cameras": (doc.get("camera3d") or {}).get("keys"), "start": 0}
     cam = next((c for c in scene.get("cameras") or [] if c.get("id") == ln.get("camera_id")), None)
-    return {"cast": scene.get("cast"), "objects": scene.get("objects"), "lights": scene.get("lights"),
+    return {"cast": scene.get("cast"), "objects": scene.get("objects"), "lights": scene.get("lights"), "look": scene.get("look"),
             "cameras": cam.get("keys") if cam else (doc.get("camera3d") or {}).get("keys"), "start": int(ln.get("start") or 0)}
 
 
 def parts(doc: dict, scene: dict | None = None) -> dict:
     """{part: digest} of a stored shot (and the stored scene it is linked to, if any)."""
     st = staging(doc, scene)
+    palettes = {m.get("id"): m["palette"] for m in st["cast"] or [] if m.get("palette")}
     return {
-        "poses": digest(_by_id(st["cast"], drop=("layer_id", "name", "asset_id", "blinks"))),
+        "poses": digest(_by_id(st["cast"], drop=("layer_id", "name", "asset_id", "blinks", "palette"))),
         "set": digest(_by_id(st["objects"], drop=("name",))),
-        "lights": digest(st["lights"] or []),
+        # the light rig, and with it the look (sky, fog, bloom) and the costume colors of the lit animatic: a shot with neither
+        # keeps the digest it always had
+        "lights": digest({"lights": st["lights"] or [], "look": st["look"], "palettes": palettes}) if st["look"] or palettes
+        else digest(st["lights"] or []),
         "cameras": digest(st["cameras"] or []),
         "frames": digest([doc.get("duration"), doc.get("fps"), doc.get("width"), doc.get("height"), st["start"]]),
     }

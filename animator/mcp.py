@@ -138,7 +138,7 @@ def NUM(desc="", **kw): return _t("number", desc, **kw)
 def BOOL(desc="", **kw): return _t("boolean", desc, **kw)
 def OBJ(desc="", **kw): return _t("object", desc, **kw)
 def ARR(desc="", items=None, **kw): return _t("array", desc, **({"items": items} if items else {}), **kw)
-def VEC(desc="", n=3): return ARR(desc, NUM(), minItems=n, maxItems=n) if n != 3 else ARR(desc, NUM())   # [x, y, z]: the studio checks it
+def VEC(desc="", n=3): return ARR(desc, NUM())   # [x, y, z] or [x, y]: the studio checks the length
 
 
 # Every tool takes these, so their prose is kept out of the manual (the argument names say it); the *_DOC forms carry it once.
@@ -150,7 +150,7 @@ FRAME_DOC = INT("Frame number; 0 is the first frame", minimum=0)
 EASE = STR(enum=model.EASES)
 EASE_DOC = STR("Easing of the segment that STARTS at this key", enum=model.EASES)
 DIRECTION = STR()
-DIRECTION_DOC = STR("Extra art direction for the image worker, e.g. 'low angle, rim light from the left'")
+DIRECTION_DOC = STR("Extra art direction, e.g. 'low angle, rim light from the left'")
 NOTE = STR()
 NOTE_DOC = STR("Corrections in plain words; shown to the person and fed to any redraw")
 WIDTH = INT(minimum=128, maximum=1536)
@@ -161,8 +161,8 @@ PRESETS = "; ".join(f"{k} ({v.get('note', '')})" for k, v in rig.PRESETS.items()
 RIG = ("Angles: degrees [x, y, z], mirrored for the right side. x flex: shoulder/hip + swings the limb FORWARD, "
        "elbow/knee + bends, spine/neck/head + bends forward, ankle + points the toes down. z: limbs + away from the "
        "midline (shoulder z 90 = arm out sideways); spine/neck/head + tilts to the character's own LEFT. y twist: "
-       "spine/neck/head + turns left, limbs + rotate outward. A joint moves everything below it. root {pos [x,y,z]: the "
-       "floor point under the pelvis, m, +Y up; yaw: 0 faces the camera (+Z), 90 screen right (+X), 180 away; pitch: + "
+       "spine/neck/head + turns left, limbs + rotate outward. A joint moves everything below it. root {pos [x,y,z]: "
+       "floor point under the pelvis, m; yaw: 0 faces the camera (+Z), 90 screen right (+X), 180 away; pitch: + "
        "forward, 360 = a front flip; roll: + tips to its own left}. Never wrap angles back past 360.")
 LAYER_FIELDS = {
     "name": STR(), "visible": BOOL(), "opacity": NUM("0..1", minimum=0, maximum=1), "blend": STR(enum=model.BLENDS),
@@ -180,7 +180,7 @@ LAYER_FIELDS = {
                   "glow{cx,cy,r,color,falloff}", OBJ()),
     "blob": STR("Still/background layers: blob id of a stored image"),
     "matte": OBJ("Image layers: {layer_id, objects, grow, invert}: that background only where those blocks are "
-                 "(a counter in front of the cast), or everywhere else (invert)."),
+                 "(a counter in front of the cast); invert: everywhere else."),
     "crop": BOOL("Cel: draw only what the frame shows (extreme close-ups)"),
     "carry": BOOL("Cel: a held drawing follows the rig until the next drawing"),
     "motion_blur": NUM("Mapped plates: shutter (0.5 filmic) smearing fast turns", minimum=0, maximum=2),
@@ -188,7 +188,8 @@ LAYER_FIELDS = {
 LAYER_BARE = {k: {a: b for a, b in v.items() if a != "description"} for k, v in LAYER_FIELDS.items()}  # no repeated prose
 OBJ_FIELDS = {"name": STR(), "shape": STR(enum=["box", "cylinder", "sphere"]), "pos": VEC("Base center, meters"),
               "size": VEC("[width, height, depth], meters"), "rot_y": NUM("Degrees about the vertical axis"),
-              "color": STR("#rrggbb"), "asset_id": STR("Asset this block stands for")}
+              "color": STR("#rrggbb"), "emissive": NUM("0..1: glows unlit", minimum=0, maximum=1),
+              "opacity": NUM("0..1: glass", minimum=0, maximum=1), "asset_id": STR("Asset this block stands for")}
 OBJ_BARE = {k: {a: b for a, b in v.items() if a != "description"} for k, v in OBJ_FIELDS.items()}
 
 TOOLS: dict = {}
@@ -416,9 +417,8 @@ def _export(api, a):
 
 
 # Tools: studio ------------------------------------------------------------------------------------------------------
-tool("studio_overview", "Start here, and whenever you lose track: settings (review policy, workers, paused), projects "
-     "(shot ids, script version), library and job counts, open notes, agents, `throughput` (a line: drawings approved, "
-     "first-try rate, accepted seconds).",
+tool("studio_overview", "Start here, and whenever you lose track: settings, projects (shot ids, script version), library and "
+     "job counts, open notes, agents, `throughput` (drawings approved, first-try rate, accepted seconds).",
      fn=lambda api, a: {**api.get("/api/state"), "you": api.agent}, ro=True)
 tool("studio_guide", "The director's guide: workflow, cheap-motion rules, consistency, resources, review manners. "
      "Read it once if not briefed.", fn=lambda api, a: GUIDE.read_text("utf-8"), ro=True)
@@ -443,7 +443,7 @@ tool("library_get", "One asset in full: description, body, parents, every view w
 tool("library_create", "Add a library item. character = the BASE body in plain gray underwear unless base='dressed'; outfit = "
      "garments on a ghost mannequin; accessory/prop/furniture = the object alone; architecture/environment = places, empty; "
      "style = an art sample. `description` is the brief in every prompt: be concrete. 'Bob in uniform A' is create_composite. "
-     "request_sheet=true queues the views now.",
+     "request_sheet=true queues views.",
      {"kind": STR(enum=[k for k in model.KINDS if k != "composite"]), "name": STR(), "description": STR("The design brief"),
       "body": OBJ(BODY_DOC), "tags": ARR(items=STR()),
       "style_id": STR("Style asset whose sample is a style reference"), "request_sheet": BOOL(),
@@ -499,6 +499,7 @@ tool("shot_update", "Change name, action, duration (frames), fps, environment_id
      {"shot_id": SHOT, "name": STR(), "action": STR(), "duration": INT(), "fps": INT(), "environment_id": STR(),
       "transition_in": OBJ(), "transition_out": OBJ(),
       "lights": ARR("Light rig: {name, role key|fill|rim|practical|ambient, color, intensity, dir|pos, keys}", OBJ()),
+      "look": OBJ("Lit look {sky [top, horizon], fog {color, near, far}, bloom 0..1}: merged by key, null removes"),
       "depth_sort": BOOL("Re-stack cast and set by camera depth each frame"),
       "plan": OBJ("Shot plan, merged by field (see studio_guide). Only the person ticks judged criteria.")},
      http=("PATCH", "/api/shots/{shot_id}"), post=lambda r, a: _shot(r))
@@ -512,6 +513,7 @@ tool("cast_update", "Recast or rename a cast member, keeping its animation, cel 
      "with the base character, then swap in the composite (character + outfit) before drawing. `body` adjusts its mannequin.",
      {"shot_id": SHOT, "cast_id": CAST, "asset_id": ASSET, "name": STR(),
       "body": OBJ("Merged into the member's body; null removes a key (schema: library_create body)"),
+      "palette": OBJ("{skin, hair, body, accent} #rrggbb: merged, null resets"),
       "blinks": ARR("Frames the eyes shut; [] clears", INT()), "auto_blinks": BOOL("Natural blinks: every 2-5 s and on head turns")},
      http=("PATCH", "/api/shots/{shot_id}/cast/{cast_id}"))
 tool("cast_remove", "Remove a cast member and its cel layer from a shot.", {"shot_id": SHOT, "cast_id": CAST},
@@ -520,8 +522,7 @@ tool("pose_set", "Create or edit the pose key at `frame`. Angles interpolate per
      "EARLIER key's ease; expression switches at the midpoint. Omitted joints keep their evaluated value (unless "
      "replace=true). Start from pose_preset; check with render_guide. " + RIG,
      {"shot_id": SHOT, "cast_id": CAST_DOC, "frame": FRAME_DOC,
-      "joints": OBJ("{joint: [x, y, z]} degrees. Joints: pelvis, spine, chest, neck, head, and l_/r_ shoulder, elbow, wrist, hip, "
-                    "knee, ankle"),
+      "joints": OBJ("{joint: [x, y, z]} degrees (the joints: rig_info posable)"),
       "root": OBJ("{pos: [x, y, z], yaw, pitch, roll}"), "expression": STR("Face for the drawing prompt, e.g. 'smiling'"),
       "ease": EASE_DOC, "replace": BOOL("Drop the evaluated pose; keep only the joints you give"),
       "hands": OBJ("{l|r: shape or {shape, curl[5] 0..1, spread}}; shapes: " + ", ".join(rig.HAND_SHAPES))},
@@ -577,7 +578,7 @@ tool("camera_key_delete", "Delete a camera key (a camera keeps at least one). wh
 tool("object_add", "Place a layout block (box, cylinder, sphere) for floors, walls, furniture, landmarks; meters, +Y up, pos = "
      "base center, size [w, h, d].",
      {"shot_id": SHOT, **OBJ_FIELDS}, ["name"], http=("POST", "/api/shots/{shot_id}/objects"))
-tool("object_update", "Move, resize or recolor a layout block (one that moves over time: object_key).",
+tool("object_update", "Move, resize or recolor (color, emissive, opacity) a layout block (one that moves over time: object_key).",
      {"shot_id": SHOT, "object_id": STR(), **OBJ_BARE},
      http=("PATCH", "/api/shots/{shot_id}/objects/{object_id}"))
 tool("object_fit", "Match a layout block to where the approved plate painted it: from render_frame give base = [[x, y], [x, y]] "
@@ -648,10 +649,10 @@ tool("plan_inbetweens", "In-betweens between two requested key drawings (`start`
      {"shot_id": SHOT, "layer_id": LAYER, "start": FRAME, "end": FRAME, "step": INT(minimum=1, maximum=4),
       "direction": DIRECTION, "frames": ARR("Explicit frames to draw instead of a cadence", INT())}, ["start", "end"],
      http=("POST", "/api/shots/{shot_id}/layers/{layer_id}/inbetweens"))
-tool("fill_motion", "Time a cel layer from its rig: plan drawings wherever the shown drawing strays more than `bound` "
-     "(default 0.03 of figure height) from the rig; in-betweens midpoint first, keys at run ends drawn from neighbours. "
-     "Then shot_qa, and review_sequence once drawn. Mouth and eyes layers get a drawing where the shape, blink, expression "
-     "or head drawing changes; one cut from the same head drawing for the same shape is reused (`reused`, no job).",
+tool("fill_motion", "Time a cel layer from its rig: plan drawings where the shown one strays more than `bound` (0.03 of "
+     "figure height) from the rig, in-betweens midpoint first. Then shot_qa, review_sequence once drawn. Mouth and eyes "
+     "layers get a drawing where the shape, blink, expression or head drawing changes; the same shape on the same head "
+     "drawing is reused (`reused`, no job).",
      {"shot_id": SHOT, "layer_id": LAYER, "bound": NUM(), "direction": DIRECTION,
       "every": INT("Longest hold while the rig moves (default 2: at least twos)"), "key_every": INT("Extra keys this often in a run (default 0: only at its end)")},
      ["shot_id", "layer_id"], http=("POST", "/api/shots/{shot_id}/layers/{layer_id}/fill"))
@@ -720,9 +721,9 @@ tool("clear_drawings", "Remove drawings from a cel layer (all, `frames`, except 
      {"shot_id": SHOT, "layer_id": LAYER, "frames": ARR("Frames to remove (default all)", INT()),
       "keep": ARR("Frames to keep", INT())}, ["shot_id", "layer_id"],
      http=("POST", "/api/shots/{shot_id}/layers/{layer_id}/clear"))
-tool("shot_qa", "Per cast layer: pose error vs the rig, under-drawn frames (over pose_bound), scale spread, pops; smooth = "
-     "near zero; face layers: wrong-shape frames. outdated: drawings whose pose, camera, end key or design "
-     "changed since (frames, why, job_ids for job_redraw). acceptance: the plan's criteria, pass/fail/unknown + why; "
+tool("shot_qa", "Per cast layer: pose error vs the rig, under-drawn frames (over pose_bound), scale spread, pops (smooth = "
+     "near zero); face layers: wrong-shape frames. outdated: drawings whose pose, camera, end key or design "
+     "changed since (frames, why, job_ids for job_redraw). acceptance: the plan's criteria, pass/fail/unknown; "
      "done when all pass.",
      {"shot_id": SHOT, "pose_bound": NUM(), "jump_bound": NUM()}, ["shot_id"],
      http=("GET", "/api/shots/{shot_id}/qa"), ro=True)
@@ -900,8 +901,8 @@ tool("notes_list", "Review notes, optionally for one shot and/or status.",
      {"shot_id": SHOT, "status": STR(enum=["open", "resolved"])},
      http=("GET", "/api/notes"), ren={"shot_id": "shot"})
 tool("note_add", "Pin a review note to a shot (optionally a frame or range, layer, point x/y in 0..1, job or drawing). "
-     "verdict: good, fix, idea, question. Be specific: name what is off against the references and pose guide. Use it "
-     "to hand the person a decision when approval is theirs.",
+     "verdict: good, fix, idea, question. Be specific: name what is off against the references and pose guide. Hands "
+     "the person a decision when approval is theirs.",
      {"shot_id": SHOT, "text": STR(), "frame": FRAME, "frame_end": FRAME, "layer_id": STR(), "x": NUM(), "y": NUM(),
       "verdict": STR(enum=["good", "fix", "idea", "question"]), "job_id": STR(), "drawing_id": STR()}, ["shot_id", "text"],
      http=("POST", "/api/notes"))
