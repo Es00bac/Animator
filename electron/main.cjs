@@ -26,7 +26,7 @@ const windowstate = require('./windowstate.cjs');
 app.setName('animator');
 
 const CHANNEL = 'animator:command';
-const BASE = studioUrl();
+let BASE = studioUrl();  // replaced by the address the studio was found or started at
 const ROOT = path.resolve(process.env.ANIMATOR_ROOT || path.join(__dirname, '..'));
 const BACKGROUND = { dark: '#17181b', light: '#f4f3f0' };   // the studio's own, so no white flash while it loads
 
@@ -92,6 +92,7 @@ async function start() {
   installMenu();
   try {
     await studio.ensure({ onStarting: showLoading });
+    BASE = studio.base;
   } catch (e) {
     if (!quitting) await fatal(e);   // quitting: the person closed the loading window, and the studio was stopped under it
     return;
@@ -142,6 +143,7 @@ async function onStudioExit(exit) {
   if (response !== 0) { app.quit(); return; }
   try {
     await studio.ensure({ onStarting: showLoading });
+    BASE = studio.base;
     closeLoading();
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.reload();
   } catch (e) {

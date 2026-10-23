@@ -7,6 +7,8 @@ const http = require('node:http');
 const https = require('node:https');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const net = require('node:net');
+const os = require('node:os');
 
 const DEFAULT_URL = 'http://127.0.0.1:8765';
 // Billing credentials never reach the studio, which hands its environment on to every agent it starts.
@@ -20,6 +22,34 @@ class StudioError extends Error {}
 // Where the studio is expected: ANIMATOR_URL, or the studio's own default.
 function studioUrl(env = process.env) {
   return (env.ANIMATOR_URL || DEFAULT_URL).trim().replace(/\/+$/, '');
+}
+
+// The studio's data folder (as animator/config.py data_dir): ANIMATOR_HOME, else $XDG_DATA_HOME/animator.
+function dataDir(env = process.env) {
+  if (env.ANIMATOR_HOME) return env.ANIMATOR_HOME.replace(/^~(?=\/|$)/, os.homedir());
+  return path.join(env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'animator');
+}
+
+// The address a running studio recorded for this data (`animator serve` writes server.json), if its process is alive.
+function recordedUrl(env = process.env) {
+  try {
+    const rec = JSON.parse(fs.readFileSync(path.join(dataDir(env), 'server.json'), 'utf8'));
+    process.kill(rec.pid, 0);
+    return String(rec.url).trim().replace(/\/+$/, '');
+  } catch { return null; }
+}
+
+// The first port in [from, to] on this machine that nothing listens on.
+async function freePort(from, to) {
+  for (let port = from; port <= to; port++) {
+    const free = await new Promise((resolve) => {
+      const srv = net.createServer();
+      srv.once('error', () => resolve(false));
+      srv.listen(port, '127.0.0.1', () => srv.close(() => resolve(true)));
+    });
+    if (free) return port;
+  }
+  return null;
 }
 
 // The port to start a studio on, or null when the URL does not name this machine (that studio can only be attached to).
@@ -92,9 +122,19 @@ class Studio extends EventEmitter {
   // first, so the caller can show that it is waiting). Resolves {attached: boolean}; rejects with a StudioError whose
   // message says what to tell the person.
   async ensure({ timeoutMs = 30000, onStarting } = {}) {
+    const explicit = !!(this.env.ANIMATOR_URL || '').trim();
+    if (!explicit) {  // a studio already serving this data, on whatever port it chose, comes first
+      const rec = recordedUrl(this.env);
+      if (rec && (await probe(rec)) === 'studio') { this.base = rec; return { attached: true }; }
+    }
     const first = await probe(this.base);
     if (first === 'studio') return { attached: true };
-    if (first === 'other') throw new StudioError(`${this.base} is answered by something that is not an Animator studio. Set ANIMATOR_URL to another port, or stop that program.`);
+    if (first === 'other') {
+      if (explicit) throw new StudioError(`${this.base} is answered by something that is not an Animator studio. Set ANIMATOR_URL to another port, or stop that program.`);
+      const free = await freePort((localPort(this.base) || 8765) + 1, 8799);  // another program has the default port
+      if (free === null) throw new StudioError('No free port between 8766 and 8799 to start the studio on.');
+      this.base = `http://127.0.0.1:${free}`;
+    }
     const port = localPort(this.base);
     if (port === null) throw new StudioError(`No studio answers at ${this.base}. That is not an address on this machine, so the app cannot start one there.`);
     if (onStarting) onStarting({ port });
@@ -168,4 +208,4 @@ function describeExit({ code, signal }) {
   return signal ? `killed by ${signal}` : `exit code ${code}`;
 }
 
-module.exports = { DEFAULT_URL, DROPPED_ENV, Studio, StudioError, studioUrl, localPort, childEnv, probe, getJson, describeExit };
+module.exports = { dataDir, recordedUrl, freePort, DEFAULT_URL, DROPPED_ENV, Studio, StudioError, studioUrl, localPort, childEnv, probe, getJson, describeExit };

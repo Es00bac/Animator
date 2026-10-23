@@ -38,7 +38,11 @@ def cmd_serve(a):
     data.mkdir(parents=True, exist_ok=True)
     pidfile = data / "server.pid"
     pidfile.write_text(str(os.getpid()))
+    # Where this studio answers, so the desktop app (electron/studio.cjs) finds it on whatever port it runs.
+    record = data / "server.json"
+    record.write_text(json.dumps({"pid": os.getpid(), "host": host, "port": int(port), "url": f"http://{host}:{port}"}))
     atexit.register(lambda: pidfile.unlink(missing_ok=True))
+    atexit.register(lambda: record.unlink(missing_ok=True))
 
     def stop(*_):
         raise KeyboardInterrupt  # lets serve() shut the job engine and director sessions down cleanly
