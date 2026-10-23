@@ -103,6 +103,53 @@ def merge_look(old, new):
     return out or None
 
 
+def check_cut_look(v):
+    """A cut's own look over its scene's (scene["cuts"][i]["look"]): the keys of a look, each checked as merge_look does, and a key
+    given as null stays (it takes that key off for this cut: no fog in the flash). None when it says nothing."""
+    if v is None:
+        return None
+    if not isinstance(v, dict):
+        raise ValueError('a cut\'s look is {"sky": [...], "fog": {...}, "bloom": 0..1}, like a scene\'s')
+    bad = set(v) - set(LOOK_KEYS)
+    if bad:
+        raise ValueError(f"look has no {', '.join(sorted(bad))}: use sky, fog, bloom")
+    out = merge_look(None, {k: x for k, x in v.items() if x is not None}) or {}
+    out.update({k: None for k, x in v.items() if x is None})
+    return out or None
+
+
+def over_look(base, over):
+    """The look of a cut: its scene's with the cut's own keys over it (a key the cut gives as null is taken off); None when empty."""
+    if not over:
+        return base
+    out = dict(base or {})
+    for k, v in over.items():
+        if v is None:
+            out.pop(k, None)
+        else:
+            out[k] = v
+    return out or None
+
+
+def diff_look(base, view):
+    """What `view` (a cut's look as shown) says over `base` (its scene's): the keys it changed, null for a key it took off; None when it
+    is the scene's look. The inverse of over_look."""
+    base, view = base or {}, view or {}
+    out = {k: view[k] for k in LOOK_KEYS if k in view and view[k] != base.get(k)}
+    out.update({k: None for k in LOOK_KEYS if k in base and k not in view})
+    return out or None
+
+
+def check_cut_lights(v):
+    """A cut's own light rig (scene["cuts"][i]["lights"]), which stands in for the scene's during that cut (spotlights, flashes): a
+    list of lights like the scene's, keys in scene frames. None when it is empty."""
+    if v is None or v == []:
+        return None
+    if not isinstance(v, list) or not all(isinstance(L, dict) for L in v):
+        raise ValueError("a cut's lights are a list of lights like the scene's: [{name, role, color, intensity, dir | pos, keys}]")
+    return v
+
+
 def merge_palette(old, new):
     """A cast member's palette with `new` merged in (a key given as null goes back to the default); None when nothing is left."""
     if new is None:

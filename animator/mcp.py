@@ -150,7 +150,7 @@ FRAME_DOC = INT("Frame number; 0 is the first frame", minimum=0)
 EASE = STR(enum=model.EASES)
 EASE_DOC = STR("Easing of the segment that STARTS at this key", enum=model.EASES)
 DIRECTION = STR()
-DIRECTION_DOC = STR("Extra art direction, e.g. 'low angle, rim light from the left'")
+DIRECTION_DOC = STR("Extra art direction: 'low angle, rim light from the left'")
 NOTE = STR()
 NOTE_DOC = STR("Corrections in plain words; shown to the person and fed to any redraw")
 WIDTH = INT(minimum=128, maximum=1536)
@@ -428,7 +428,7 @@ tool("say", "Tell the person in a sentence what you are doing or just did ('Posi
      http=("POST", "/api/agents/say"), post=lambda r, a: "ok")
 tool("set_status", "Show your state on your chip: working, thinking, waiting (for the person) or idle, plus a short task. "
      "Set working when you start, waiting/idle when you stop.",
-     {"state": STR(enum=["working", "thinking", "waiting", "idle"]), "task": STR("e.g. 'Posing the walk cycle'")},
+     {"state": STR(enum=["working", "thinking", "waiting", "idle"]), "task": STR("'Posing the walk cycle'")},
      ["state"], http=("POST", "/api/agents/status"), post=lambda r, a: "ok")
 tool("settings_get", "Studio settings: review_policy (human | agent | auto per class: reference, key, inbetween, background, "
      "audio), image_workers, queue_paused, gen_size. Only the person changes them.",
@@ -509,8 +509,8 @@ tool("cast_add", "Put a character or composite in a shot; creates its mannequin 
      "floor point in meters (+X screen right, +Z toward the default camera), preset = starting pose (see pose_preset).",
      {"shot_id": SHOT, "asset_id": ASSET, "name": STR(), "pos": VEC(), "yaw": NUM(), "preset": STR(default="stand"),
       "source": SRC}, ["asset_id"], http=("POST", "/api/shots/{shot_id}/cast"))
-tool("cast_update", "Recast or rename a cast member, keeping its animation, cel layer and drawings: e.g. stage "
-     "with the base character, then swap in the composite (character + outfit) before drawing. `body` adjusts its mannequin.",
+tool("cast_update", "Recast or rename a cast member, keeping its animation, cel layer and drawings (stage with the base "
+     "character, swap in the composite before drawing). `body` adjusts its mannequin.",
      {"shot_id": SHOT, "cast_id": CAST, "asset_id": ASSET, "name": STR(),
       "body": OBJ("Merged into the member's body; null removes a key (schema: library_create body)"),
       "palette": OBJ("{skin, hair, body, accent} #rrggbb: merged, null resets"),
@@ -523,7 +523,7 @@ tool("pose_set", "Create or edit the pose key at `frame`. Angles interpolate per
      "replace=true). Start from pose_preset; check with render_guide. " + RIG,
      {"shot_id": SHOT, "cast_id": CAST_DOC, "frame": FRAME_DOC,
       "joints": OBJ("{joint: [x, y, z]} degrees (the joints: rig_info posable)"),
-      "root": OBJ("{pos: [x, y, z], yaw, pitch, roll}"), "expression": STR("Face for the drawing prompt, e.g. 'smiling'"),
+      "root": OBJ("{pos: [x, y, z], yaw, pitch, roll}"), "expression": STR("Face for the drawing prompt: 'smiling'"),
       "ease": EASE_DOC, "replace": BOOL("Drop the evaluated pose; keep only the joints you give"),
       "hands": OBJ("{l|r: shape or {shape, curl[5] 0..1, spread}}; shapes: " + ", ".join(rig.HAND_SHAPES))},
      ["frame"], http=("PUT", "/api/shots/{shot_id}/cast/{cast_id}/keys"), ren={"frame": "f"})
@@ -578,7 +578,7 @@ tool("camera_key_delete", "Delete a camera key (a camera keeps at least one). wh
 tool("object_add", "Place a layout block (box, cylinder, sphere) for floors, walls, furniture, landmarks; meters, +Y up, pos = "
      "base center, size [w, h, d].",
      {"shot_id": SHOT, **OBJ_FIELDS}, ["name"], http=("POST", "/api/shots/{shot_id}/objects"))
-tool("object_update", "Move, resize or recolor (color, emissive, opacity) a layout block (one that moves over time: object_key).",
+tool("object_update", "Move, resize or recolor (color, emissive, opacity) a layout block (moving ones: object_key).",
      {"shot_id": SHOT, "object_id": STR(), **OBJ_BARE},
      http=("PATCH", "/api/shots/{shot_id}/objects/{object_id}"))
 tool("object_fit", "Match a layout block to where the approved plate painted it: from render_frame give base = [[x, y], [x, y]] "
@@ -708,7 +708,8 @@ tool("scene_camera_key", "Key a scene camera at a scene frame.",
       "pos": VEC(), "target": VEC(), "fov": NUM(), "roll": NUM(), "ease": EASE,
       "look_at": OBJ("as camera3d_key"), "follow": OBJ("as camera3d_key")},
      ["scene_id", "camera_id", "f"], http=("PUT", "/api/scenes/{scene_id}/cameras/{camera_id}/keys"))
-tool("scene_cuts", "Set a scene's edit: [{camera_id, start, end}] scene frames in order; each cut is a shot.",
+tool("scene_cuts", "Set a scene's edit: [{camera_id, start, end, look?, lights?}] scene frames in order; each cut is a shot. A cut's look (over "
+     "the scene's) and lights (instead) are its own; omitted they stay, null clears.",
      {"scene_id": STR(), "cuts": ARR("Cuts", OBJ())}, ["scene_id", "cuts"],
      http=("PUT", "/api/scenes/{scene_id}/cuts"))
 tool("depth_order", "Stack cast and set-piece layers by camera depth at `frame` (farthest first).",
@@ -785,7 +786,7 @@ tool("job_redraw", "Queue another attempt with correction notes (the earlier res
 tool("job_cancel", "Cancel a job that has not finished (stops it if running).", JOBID, http=("POST", "/api/jobs/{job_id}/cancel"),
      post=lambda r, a: _job(r))
 tool("job_retry", "Retry a failed or cancelled job.", JOBID, http=("POST", "/api/jobs/{job_id}/retry"), post=lambda r, a: _job(r))
-tool("job_bump", "Move a waiting or queued job to the front of the queue (e.g. a plate others depend on).", JOBID, http=("POST", "/api/jobs/{job_id}/bump"), post=lambda r, a: _job(r))
+tool("job_bump", "Move a waiting or queued job to the front of the queue (a plate others depend on).", JOBID, http=("POST", "/api/jobs/{job_id}/bump"), post=lambda r, a: _job(r))
 
 # Tools: sound -------------------------------------------------------------------------------------------------------
 CUE = STR()  # cue_…, from audio_list or audio_cue_add
@@ -882,7 +883,7 @@ def _script_get(api, a):
 tool("script_get", "The screenplay (Fountain): summary (speaking roles with library character and voice, places), scenes with "
      "breakdown status, stale lines (was, now, what they made). scene=N lists its lines with ids, delivery and what each made; "
      "text=true adds the Fountain text; version=N an earlier one.",
-     {"project_id": STR("Default: this conversation's"), "scene": STR("Scene number as listed, e.g. 2 or 7A"), "text": BOOL(),
+     {"project_id": STR("Default: this conversation's"), "scene": STR("Scene number as listed: 2 or 7A"), "text": BOOL(),
       "version": INT()}, fn=_script_get, ro=True)
 tool("script_update", "Write the screenplay in Fountain (INT./EXT. headings, action, CHARACTER then (parenthetical) and dialogue, "
      "> transitions, [[notes]]). text replaces all, append adds at the end, find+replace changes one passage (must stand once). "
@@ -916,7 +917,7 @@ tool("render_guide", "SEE the pose guide for a frame (mannequin with a color per
      "cast_id) shows the drawing canvas exactly as the image worker gets it; layout=true only floor and blocks. Check "
      "before drawing.",
      {"shot_id": SHOT, "frame": FRAME, "cast_id": STR("Show only this cast member"),
-      "onion": ARR("Frames to ghost, e.g. neighboring keys", INT()), "layout": BOOL(), "cutout": BOOL(), "width": WIDTH_DOC},
+      "onion": ARR("Frames to ghost (neighboring keys)", INT()), "layout": BOOL(), "cutout": BOOL(), "width": WIDTH_DOC},
      ["shot_id"],
      fn=_render_guide, ro=True)
 tool("render_frame", "SEE the composite at a frame (animatic = fast preview, final = approved pixels only): judge timing, "

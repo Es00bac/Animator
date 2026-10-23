@@ -17,6 +17,25 @@ export function viewOf(cam, w, h, over = {}) {
   const { right, up, fwd } = cameraBasis(cam);
   return { E: cam.pos, right, up, fwd, w, h, focal: over.focal ?? (h / 2) / Math.tan(((cam.fov ?? 35) * Math.PI) / 360), cx: over.cx ?? w / 2, cy: over.cy ?? h / 2 };
 }
+// Where the characters are in a picture, for picking and for the frame of a gizmo: [{id, box: [x0, y0, x1, y1]}] in its pixels (box null when none of
+// one is in front of the lens).
+export function figureBoxes(V, figures, members) {
+  return figures.map((fg, i) => {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    const tri = fg.tri;
+    for (let o = 0; o < tri.length; o += 3) {
+      const dx = tri[o] - V.E[0], dy = tri[o + 1] - V.E[1], dz = tri[o + 2] - V.E[2];
+      const z = dx * V.fwd[0] + dy * V.fwd[1] + dz * V.fwd[2];
+      if (z <= NEAR) continue;
+      const k = V.focal / z, x = V.cx + (dx * V.right[0] + dy * V.right[1] + dz * V.right[2]) * k, y = V.cy - (dx * V.up[0] + dy * V.up[1] + dz * V.up[2]) * k;
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+    }
+    return { id: members[i].id, box: x1 >= x0 ? [x0, y0, x1, y1] : null };
+  });
+}
 const rayAt = (V, px, py) => {   // the unnormalized ray through pixel-space point (px, py): right * x + up * y + fwd, and its length
   const x = (px - V.cx) / V.focal, y = -(py - V.cy) / V.focal;
   return [[0, 1, 2].map((k) => V.right[k] * x + V.up[k] * y + V.fwd[k]), Math.sqrt(x * x + y * y + 1)];
@@ -132,11 +151,12 @@ function bloom(rgb, emap, w, h, amount) {
 }
 
 // The picture: {data: Uint8ClampedArray RGBA, width, height}. o: {castIds (null: every character), scene (false: the characters alone on transparency, blocks only hide
-// them), camera, view (focal, cx, cy), mouths {cast id: shape}, eyes {cast id: 'blink'}}.
+// them), camera, view (focal, cx, cy: the part of the camera's picture drawn), lightCam (the camera a shot without lights is lit from the side of; the Rig & staging
+// view's editor views look from elsewhere than the shot), mouths {cast id: shape}, eyes {cast id: 'blink'}, parts (an array that is given the characters' boxes: figureBoxes)}.
 export function renderLitCPU(rig, shot, f, w, h, o = {}) {
   const camd = o.camera || cameraAt(shot, f);
   const V = viewOf(camd, w, h, o.view || {});
-  const look = effectiveLook(shot), lights = lightsAt(shot, f, camd);
+  const look = effectiveLook(shot), lights = lightsAt(shot, f, o.lightCam || camd);
   const S = makeScene(look, lights, V.E, V.E[1] > 0.02, V.focal);
   const scene = o.scene !== false;
   const cast = shot.cast || [];
@@ -144,6 +164,7 @@ export function renderLitCPU(rig, shot, f, w, h, o = {}) {
   const objs = objectsAt(shot, f).map((ob) => ({ ob, b: buildBlock(ob, blockMatrix(ob)) }));
   const solid = objs.filter((x) => x.b.opacity >= 0.999).map((x) => x.b), glass = objs.filter((x) => x.b.opacity < 0.999);
   const figures = chosen.map((c) => buildFigure(rig, c, f, cast.indexOf(c), { mouth: o.mouths ? o.mouths[c.id] ?? null : null, blink: o.eyes ? o.eyes[c.id] === 'blink' : false }));
+  if (o.parts) o.parts.push(...figureBoxes(V, figures, chosen));
   const G = gather(solid, figures);
   const W2 = w * SS, H2 = h * SS, N2 = W2 * H2;
   const zb = new Float32Array(N2), tid = new Int32Array(N2).fill(-1), bb = new Float32Array(N2 * 2);

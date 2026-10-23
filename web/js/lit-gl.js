@@ -7,7 +7,7 @@ import { blockMatrix, cameraAt, objectsAt } from './rig3d.js';
 import { effectiveLook, lightsAt } from './lit-data.js';
 import { buildBlock, buildFigure, EYE_DIRS, MOUTH } from './lit-geom.js';
 import { C, MOUTHS, makeScene, lightCoef } from './lit-shade.js';
-import { viewOf } from './lit-cpu.js';
+import { figureBoxes, viewOf } from './lit-cpu.js';
 
 const NEAR = 0.05, FAR = 4000, MAXL = 8, MAXF = 12;
 const f2 = (x) => (Number.isInteger(x) ? `${x}.0` : String(x));
@@ -368,11 +368,11 @@ export function createLitGL() {
   };
   const bindTex = (unit, t, loc) => { gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t); gl.uniform1i(loc, unit); };
 
-  // The picture: draws into this object's canvas (w x h) and returns it. o: as lit-cpu renderLitCPU (castIds, scene, camera, view, mouths, eyes).
+  // The picture: draws into this object's canvas (w x h) and returns it. o: as lit-cpu renderLitCPU (castIds, scene, camera, view, lightCam, mouths, eyes, parts).
   function render(rig, shot, f, w, h, o = {}) {
     const camd = o.camera || cameraAt(shot, f);
     const V = viewOf(camd, w, h, o.view || {});
-    const look = effectiveLook(shot), lights = lightsAt(shot, f, camd);
+    const look = effectiveLook(shot), lights = lightsAt(shot, f, o.lightCam || camd);
     const S = makeScene(look, lights, V.E, V.E[1] > 0.02, V.focal);
     const scene = o.scene !== false;
     const cast = shot.cast || [];
@@ -380,6 +380,7 @@ export function createLitGL() {
     const objs = objectsAt(shot, f).map((ob) => buildBlock(ob, blockMatrix(ob)));
     const solid = objs.filter((b) => b.opacity >= 0.999), glass = objs.filter((b) => b.opacity < 0.999);
     const figures = chosen.map((c) => buildFigure(rig, c, f, cast.indexOf(c), { mouth: o.mouths ? o.mouths[c.id] ?? null : null, blink: o.eyes ? o.eyes[c.id] === 'blink' : false }));
+    if (o.parts) o.parts.push(...figureBoxes(V, figures, chosen));
     // materials: a row of 4 RGBA32F texels per block and per figure material
     const rows = [], mine = new Set(chosen.map((c) => c.id));
     const blockRow = (b) => { rows.push([...b.color, b.emissive, b.spec, 0, 0, 0, 0, 0, 0, 0, b.round ? 1 : 0, 0, b.opacity, 0]); return rows.length - 1; };

@@ -12,7 +12,7 @@ to the scene (shifted back into scene frames), the shot's own fields to the shot
 
 import copy
 
-from . import model
+from . import lit, model
 from .store import new_id
 
 SCENE_FIELDS = ("cast", "objects", "lights", "environment_id", "audio", "look")   # (look: docs/design.md "Lit look")
@@ -90,6 +90,12 @@ def link(shot: dict) -> dict | None:
     return shot.get("scene") if shot else None
 
 
+def cut_of(scene: dict, ln: dict) -> dict | None:
+    """The cut a linked shot is: the one with the shot's camera and first frame (a shot is tied to both)."""
+    start = int(ln.get("start") or 0)
+    return next((c for c in scene.get("cuts") or [] if c.get("camera_id") == ln.get("camera_id") and int(c.get("start", -1)) == start), None)
+
+
 def resolve(store, shot: dict | None) -> dict | None:
     """The shot with its scene's action, in shot frames (a deep copy for linked shots; the shot itself otherwise)."""
     ln = link(shot)
@@ -110,9 +116,11 @@ def resolve(store, shot: dict | None) -> dict | None:
         m["layer_id"] = layers.get(m["id"])
         out["cast"].append(m)
     out["objects"] = _shift_objects(copy.deepcopy(sc.get("objects") or []), -start)   # (keys and holds are in frames)
-    out["lights"] = _shift_lights(copy.deepcopy(sc.get("lights") or []), -start)
-    if sc.get("look"):
-        out["look"] = copy.deepcopy(sc["look"])
+    cut = cut_of(sc, ln) or {}   # (a cut may have a light rig and look of its own: spotlights, flashes; docs/design.md "Lit look")
+    out["lights"] = _shift_lights(copy.deepcopy(cut.get("lights") or sc.get("lights") or []), -start)
+    look = lit.over_look(sc.get("look"), cut.get("look"))
+    if look:
+        out["look"] = copy.deepcopy(look)
     else:
         out.pop("look", None)
     out["audio"] = _shift_cues(copy.deepcopy(sc.get("audio") or []), -start)  # every cue, even before or after this shot
@@ -147,8 +155,18 @@ def split(store, view: dict) -> dict:
         cast.append(m)
     sc["cast"] = cast
     sc["objects"] = _shift_objects(copy.deepcopy(view.get("objects") or []), start)
-    sc["lights"] = _shift_lights(copy.deepcopy(view.get("lights") or []), start)
-    if view.get("look"):
+    cut = cut_of(sc, ln) or {}   # (what a cut with a rig or a look of its own shows is written back to the cut, the rest to the scene)
+    if cut.get("lights"):
+        cut["lights"] = _shift_lights(copy.deepcopy(view.get("lights") or []), start)
+    else:
+        sc["lights"] = _shift_lights(copy.deepcopy(view.get("lights") or []), start)
+    if cut.get("look"):
+        over = lit.diff_look(sc.get("look"), view.get("look"))
+        if over:
+            cut["look"] = over
+        else:
+            cut.pop("look")
+    elif view.get("look"):
         sc["look"] = copy.deepcopy(view["look"])
     else:
         sc.pop("look", None)
@@ -196,9 +214,11 @@ def shots_of(store, scene_id: str) -> list:
 
 
 def normalize_cuts(cuts: list, scene: dict) -> list:
-    """The scene's edit as stored: [{camera_id, start, end}] in order of time, each inside the scene, none overlapping.
-    Raises ValueError (with a sentence for the person) when it is not a usable edit."""
+    """The scene's edit as stored: [{camera_id, start, end}] in order of time, each inside the scene, none overlapping, each with
+    the `look` and `lights` of its own when it has them (a cut that leaves them out keeps those of the cut that had its camera and
+    first frame; null takes them off). Raises ValueError (with a sentence for the person) when it is not a usable edit."""
     cams = {c["id"] for c in scene.get("cameras") or []}
+    had = {(c.get("camera_id"), int(c.get("start", -1))): c for c in scene.get("cuts") or []}
     out = []
     for c in cuts or []:
         a, b = int(c["start"]), int(c["end"])
@@ -206,7 +226,13 @@ def normalize_cuts(cuts: list, scene: dict) -> list:
             raise ValueError(f"no camera {c['camera_id']} in this scene")
         if not 0 <= a < b <= scene["duration"]:
             raise ValueError(f"a cut must lie within the scene's 0..{scene['duration']} frames")
-        out.append({"camera_id": c["camera_id"], "start": a, "end": b})
+        cut = {"camera_id": c["camera_id"], "start": a, "end": b}
+        before = had.get((c["camera_id"], a)) or {}
+        for key, check in (("look", lit.check_cut_look), ("lights", lit.check_cut_lights)):
+            v = check(c[key]) if key in c else before.get(key)
+            if v:
+                cut[key] = v
+        out.append(cut)
     if not out:
         raise ValueError("a scene needs at least one cut")
     out.sort(key=lambda c: c["start"])

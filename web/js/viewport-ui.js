@@ -17,6 +17,7 @@ const ICONS = {
   trash: '<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/>',
   joints: '<circle cx="4" cy="12" r="1.6"/><circle cx="8" cy="4" r="1.6"/><circle cx="12.2" cy="11" r="1.6"/><path d="M4.8 10.7l2.5-5.1M8.7 5.3l2.8 4.5"/>',
   path: '<path d="M2.5 12c3-1 2-6 5-6s2 5 6 3" stroke-dasharray="1.6 2"/><circle cx="13" cy="9" r="1.2" fill="currentColor" stroke="none"/>',
+  lit: '<circle cx="8" cy="8" r="2.6"/><path d="M8 1.6v2M8 12.4v2M1.6 8h2M12.4 8h2M3.5 3.5l1.4 1.4M11.1 11.1l1.4 1.4M12.5 3.5l-1.4 1.4M4.9 11.1l-1.4 1.4"/>',
   fit: '<path d="M3 6V3h3M10 3h3v3M13 10v3h-3M6 13H3v-3"/>',
   key: '<path d="M8 2.5l4.5 5.5L8 13.5 3.5 8z" fill="currentColor"/>',
   reset: '<path d="M3 8a5 5 0 1 0 1.6-3.6M3 2.6v2.7h2.7"/>',

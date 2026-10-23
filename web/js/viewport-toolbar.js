@@ -26,6 +26,10 @@ export function buildToolbar(S, H) {
   const orbitGroup = el('div', { class: 'rg-seg' }, orbitBtns, fit, cam);
   const SET_TITLE = 'Make the shot camera look exactly as this view does, as a camera key at the current frame (the lens is kept)';
   const setCam = button('Set camera from view', { ico: 'setcam', cls: 'primary', title: SET_TITLE, onclick: () => H.setCameraFromView() });
+  // Lit or Plain: the staged scene in color and light, as the Composite's animatic draws it (the shot's look, lights, block colors, the characters' palettes), or the grey drawing.
+  const bLit = button('Lit', { ico: 'lit', cls: 'seg', title: 'Lit: draw the scene in color and light, as the Composite’s animatic does: the shot’s look (sky, fog, glow), its lights, the blocks’ colors and the characters’ palettes. A shot with none of them is lit by a default key, fill and rim light. The same choice applies to the Composite. Needs WebGL2', onclick: () => H.setLook(true) });
+  const bPlain = button('Plain', { cls: 'seg', title: 'Plain: the grey drawing of the floor, the blocks and the mannequins, with nothing lit', onclick: () => H.setLook(false) });
+  const looks = el('div', { class: 'rg-seg', title: 'How the scene is drawn here and in the Composite’s animatic' }, bLit, bPlain);
   const guides = button('Guides', { ico: 'guides', cls: 'toggle', title: 'Rule-of-thirds lines and the action-safe and title-safe areas over the shot camera’s picture', onclick: () => H.toggle('guides') });
 
   const motionBtn = button('Motion tools', { ico: 'footsteps', cls: 'toggle', title: 'Stage movement by clicking in the 3D view: walk or run along a path, turn, sit, jump. The tools are in the inspector; click again, or press Esc, to leave a tool', onclick: () => (H.motion.tool ? H.motion.setTool(null) : H.motion.setTool('walk')) });
@@ -42,7 +46,7 @@ export function buildToolbar(S, H) {
   const guide = button('Pose guide', { ico: 'guide', title: 'Open the picture the drawing model receives for this frame, rendered by the studio', onclick: () => H.showGuide() });
   const insp = button('Inspector', { ico: 'panel', cls: 'toggle', title: 'Show or hide the side inspector', onclick: () => H.toggleInspector() });
 
-  const root = el('div', { class: 'rg-toolbar' }, views, camPick, bLook, bAdd, orbitGroup, setCam, guides, motionBtn, onion, el('div', { class: 'rg-seg' }, joints, paths), legend, el('span', { class: 'rg-spacer' }), guide, insp);
+  const root = el('div', { class: 'rg-toolbar' }, views, camPick, bLook, bAdd, orbitGroup, setCam, looks, guides, motionBtn, onion, el('div', { class: 'rg-seg' }, joints, paths), legend, el('span', { class: 'rg-spacer' }), guide, insp);
   let camSig = '';
   return {
     el: root,
@@ -66,6 +70,7 @@ export function buildToolbar(S, H) {
       setCam.title = picked ? `Make ${picked.name} look exactly as this view does, as a camera key at the current frame (its lens is kept)` : SET_TITLE;
       orbitGroup.hidden = look; setCam.hidden = look; guides.hidden = !look;
       guides.classList.toggle('on', S.guides);
+      bLit.classList.toggle('on', H.lit); bPlain.classList.toggle('on', !H.lit);
       motionBtn.classList.toggle('on', !!H.motion?.tool);
       onionBtn.classList.toggle('on', S.onion.on);
       onionSel.value = S.onion.mode === 'keys' ? 'keys' : String(S.onion.n);

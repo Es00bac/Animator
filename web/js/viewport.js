@@ -4,7 +4,8 @@
 // viewport-camera.js). "Look through camera" shows exactly what the shot camera sees at this frame, masked to the shot's frame.
 // "Set camera from view" turns the editor view into a camera key. Math and mannequin drawing come from rig3d.js.
 import { el } from './ui.js';
-import { cameraAt, cameraBasis, drawMannequins, evaluatePose, isAnimated, loadRig, objectsAt, project, rigDef, solve } from './rig3d.js';
+import { cameraAt, cameraBasis, drawMannequins, evaluatePose, focalPx, isAnimated, loadRig, objectsAt, project, rigDef, solve } from './rig3d.js';
+import { chooseLook, createLitPictures, litNow, lookChoice } from './lit-view.js';
 import { mouthsAt } from './sound-math.js';
 import { eyesAt } from './faces.js';
 import { createActions } from './viewport-actions.js';
@@ -68,6 +69,18 @@ export async function mount(container, ctx) {
   let lastView = null, drag = null, raf = 0, flyRaf = 0, flyT = 0, shotId = null, sceneId = null, needsFit = false, hudKey = '', narrowChecked = false, pointerOver = false;
   const g = canvas.getContext('2d');
 
+  // Lit or Plain (lit-view.js): the staged scene in color and light, as the Composite's animatic draws it, by WebGL2. Without it the view stays plain.
+  const pictures = createLitPictures({ backend: 'gl' });
+  const litSetting = () => ctx.state.overview?.settings?.animatic_look ?? null;
+  const litWanted = () => !!ctx.state.shot && litNow(ctx.state.shot, litSetting());
+  let litWarned = false;
+  const litActive = () => {
+    if (!litWanted()) return false;
+    if (pictures.can(false) && pictures.backend() === 'gl') return true;
+    if (!litWarned) { litWarned = true; ctx.toast('The lit view needs WebGL2, which this browser does not offer: the Rig & staging view stays plain', 'warn', 6000); }
+    return false;
+  };
+
   // Host interface for the inspector and toolbar ---------------------------------------------------
   const H = {
     ctx, act,
@@ -76,6 +89,8 @@ export async function mount(container, ctx) {
     get frame() { return ctx.state.frame; },
     get member() { return selectedMember(); },
     get view() { return S.view; },
+    get lit() { return litActive(); },   // the scene is drawn lit now
+    setLook(wantLit) { if (ctx.state.shot) chooseLook(ctx.state.shot, litSetting(), wantLit); },
     get joint() { return S.joint; },
     get object() { return S.object; },
     selectedObject: () => (camShot()?.objects || []).find((o) => o.id === S.object) || null,
@@ -242,7 +257,7 @@ export async function mount(container, ctx) {
 
     g.save();
     g.setTransform(dpr * V.s, 0, 0, dpr * V.s, dpr * V.tx, dpr * V.ty);
-    const world = drawWorld(V, T, shot, scene, sel, f);
+    const world = drawWorld(V, T, shot, scene, sel, f, litActive());
     g.restore();
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     if (V.kind === 'shot') {
@@ -282,18 +297,56 @@ export async function mount(container, ctx) {
   }
   const hexCss = (hex) => { const c = hexRgb(hex).map((v) => Math.round(v * 0.55)); return `rgb(${c[0]},${c[1]},${c[2]})`; };
 
-  function drawWorld(V, T, shot, scene, sel, f) {
+  // The lit picture of the scene for the whole canvas, as the view V sees it (the camera's picture, the part of it the canvas shows): null when it cannot be had.
+  function litPicture(V, shot, f) {
+    const dpr = size.dpr, lightCam = V.kind === 'editor' ? H.effectiveCamera() : V.cam;   // (a shot without lights is lit from the shot camera's side, not from where you look)
+    const view = { focal: focalPx(V.cam, V.H) * V.s * dpr, cx: (V.tx + (V.W * V.s) / 2) * dpr, cy: (V.ty + (V.H * V.s) / 2) * dpr };
+    return pictures.get(rig, shot, f, Math.round(size.w * dpr), Math.round(size.h * dpr), { camera: V.cam, view, lightCam, mouths: mouthsAt(shot, f), eyes: eyesAt(shot, f), playing: ctx.state.playing });
+  }
+  // A 1 x 1 canvas with the transform of the view: what the lit picture stands in for is still drawn there, to know where it is (for picking).
+  let dry = null;
+  function dryContext(V) {
+    dry = dry || document.createElement('canvas').getContext('2d');
+    dry.canvas.width = dry.canvas.height = 1;
+    dry.setTransform(size.dpr * V.s, 0, 0, size.dpr * V.s, size.dpr * V.tx, size.dpr * V.ty);
+    return dry;
+  }
+  // The glow of the selected character in a lit view: the ring of the plain halo outside the character, since the figure is in the picture.
+  let haloCanvas = null;
+  function litHalo(V, shot, sel, f, px) {
+    haloCanvas = haloCanvas || document.createElement('canvas');
+    if (haloCanvas.width !== canvas.width || haloCanvas.height !== canvas.height) { haloCanvas.width = canvas.width; haloCanvas.height = canvas.height; }
+    const og = haloCanvas.getContext('2d');
+    og.setTransform(1, 0, 0, 1, 0, 0); og.clearRect(0, 0, haloCanvas.width, haloCanvas.height);
+    og.setTransform(size.dpr * V.s, 0, 0, size.dpr * V.s, size.dpr * V.tx, size.dpr * V.ty);
+    drawHalo(og, V, rig, sel, evaluatePose(sel.keys, f), { color: 'rgba(255,196,0,.55)', grow: 9 * px });
+    og.globalCompositeOperation = 'destination-out';
+    drawMannequins(og, rig, shot, f, [sel.id], V.W, V.H, { camera: V.cam });
+    og.globalCompositeOperation = 'source-over';
+    g.save(); g.setTransform(1, 0, 0, 1, 0, 0); g.drawImage(haloCanvas, 0, 0); g.restore();
+  }
+
+  function drawWorld(V, T, shot, scene, sel, f, lit = false) {
     const px = 1 / V.s;
     const isShot = V.kind === 'shot';
     const dark = !isShot && T.dark;
+    // Lit: the picture of the scene in color and light stands in for the floor, the shadows, the blocks and the characters (what it stands in for is walked through on
+    // a canvas nothing shows of, for what can be picked); everything that is not the scene itself is drawn over it as before.
+    const pic = lit ? litPicture(V, shot, f) : null;
+    const paint = pic ? dryContext(V) : g;
+    if (pic) { g.save(); g.setTransform(1, 0, 0, 1, 0, 0); g.drawImage(pic.canvas, 0, 0, canvas.width, canvas.height); g.restore(); }
     // Floor: tone toward the horizon, then the 0.5 m grid (the same look as the pose guide).
     const area = { x0: -V.tx / V.s - 4, x1: (size.w - V.tx) / V.s + 4, y0: -V.ty / V.s - 4, y1: (size.h - V.ty) / V.s + 4 };
-    drawFloorTone(g, V, { ...area, near: isShot ? [242, 241, 238] : T.floorNear, far: isShot ? [228, 227, 223] : T.floorFar });
-    // The editor views' grid follows the camera (whole meters), so it never ends under a view that has flown away from the origin.
-    drawFloor(g, V, { extent: 12, px, fade: isShot ? 34 : 40, rgb: dark ? [255, 255, 255] : [0, 0, 0], aMinor: dark ? 0.08 : 0.1, aMajor: dark ? 0.16 : 0.2, axes: !isShot, axisExtent: 24, axisX: 'rgba(217,72,59,.7)', axisZ: 'rgba(59,123,217,.7)',
-      center: isShot ? [0, 0] : [Math.round(V.cam.pos[0]), Math.round(V.cam.pos[2])] });
-    // Things lying on the floor first (shadows, the walked path), so blocks can stand over them.
-    for (const c of shot.cast) drawShadow(g, V, rig, c, evaluatePose(c.keys, f), { shadow: 'rgba(0,0,0,.15)' });
+    if (pic) {   // (the lit floor has its own grid: only the colored axes of the editor views are kept)
+      if (!isShot) drawFloor(g, V, { extent: 0.5, px, fade: 40, rgb: [0, 0, 0], aMinor: 0, aMajor: 0, axes: true, axisExtent: 24, axisX: 'rgba(217,72,59,.7)', axisZ: 'rgba(59,123,217,.7)', center: [0, 0] });
+    } else {
+      drawFloorTone(g, V, { ...area, near: isShot ? [242, 241, 238] : T.floorNear, far: isShot ? [228, 227, 223] : T.floorFar });
+      // The editor views' grid follows the camera (whole meters), so it never ends under a view that has flown away from the origin.
+      drawFloor(g, V, { extent: 12, px, fade: isShot ? 34 : 40, rgb: dark ? [255, 255, 255] : [0, 0, 0], aMinor: dark ? 0.08 : 0.1, aMajor: dark ? 0.16 : 0.2, axes: !isShot, axisExtent: 24, axisX: 'rgba(217,72,59,.7)', axisZ: 'rgba(59,123,217,.7)',
+        center: isShot ? [0, 0] : [Math.round(V.cam.pos[0]), Math.round(V.cam.pos[2])] });
+      // Things lying on the floor first (shadows, the walked path), so blocks can stand over them.
+      for (const c of shot.cast) drawShadow(g, V, rig, c, evaluatePose(c.keys, f), { shadow: 'rgba(0,0,0,.15)' });
+    }
     if (S.paths && sel) drawMotionPath(g, V, sel, shot, { px, color: alpha(T, 0.8) });
     H.motion.drawUnder(g, V, T, px);   // the path being laid, the planned footsteps, the facing arrow, the seat, the landing
     // The cameras, in the editor views only (looking through one, it is the view): the floor each covers and the path it travels. A shot
@@ -319,14 +372,21 @@ export async function mount(container, ctx) {
     }
     const ordered = sortBlocks(V, objectsAt(shot, f));
     const bo = { px, accent: T.accent, selectedId: S.object };
-    const blocks = drawBlocks(g, V, ordered, bo);
+    const blocks = drawBlocks(paint, V, ordered, bo);
+    if (pic && S.object) {   // (the picked block's dashed outline, which the blocks draw for themselves)
+      const picked = blocks.find((b) => b.id === S.object);
+      if (picked) {
+        g.save(); g.beginPath(); picked.poly.forEach((p, i) => (i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1]))); g.closePath();
+        g.strokeStyle = T.accent; g.lineWidth = 2.2 * px; g.lineJoin = 'round'; g.setLineDash([6 * px, 3 * px]); g.stroke(); g.restore();
+      }
+    }
     for (const { cam, o } of cams) drawConeWash(g, V, cam, o);   // what the shot camera sees, under the figures
-    const occlude = blockOccluders(V, ordered, (gg, ob) => drawBlock(gg, V, ob, bo), 3 * px);
-    if (sel) drawHalo(g, V, rig, sel, evaluatePose(sel.keys, f), { color: 'rgba(255,196,0,.5)', grow: 9 * px });
+    const occlude = pic ? null : blockOccluders(V, ordered, (gg, ob) => drawBlock(gg, V, ob, bo), 3 * px);   // (the lit picture has the blocks in front of the figures)
+    if (sel) { if (pic) litHalo(V, shot, sel, f, px); else drawHalo(g, V, rig, sel, evaluatePose(sel.keys, f), { color: 'rgba(255,196,0,.5)', grow: 9 * px }); }
     const ghosts = S.onion.on && sel ? onionFrames(sel, f, S.onion.mode, S.onion.n, shot.duration) : [];
     const edge = Math.max(1, 1.1 * px);
     for (const o of ghosts) drawMannequins(g, rig, shot, o.f, [sel.id], V.W, V.H, { camera: V.cam, ghost: true, alpha: 0.3, outline: edge, interleave: occlude });
-    const drawn = drawMannequins(g, rig, shot, f, null, V.W, V.H, { camera: V.cam, outline: edge, interleave: occlude, mouths: mouthsAt(shot, f), eyes: eyesAt(shot, f) });
+    const drawn = drawMannequins(paint, rig, shot, f, null, V.W, V.H, { camera: V.cam, outline: edge, interleave: occlude, mouths: mouthsAt(shot, f), eyes: eyesAt(shot, f) });
     const cones = cams.map(({ c, cam, o }) => ({ c, cam, ...drawCone(g, V, cam, o) }));
     return { blocks, drawn, ghosts, cones };
   }
@@ -800,7 +860,8 @@ export async function mount(container, ctx) {
     schedule();
   });
   ctx.on('scene', () => { sceneBox = undefined; pathCache.clear(); hudKey = ''; toolbar.sync(); schedule(); });
-  ctx.on('overview', schedule);
+  ctx.on('overview', () => { toolbar.sync(); schedule(); });   // (the studio's setting animatic_look may have changed)
+  lookChoice.on(() => { toolbar.sync(); schedule(); });   // (the Composite's Lit and Plain are this choice too)
   ctx.on('tab', (e) => {
     if (e.area !== 'center') return;
     if (e.tab === 'rig') requestAnimationFrame(() => { resize(); changed(); });
@@ -845,6 +906,7 @@ export async function mount(container, ctx) {
     for (const v of ['orbit', 'fly']) if (v in o) { S.view = S.nav = v; store.set('view', v); store.set('nav', v); }
     if ('shotview' in o || 'look' in o) { S.view = 'shot'; store.set('view', 'shot'); }
     if ('guides' in o) { S.guides = true; store.set('guides', true); }
+    if (o.lit) lookChoice.set(o.lit);   // lit=lit|plain|auto
     if (o.az) S.orbit.az = +o.az;
     if (o.el) S.orbit.el = +o.el;
     if (o.dist) S.orbit.dist = +o.dist;

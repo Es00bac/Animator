@@ -24,6 +24,9 @@
 //  * a flash tints the layer's own pixels (alpha kept) before the layer is composited; several flashes stack.
 //  * vector layers are flattened as a group, then composited with opacity and blend like any layer.
 //  * shake with no start/end runs for the whole shot.
+//
+// opts.lit (animatic only, with opts.rig) draws the layout and the mannequin stand-ins lit instead of grey (docs/design.md "Lit look"): compositor-lit.js
+// says which picture holds what (compose.lit_plan), lit-view.js makes the pictures (WebGL2, or the software twin without it). The rig overlay stays grey.
 import { track, keyed, exposure, drawMannequins, cameraAt, objectsAt, rigDef, isFacePart } from './rig3d.js';
 import { mouthsAt } from './sound-math.js';
 import { eyesAt, baseLayer } from './faces.js';
@@ -34,6 +37,8 @@ import { platePlan, carryMatrix, faceStand, plateOrder, isStale } from './compos
 import { createPlateRenderer, MAX_SAMPLES } from './compositor-gl.js';
 import { blockMask, matteBlocks, coverPlacement, maskCanvas, maskRect } from './compositor-matte.js';
 import { recordPlacement, refit } from './compositor-hit.js';
+import { litPlan } from './compositor-lit.js';
+import { createLitPictures } from './lit-view.js';
 
 const TAU = Math.PI * 2;
 const rad = (d) => (d * Math.PI) / 180;
@@ -170,9 +175,10 @@ function staging(shot) {
 }
 
 // ---- The compositor -------------------------------------------------------------------------------------
-// options.webgl = false draws camera-mapped plates on the CPU (what happens without WebGL), for testing.
+// options.webgl = false draws camera-mapped plates on the CPU (what happens without WebGL), for testing; options.lit = 'cpu' draws the lit animatic in software.
 export function createCompositor(options = {}) {
   const plates = createPlateRenderer({ webgl: options.webgl !== false });
+  const pictures = createLitPictures({ backend: options.lit });   // the lit animatic's pictures (opts.lit)
   const cache = new Map();    // url -> {img, state: loading|ready|error}
   const subs = new Set();
   const canvases = {};        // reusable offscreen canvases by slot
@@ -247,8 +253,9 @@ export function createCompositor(options = {}) {
   const frameDrawn = (env, tag, paint) => ({ ready: true, tag, w: env.W, h: env.H, fit: 1, paint });
   const waiting = (e, frame = null) => ({ ready: false, tag: e.state === 'error' ? 'missing' : 'loading', pending: e.state === 'loading', frame });
 
-  // The layout guide at the shot frame's own size (the staging camera describes the shot frame).
-  function layoutSource(env) {
+  // The layout guide at the shot frame's own size (the staging camera describes the shot frame): the lit scene, or the grey guide.
+  const layoutSource = (env) => (env.lit ? litLayoutSource(env) : plainLayoutSource(env));
+  function plainLayoutSource(env) {
     const { shot, f, W, H } = env;
     const size = [Math.round(W), Math.round(H)];
     const url = layoutUrl(shot, f, size), e = load(url);
@@ -268,8 +275,50 @@ export function createCompositor(options = {}) {
     return full(c, 'grid');
   }
 
-  // The mannequin where the drawing will go: drawn straight into the shot frame through the staging camera.
+  // ---- The lit animatic: the pictures (lit-view.js) of what compositor-lit.js says each layer stands in for --------------------------------------
+  const litOptions = (env, extra) => ({ mouths: mouthsAt(env.shot, env.f), eyes: eyesAt(env.shot, env.f), playing: !!env.opts.playing, ...extra });
+  const litParts = (pic, W, H) => pic.parts.filter((p) => p.box).map((p) => ({ id: p.id, box: [p.box[0] * W / pic.w, p.box[1] * H / pic.h, p.box[2] * W / pic.w, p.box[3] * H / pic.h] }));
+  // The 3D scene lit: sky, floor, blocks, and the characters standing in it when the plan is unified.
+  function litLayoutPicture(env) {
+    const [w, h] = plateSize(env);
+    return pictures.get(env.rig, env.shot, env.f, w, h, litOptions(env, { castIds: env.lit.unified ? [...env.lit.standing] : [], scene: true }));
+  }
+  function litLayoutSource(env) {
+    const { W, H } = env;
+    const src = frameDrawn(env, 'layout', (c) => { const pic = litLayoutPicture(env); if (pic) c.drawImage(pic.canvas, 0, 0, W, H); });
+    src.lit = true;
+    if (env.lit.unified) src.shows = [...env.lit.standing];   // (the rig overlay leaves these out: they are in the picture)
+    return src;
+  }
+  // The characters lit, alone on transparency, hidden by the blocks in front of them (castIds: null is all of them).
+  function litStandIn(env, castIds) {
+    const { shot, f, W, H } = env, [w, h] = plateSize(env);
+    const src = frameDrawn(env, 'standin', (c) => {
+      const pic = pictures.get(env.rig, shot, f, w, h, litOptions(env, { castIds, scene: false }));
+      if (!pic) { src.parts = drawWithHeld(c, env.rig, shot, f, castIds, W, H, { mouths: mouthsAt(shot, f), eyes: eyesAt(shot, f) }); return; }   // (none can be had now: the grey mannequin)
+      c.drawImage(pic.canvas, 0, 0, W, H);
+      src.parts = litParts(pic, W, H);
+    });
+    src.lit = true;
+    return src;
+  }
+  // A character that stands in the unified layout picture: its layer paints nothing (the picture under it has the character), but is there to click and move.
+  function litCover(env, id) {
+    const { shot, f, W, H } = env, layout = litLayoutPicture(env);
+    if (!layout) return null;
+    const [w, h] = plateSize(env);
+    const src = frameDrawn(env, 'standin', (c) => {   // (to see where it has pixels: a click probes it)
+      const pic = pictures.get(env.rig, shot, f, w, h, litOptions(env, { castIds: [id], scene: false }));
+      if (pic) c.drawImage(pic.canvas, 0, 0, W, H);
+    });
+    src.lit = true; src.hitOnly = true;
+    src.parts = litParts(layout, W, H).filter((p) => p.id === id);
+    return src;
+  }
+
+  // The mannequin where the drawing will go: drawn straight into the shot frame through the staging camera (lit, when the animatic is).
   function standIn(env, castIds) {
+    if (env.lit) return env.lit.unified ? (castIds && castIds.length === 1 ? litCover(env, castIds[0]) : null) : litStandIn(env, castIds);
     const { f, shot, W, H } = env;
     const src = frameDrawn(env, 'standin', (c) => { src.parts = drawWithHeld(c, env.rig, shot, f, castIds, W, H, { mouths: mouthsAt(shot, f), eyes: eyesAt(shot, f) }); });
     return src;
@@ -540,7 +589,7 @@ export function createCompositor(options = {}) {
     const alpha = clamp01((layer.opacity ?? 1) * v.opacity);
     if (env.opts.onion && env.opts.onion.layerId === layer.id && layer.kind === 'cel' && alpha > 0) { flushPlates(env); drawOnion(env, layer, v, shake); }
     const src = resolve(env, layer);
-    const entry = { id: layer.id, name: layer.name, kind: layer.kind, source: src ? src.tag : 'none', frame: src?.frame ?? null, carried: !!src?.carry, candidate: src?.candidate ?? null };
+    const entry = { id: layer.id, name: layer.name, kind: layer.kind, source: src ? src.tag : 'none', frame: src?.frame ?? null, carried: !!src?.carry, candidate: src?.candidate ?? null, lit: !!src?.lit };
     report.layers.push(entry);
     if (!src) return;
     if (src.pending) report.pending++;
@@ -553,6 +602,8 @@ export function createCompositor(options = {}) {
     }
     recordPlacement(entry, { layer, src, M, outer: mul(T(shake[0], shake[1]), cameraMatrix(W, H, cam, layer.parallax)), v, W, H, f, alpha });
     if (alpha <= 0 || src.blank) return;
+    if (src.shows) for (const id of src.shows) env.standCast.add(id);
+    if (src.hitOnly) { if (src.parts) refit(entry, src.parts); return; }   // (its pixels are in the picture of the layer under it)
     if (src.tag === 'standin') env.standCast.add(layer.kind === 'guide' ? '*' : layer.cast_id);   // the rig overlay can skip it
     const op = BLEND[layer.blend] || 'source-over';
     const flashes = flashOverlays(layer, f);
@@ -639,8 +690,17 @@ export function createCompositor(options = {}) {
     const env = {
       g, W, H, f, shot, fps: shot.fps || 24, sc, base, report, opts, rig: opts.rig,
       mode: opts.mode === 'final' ? 'final' : 'animatic', cam: cameraValues(shot, f), index: drawingIndex(opts.drawings),
-      smoothing: opts.smoothing || 'high', standCast: new Set(), camAt: staging(shot),
+      smoothing: opts.smoothing || 'high', standCast: new Set(), camAt: staging(shot), lit: null,
     };
+    if (opts.lit && env.mode === 'animatic' && env.rig && pictures.can(opts.playing)) {   // the animatic is lit: what each picture holds
+      try {
+        const staleOf = (layer, shown) => {
+          const member = (shot.cast || []).find((c) => c.id === layer.cast_id);
+          try { return isStale(env.rig, shot, member, layer, shown, f, W, H); } catch (e) { console.warn('stale', layer.id, e); return false; }
+        };
+        env.lit = litPlan(shot, f, { frames: (l) => env.index.get(l.id)?.frames || [], stale: staleOf });
+      } catch (e) { console.warn('lit plan', e); }
+    }
     for (const layer of plateOrder(shot.layers || [], f, shot, opts.rig)) {   // bottom plates painted for this frame are drawn last of their run
       if (layer.visible === false) continue;
       try { drawLayer(env, layer); } catch (e) { console.error('layer', layer.id, e); }
@@ -671,6 +731,7 @@ export function createCompositor(options = {}) {
   return {
     render, preload, load,
     onLoad(fn) { subs.add(fn); return () => subs.delete(fn); },
-    clear() { cache.clear(); grids.clear(); lastLayout.clear(); plates.clear(); },
+    clear() { cache.clear(); grids.clear(); lastLayout.clear(); plates.clear(); pictures.clear(); },
+    pictures,   // the lit animatic's pictures (lit-view.js), for the Rig & staging view to share
   };
 }
