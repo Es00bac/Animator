@@ -1,7 +1,7 @@
-// Face layers in the interface (docs/design.md "Face layers"): the eyes and the mouth of a character are small drawings on cels of their
-// own over its held head. The geometry (where a part sits on the head, how a drawing is carried from one frame to another) is in
-// rig3d.js (faceAt, faceSimilarity) and compositor-plate.js (faceGlue, faceStand); this file holds the words, the blinks the mannequin
-// shows and which layers belong together. No DOM here. animator/faces.py is the studio's side of the same rules.
+// Face layers in the interface (docs/design.md "Face layers"): the eyes and the mouth of a character are drawings on cels of their own over
+// its held head, each cut from the head drawing it sits on (a region edit of it). Where one is shown, and on which head drawing, is in
+// rig3d.js (faceAt) and compositor-plate.js (faceStand); this file holds the words, the blinks the mannequin shows and which layers
+// belong together. No DOM here. animator/faces.py is the studio's side of the same rules.
 
 export const PART_ORDER = ['body', 'head', 'eyes', 'mouth'];
 export const PART_NAME = { body: 'Body', head: 'Head', eyes: 'Eyes', mouth: 'Mouth' };
@@ -28,7 +28,7 @@ export function memberLayers(shot, castId) {
 }
 // The parts a member has split off: a Set of 'body', 'head', 'eyes', 'mouth'.
 export const partsOf = (shot, castId) => new Set(memberLayers(shot, castId).map((l) => l.part).filter(Boolean));
-// The layer a face part is laid on and glued to (faces.base_layer): its character's head layer, else its whole-figure layer; null when
+// The layer a face part is cut from (faces.base_layer): its character's head layer, else its whole-figure layer; null when
 // it has neither.
 export function baseLayer(shot, layer) {
   const mine = memberLayers(shot, layer?.cast_id).filter((l) => l.id !== layer.id);
@@ -43,8 +43,8 @@ export function baseLayer(shot, layer) {
 export const PART_HINT = {
   body: 'The body without the head. It holds while the head and the face are redrawn.',
   head: 'The head with hair and neck, over the body. It holds while only the eyes and the mouth change.',
-  eyes: 'The eyes and brows, a small patch of the head drawing laid on it. One drawing serves every frame the head drawing under it holds; blinks, new expressions and a head drawing at another angle are the only others.',
-  mouth: 'The mouth, a small patch of the head drawing laid on it. A mouth shape is drawn once and shown again every time the voice makes it, while the head drawing under it is the same or at the same angle.',
+  eyes: 'The eyes and brows, cut from the head drawing under them (an edit of that drawing, so they sit exactly where its own eyes are). One drawing serves every frame the head drawing under it holds; blinks, new expressions and another head drawing are the only others.',
+  mouth: 'The mouth, cut from the head drawing under it (an edit of that drawing, so it sits exactly where its own mouth is). A mouth shape is drawn once and shown again every time the voice makes it, while the head drawing under it is the same one.',
 };
 export const SPLIT_HINT = 'The body and head hold; only the mouth and eyes are redrawn.';
 

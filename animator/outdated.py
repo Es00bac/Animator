@@ -9,7 +9,8 @@ shots and library items and keeps the answers; nothing here redraws anything: th
   pose      the cast member's evaluated pose at the drawing's frame (root, joints, expression, hand shapes)
   body      the member's proportions and markers
   camera    the staging camera at that frame
-  ends      the drawings an in-between was drawn between: drawing id, blob and the job that approved it
+  ends      the drawings an in-between was drawn between (a mouth or eyes drawing: the drawing it is cut from): drawing id,
+            blob and the job that approved it
   views     the character's reference views the model was given: library item, view, blob
   asset     the library item that played the character
 
@@ -66,6 +67,15 @@ def made_from(shot: dict, member: dict, f, ends=(), views=()) -> dict:
             "ends": [{"frame": int(x), "drawing": d["id"], "blob": d.get("blob"), "job": d.get("approved_job"), "origin": d.get("origin")}
                      for x, d in ends],
             "views": [{"asset": a, "view": v, "blob": b} for a, v, b in views]}
+
+
+def made_from_drawing(member: dict, f, base: dict) -> dict:
+    """What a face part made for frame f is made from: the drawing `base` it is cut from, and nothing else. The part is that
+    drawing's own pixels under a mask, so the pose, the body and the camera say nothing about it, but the drawing being drawn
+    again does (`ends`: the same record an in-between keeps of the drawings it was drawn between)."""
+    return {"v": VERSION, "frame": int(f), "asset": member.get("asset_id"),
+            "ends": [{"frame": int(base["frame"]), "drawing": base["id"], "blob": base.get("blob"), "job": base.get("approved_job"),
+                      "origin": base.get("origin")}], "views": []}
 
 
 # The words ------------------------------------------------------------------------------------------------------------------------

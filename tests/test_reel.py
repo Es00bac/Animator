@@ -107,7 +107,8 @@ KINDS = {
     "turnaround": lambda l: l.startswith("The SAME POSE from three more angles"),
     "backdrop": lambda l: l.startswith("The background behind the character"),
     "head": lambda l: l.startswith("The character's head drawing"),
-    "face_area": lambda l: l.startswith("FACE AREA copy"),
+    "crop": lambda l: l.startswith("EDIT CROP of"),
+    "mask": lambda l: l.startswith("MASK of the edit"),
 }
 
 
@@ -235,7 +236,7 @@ class FreezeCase(unittest.TestCase):
         self.choose("full")
         self.assertGreater(len(seen(s.freeze(copy.deepcopy(job)))), 4)
 
-    def test_a_mouth_drawing_is_given_its_head_and_follows_the_strategy(self):
+    def test_a_mouth_drawing_is_cut_from_its_head_drawing_and_follows_the_strategy(self):
         s = self.s
         shot = s.create_shot(self.project["id"], "Close", "Mara talks in close-up", seconds=1)
         cast = s.add_cast(shot["id"], self.mara["id"])
@@ -246,7 +247,10 @@ class FreezeCase(unittest.TestCase):
         doc["audio"][0]["take"] = {"job": None, "blob": "0" * 64, "ext": "mp3", "seconds": 1.0, "text": "Hello there", "direction": ""}
         doc["audio"][0]["lipsync"] = {"fps": 24, "frames": ["wide"] * 24, "estimated": False}
         s.store.put("shots", doc)
-        self.draw(0, "key", head["id"], shot["id"])
+        window, size = s.cel_window(s.shot(shot["id"]), s.shot(shot["id"])["cast"][0], 0, part="head")   # the head drawing, as large as a real one
+        d = self.draw(0, "key", head["id"], shot["id"])
+        d.update({"blob": s.store.put_blob(png((90, 90, 120), tuple(size))), "placement": list(window)})
+        s.store.put("drawings", d)
         job = s.request_key(shot["id"], mouth["id"], 4)
         results = {}
         for name in ("full", "no_detail_sheets", "one_view", "lean"):
@@ -254,11 +258,11 @@ class FreezeCase(unittest.TestCase):
             frozen = s.freeze(copy.deepcopy(job))
             self.assertEqual(frozen["context"], name)
             results[name] = seen(frozen)
-        self.assertEqual(results["full"], {"head": 1, "mouths": 1, "sheet": 2, "guide": 1, "face_area": 1})
-        self.assertEqual(results["no_detail_sheets"], {"head": 1, "sheet": 2, "guide": 1, "face_area": 1})
-        self.assertEqual(results["one_view"], {"head": 1, "mouths": 1, "sheet": 1, "guide": 1, "face_area": 1})
-        self.assertEqual(results["lean"], {"head": 1, "sheet": 1, "guide": 1, "face_area": 1},
-                         "the head it is laid on and the close-up copy its words name are not optional")
+        self.assertEqual(results["full"], {"crop": 1, "mask": 1, "mouths": 1})
+        self.assertEqual(results["no_detail_sheets"], {"crop": 1, "mask": 1})
+        self.assertEqual(results["one_view"], {"crop": 1, "mask": 1, "mouths": 1}, "(the model sheet is not given to a mouth: the drawing's own features are the truth)")
+        self.assertEqual(results["lean"], {"crop": 1, "mask": 1},
+                         "the head drawing's own picture and the mark its words name are not optional")
         self.choose("full")
 
 

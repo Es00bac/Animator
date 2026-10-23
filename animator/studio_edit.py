@@ -7,6 +7,8 @@
 * `fix_region`: two fixes that need no model (recolour the part from the character's sheet; take the part from another drawing).
 * `set_placement`: where a drawing sits in the shot, moved or resized by hand.
 * `note_job`: the words the person said were wrong, kept on the job.
+* `_freeze_face` / `finish_part`: a mouth or eyes drawing is the same edit of the head drawing it sits on, with a mark the studio makes
+  from the rig; what is kept is the picture under the feathered mark, which is laid over that drawing (docs/design.md "Face layers").
 
 An edit is a job of type "edit" with the drawing's review class, so the review policy and the person's role decide who approves it
 exactly as for any drawing. It never touches the drawing until it is approved (`approve` calls `_approve_edit`).
@@ -17,7 +19,7 @@ import io
 import numpy as np
 from PIL import Image
 
-from . import framing, imaging, model, prompts, regions
+from . import context as strategies, faces, framing, imaging, model, outdated as od, prompts, regions, rig, timing
 from .errors import Forbidden, NotFound, StudioError
 from .store import now
 
@@ -214,19 +216,13 @@ class EditMixin:
                 else:
                     dropped.append(label)
 
-        crop = regions.crop(base, win).resize(canvas, Image.LANCZOS)
-        cmask = mask.crop((win[0], win[1], win[0] + win[2], win[1] + win[3])).resize(canvas, Image.BILINEAR)
         k = min(1.0, 1536 / max(base.size))
         whole = regions.outlined(regions.flat(base, rgb), mask)
         if k < 1:
             whole = whole.resize((round(base.width * k), round(base.height * k)), Image.LANCZOS)
-        put = self.store.put_blob_image
-        add(put(regions.flat(crop, rgb)), f"EDIT CROP of {subject['name']}, frame {f}: the exact picture to edit, cut from the approved "
-            "drawing, on the flat key colour. Give back this same canvas with only the white area of the mask changed")
-        add(put(cmask.convert("RGB")), "MASK of the edit, for reading only (never draw it): white is the only area to change, black "
-            "must stay exactly as it is in the edit crop")
-        add(put(whole), "WHOLE DRAWING with the area to change outlined in magenta, for context only (never draw the outline): the "
-            "edit crop is cut from it")
+        self._add_crop(add, base, mask, win, canvas, rgb, subject["name"], f, "the approved drawing")
+        add(self.store.put_blob_image(whole), "WHOLE DRAWING with the area to change outlined in magenta, for context only (never "
+            "draw the outline): the edit crop is cut from it")
         for v in self._views_for_angle(subject, shot, member, f)[:3]:
             add((subject["views"][v].get("approved") or {}).get("blob"), f"Model sheet of {subject['name']}, {v.replace('_', ' ')} view — exact design to follow")
         for v, label in self._detail_sheets(subject, shot, member, f):
@@ -241,11 +237,99 @@ class EditMixin:
             frozen["dropped"] = dropped
         return frozen
 
+    def _add_crop(self, add, base: Image.Image, mask: Image.Image, win, canvas, rgb, name: str, f, cut_from: str):
+        """Attach what every edit starts from: the crop of the drawing round the mark, on the flat key colour, and the mark's own
+        picture over the same crop (white is the only area that may change)."""
+        crop = regions.crop(base, win).resize(canvas, Image.LANCZOS)
+        cmask = mask.crop((win[0], win[1], win[0] + win[2], win[1] + win[3])).resize(canvas, Image.BILINEAR)
+        put = self.store.put_blob_image
+        add(put(regions.flat(crop, rgb)), f"EDIT CROP of {name}, frame {f}: the exact picture to edit, cut from {cut_from}, on the "
+            "flat key colour. Give back this same canvas with only the white area of the mask changed")
+        add(put(cmask.convert("RGB")), "MASK of the edit, for reading only (never draw it): white is the only area to change, black "
+            "must stay exactly as it is in the edit crop")
+
+    # ---- Face parts: a mouth or eyes drawing is an edit of the head drawing it sits on ---------------------------------------------------------
+    def _freeze_face(self, job: dict, shot: dict, project, images: list, add) -> dict:
+        """What a mouth or eyes drawing is given (docs/design.md "Face layers"): it edits the approved drawing of the base layer (the head
+        layer's, else the whole figure's) that shows at its frame, in that drawing's own pixels. The mark is the part's region of the
+        face (rig.face_view) at the frame of that drawing, laid on it through its placement; the crop is a box round the mark
+        (regions.crop_window); the pictures are the crop, the mark and the mouth shapes or expressions sheet the frame needs (when the
+        strategy gives it): never the mannequin, because the drawing's own features are where they are. The result is the picture
+        under the feathered mark (`finish_part`)."""
+        layer = self._layer(shot, job["layer_id"])
+        member = self._cast(shot, layer["cast_id"])
+        subject = self.asset(member["asset_id"])
+        style = self.store.get("assets", project.get("style_id")) if project and project.get("style_id") else None
+        part, f, step = layer["part"], job["frame"], faces.step_of(layer)
+        ctx = strategies.of(project)   # (animator/context.py)
+        W, H = shot["width"], shot["height"]
+        state = faces.state(shot, member, part, f, step)
+        feature = "mouth" if part == "mouth" else "eyes and brows"
+        base = faces.base_layer(shot, layer)
+        kind = "head" if base and base.get("part") == "head" else "whole-figure"
+        have = sorted((d for d in self.drawings(shot["id"], base["id"]) if d.get("blob")), key=lambda d: d["frame"]) if base else []
+        if not have:
+            raise StudioError(f"{member['name']}'s {kind} drawing has no approved picture yet: the {feature} are cut from it")
+        at = timing.exposure([d["frame"] for d in have], f, base.get("cycle"))
+        under = next(d for d in have if d["frame"] == (have[0]["frame"] if at is None else at))   # the drawing that shows at f
+        with Image.open(self.store.blob_path(under["blob"])) as im:
+            pic = im.convert("RGBA")
+        rect = [float(v) for v in (under.get("placement") or framing.cover_placement(W, H, pic.width, pic.height))]
+        view = rig.face_at(shot, member, part, under["frame"], W, H)   # where the rig has the face in the frame of that drawing
+        if not view or not view["region"]:
+            raise StudioError(f"{member['name']}'s {feature} are not in front of the staging camera at frame {under['frame']}")
+        mask = regions.region_mask(view["region"], pic.size, rect).point(lambda v: 255 if v > 127 else 0)
+        box = regions.mask_box(mask)
+        if box is None or (box[2] - box[0]) * (box[3] - box[1]) < 16:
+            raise StudioError(f"{member['name']}'s {feature} are outside their {kind} drawing at frame {under['frame']}")
+        win, canvas = regions.crop_window(box, pic.size)
+        key = subject.get("key_color", "#00ff00")
+        self._add_crop(add, pic, mask, win, canvas, imaging.hex_rgb(key), subject["name"], f,
+                       f"the approved {kind} drawing of frame {under['frame']}")
+        views = subject.get("views") or {}
+        if part == "mouth" and (views.get("mouths") or {}).get("approved") and ctx.uses("detail_sheets"):
+            add(views["mouths"]["approved"]["blob"], f"MOUTH SHAPES of {subject['name']} (labeled): this frame's mouth is "
+                f"“{state['shape']}”: draw exactly that shape")
+        if (part == "eyes" or state["expression"]) and (views.get("expressions") or {}).get("approved") and ctx.uses("detail_sheets"):
+            ex = f"This frame's expression: {state['expression']}" if state["expression"] else "Calm eyes and brows for this frame"
+            add(views["expressions"]["approved"]["blob"], f"EXPRESSION SHEET of {subject['name']}: how this face looks in each "
+                f"expression. {ex}")
+        prompt = prompts.face_edit(subject, shot, f, images, part=part, state=state, project=project, style=style, size=canvas,
+                                   direction=job["request"].get("direction", ""), note=job["request"].get("note", ""))
+        return {"prompt": prompt, "images": images, "size": list(canvas), "cutout": True, "key_color": key, "fit": "contain",
+                "placement": rect, "context": ctx.name, "face": faces.record(shot, member, part, f, step, on=under["frame"]),
+                "edit": {"base": under["blob"], "placement": rect, "mask": self.store.put_blob_image(mask), "window": win,
+                         "canvas": list(canvas), "image_size": list(pic.size),
+                         "sigma": round(regions.sigma_for(win, regions.FACE_FEATHER, regions.FACE_SIGMA_MAX), 3)},
+                "made_from": od.made_from_drawing(member, f, under)}
+
     # ---- What comes back --------------------------------------------------------------------------------------------------------------------
     def finish_edit(self, frozen: dict, piece: Image.Image) -> tuple:
         """(the drawing with the model's answer pasted in, what to store on the result): `piece` is the model's picture at the canvas
         size it was asked for. It is scaled to the crop, aligned to the drawing (a small whole-pixel shift, judged on the unmarked
         pixels around the mark) and pasted in under the feathered mark; everything outside the feather is the drawing's own bytes."""
+        e = frozen["edit"]
+        base, mask, full, ok, align, raw = self._laid_answer(frozen, piece)
+        out, band = regions.composite(base, full, mask, e["sigma"], ok)
+        return out, {"placement": e["placement"], "edit": {"raw_blob": raw, "align": align, "band": band,
+                                                           "window": e["window"], "sigma": e["sigma"], "base": e["base"], "mask": e["mask"]}}
+
+    def finish_part(self, frozen: dict, piece: Image.Image) -> tuple:
+        """(the part's picture, what to store on the result): `piece` is the model's answer at the canvas size it was asked for. As in
+        `finish_edit` it is scaled to the crop and aligned to the drawing; what is kept is only the picture under the feathered mark,
+        whose weight is the picture's alpha (`regions.cutout`): the picture is as large as the drawing it is cut from, in its pixels,
+        with its placement. Laid over that drawing, everything farther from the mark than the feather reaches is the drawing's own,
+        byte for byte."""
+        e = frozen["edit"]
+        _base, mask, full, ok, align, raw = self._laid_answer(frozen, piece)
+        out, band = regions.cutout(full, mask, e["sigma"], ok)
+        return out, {"placement": e["placement"], "edit": {"raw_blob": raw, "align": align, "band": band, "window": e["window"],
+                                                           "sigma": e["sigma"], "base": e["base"], "mask": e["mask"]}}
+
+    def _laid_answer(self, frozen: dict, piece: Image.Image) -> tuple:
+        """The model's answer laid on the drawing it edits: (the drawing, its mark, the answer on a canvas the drawing's size, where that
+        has pixels at all (0..1), what the alignment found, the answer as the crop sees it as a blob). `piece` is scaled to the crop and
+        moved by a small whole-pixel shift, judged on the unmarked pixels round the mark (`regions.align`)."""
         e = frozen["edit"]
         with Image.open(self.store.blob_path(e["base"])) as im:
             base = im.convert("RGBA")
@@ -258,10 +342,7 @@ class EditMixin:
         dx, dy, info = regions.align(piece, crop, cmask)
         moved, valid = regions.shifted(piece, dx, dy)
         full, ok = regions.paste_back(moved, win, base.size, valid)
-        out, band = regions.composite(base, full, mask, e["sigma"], ok)
-        raw = self.store.put_blob_image(piece)
-        return out, {"placement": e["placement"], "edit": {"raw_blob": raw, "align": {"dx": dx, "dy": dy, **info}, "band": band,
-                                                           "window": win, "sigma": e["sigma"], "base": e["base"], "mask": e["mask"]}}
+        return base, mask, full, ok, {"dx": dx, "dy": dy, **info}, self.store.put_blob_image(piece)
 
     # ---- Fixes that need no model ------------------------------------------------------------------------------------------------------
     def fix_region(self, job_id: str, kind: str, region, by: str = "user", from_frame=None, note: str = "") -> dict:

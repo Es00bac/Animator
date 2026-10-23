@@ -324,51 +324,27 @@ export function project(cam, p, W, H, basis = cameraBasis(cam)) {
 
 export const focalPx = (cam, H) => (H / 2) / Math.tan(rad(cam.fov ?? 35) / 2);
 
-// Face parts (docs/design.md "Face layers"): the eyes (with the brows) and the mouth are small flat patches of the head drawing,
-// glued to the head drawing that shows (compositor-plate.js faceGlue); the 2D similarity from one face frame to another is the
-// step that takes a part to the face of a new head drawing. The same steps as animator/rig.py face_geometry / face_view / face_similarity; the constants come from /api/rig
-// (rig.face), so there is one copy of them.
+// Face parts (docs/design.md "Face layers"): the eyes (with the brows) and the mouth are regions of the head drawing: a mouth or eyes
+// drawing is that drawing's own pixels inside a mask, shown on that drawing only and moved as it moves (compositor-plate.js faceStand).
+// All the browser needs of the rig is which way the head's face points at a frame, to hide a part while its head drawing's face points
+// away from the lens: the same steps as animator/rig.py face_view (yaw, pitch and seen); the constant comes from /api/rig (rig.face).
 // AGENT-CONTRACT: change this and rig.py together (tests/test_face_layers.py runs both under node).
 export const isFacePart = (part) => part === 'eyes' || part === 'mouth';   // (rig.face.parts)
-export function faceGeometry(rig, world, body, part) {
-  const [c, r] = headLocal(rig, bodyShape(rig, body)), R = world.head.rot, hp = world.head.pos;
-  const [x0, y0, x1, y1] = rig.face.spec[part];
-  const ax = (x0 + x1) / 2, ay = (y0 + y1) / 2, az = Math.sqrt(Math.max(0.05, 1 - ax * ax - ay * ay));
-  const at = (x, y, z) => { const d = apply(R, [c[0] + r[0] * x, c[1] + r[1] * y, c[2] + r[2] * z]); return [hp[0] + d[0], hp[1] + d[1], hp[2] + d[2]]; };
-  return { anchor: at(ax, ay, az), corners: [at(x0, y0, az), at(x1, y0, az), at(x1, y1, az), at(x0, y1, az)],
-    up: [R[0][1], R[1][1], R[2][1]], facing: [R[0][2], R[1][2], R[2][2]], center: at(0, 0, 0) };
-}
-const turnAngle = (a) => { const t = 2 * Math.PI; return ((((a + Math.PI) % t) + t) % t) - Math.PI; };   // -pi <= a < pi
-
-// A face part as the camera sees it: {frame: [x, y, ppm, theta], yaw, pitch, seen, box} or null when its anchor is behind the camera.
-export function faceView(rig, cam, world, body, part, W, H) {
-  const g = faceGeometry(rig, world, body, part), F = rig.face;
-  const pa = project(cam, g.anchor, W, H);
-  if (!pa) return null;
-  const ppm = focalPx(cam, H) / Math.max(pa[2], 1e-4);
-  const pt = project(cam, g.anchor.map((v, i) => v + F.up * g.up[i]), W, H);
-  let theta = 0;
-  if (pt && Math.hypot(pt[0] - pa[0], pt[1] - pa[1]) > F.roll_min * F.up * ppm) theta = turnAngle(Math.atan2(pt[1] - pa[1], pt[0] - pa[0]) + Math.PI / 2);
-  const { right, up, fwd } = cameraBasis({ pos: cam.pos, target: g.center, roll: cam.roll || 0 });
+// Where the face points, as the camera sees the head: {yaw, pitch, seen} or null when the head is behind the camera. yaw and pitch
+// (degrees) are measured from the line from the lens to the head (yaw + toward screen right, pitch + up); seen is the cosine of the
+// angle between the face and the lens.
+export function faceView(rig, cam, world, body, W, H) {
+  const [c] = headLocal(rig, bodyShape(rig, body)), R = world.head.rot, hp = world.head.pos;
+  const d = apply(R, c), center = [hp[0] + d[0], hp[1] + d[1], hp[2] + d[2]], n = [R[0][2], R[1][2], R[2][2]];
+  if (!project(cam, center, W, H)) return null;
+  const { right, up, fwd } = cameraBasis({ pos: cam.pos, target: center, roll: cam.roll || 0 });
   const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-  const x = dot(g.facing, right), y = dot(g.facing, up), z = dot(g.facing, fwd);
-  const pts = g.corners.map((c) => project(cam, c, W, H));
-  const box = pts.some((p) => !p) ? null : [Math.min(...pts.map((p) => p[0])), Math.min(...pts.map((p) => p[1])), Math.max(...pts.map((p) => p[0])), Math.max(...pts.map((p) => p[1]))];
-  return { frame: [pa[0], pa[1], ppm, theta], yaw: deg(Math.atan2(x, -z)), pitch: deg(Math.atan2(y, Math.hypot(x, z))), seen: -z, box };
+  const x = dot(n, right), y = dot(n, up), z = dot(n, fwd);
+  return { yaw: deg(Math.atan2(x, -z)), pitch: deg(Math.atan2(y, Math.hypot(x, z))), seen: -z };
 }
-export function faceAt(rig, shot, member, part, f, W, H) {
+export function faceAt(rig, shot, member, f, W, H) {
   const world = solve(rig, evaluatePose(member.keys || [], f), member.body || {});
-  return faceView(rig, cameraAt(shot, f), world, member.body || {}, part, W, H);
-}
-// Whether two attitudes ({yaw, pitch} degrees) differ by more than a flat part can be carried over (rig.face_turned).
-export const faceTurned = (rig, a, b) => Math.abs((((a.yaw - b.yaw + 180) % 360) + 360) % 360 - 180) > rig.face.yaw || Math.abs(a.pitch - b.pitch) > rig.face.pitch;
-// The similarity (a canvas affine [a, b, c, d, e, f]) that takes a part drawn at face frame `a` onto face frame `b`
-// (rig.face_similarity): T(b.xy) . R(theta_b - theta_a) . S(ppm_b / ppm_a, within 1/4 and 4) . T(-a.xy).
-export function faceSimilarity(a, b) {
-  const [x0, y0, p0, t0] = a, [x1, y1, p1, t1] = b;
-  const k = Math.min(4, Math.max(0.25, p1 / p0)), th = turnAngle(t1 - t0);
-  const c = Math.cos(th) * k, s = Math.sin(th) * k;
-  return [c, s, -s, c, x1 - (c * x0 - s * y0), y1 - (s * x0 + c * y0)];
+  return faceView(rig, cameraAt(shot, f), world, member.body || {}, W, H);
 }
 
 // Layout blocks that move --------------------------------------------------------------------------------------

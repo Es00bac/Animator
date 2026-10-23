@@ -1,21 +1,22 @@
-"""Face layers: a talking or emoting character is a held body drawing, a held head drawing and, on top, small drawings of the
-eyes (with the brows) and the mouth that change on their own cels (docs/design.md "Face layers"), the way limited animation
-flaps a mouth and blinks.
+"""Face layers: a talking or emoting character is a held body drawing, a held head drawing and, on top, drawings of the eyes
+(with the brows) and the mouth that change on their own cels (docs/design.md "Face layers"), the way limited animation flaps a
+mouth and blinks.
 
 This module holds what is not rig geometry (that is `rig.face_view`): the *state* a face part shows at a frame (which mouth
 shape, whether the eyes are open or blinking, under which expression), a cast member's blinks and a schedule of natural ones,
 which frames a part layer needs a drawing at (`needed`), which drawing can stand in for a frame (`reusable`) and the layers a
 part sits on. A drawing of a face part is a drawing record like any other (`frame`, `blob`, `placement`) with
 
-    face     {part, key, label, yaw, pitch, frame, on}  what it shows, the frame `on` of the head (or whole-figure) drawing it was
-             drawn on, and the attitude the head had in that drawing
+    face     {part, key, label, frame, on, cut}  what it shows, the frame `on` of the head (or whole-figure) drawing it was cut
+             from and `cut`: it is that drawing's own pixels inside a mask, in its picture coordinates and with its placement
+             (a drawing made before parts were cut from the head drawing has no `cut`, is a patch on a canvas of its own and
+             is not shown)
     made_for the frame it was drawn for (the drawing's own frame unless it is a reuse)
     reuse_of the drawing it shares its picture with (a mouth shape drawn once serves every later frame that wants it)
 
-A part is glued to the base drawing that is shown, not to the rig's head: while the same head drawing is under it, it stays
-where it was drawn on that drawing, whatever the rig's head does; where the head layer shows another drawing it moves to that
-drawing's face (compose.face_glue). So a part serves as long as the head drawing under it is the one it was drawn on, or
-one at the same attitude within FACE_YAW / FACE_PITCH, and a head drawing at another attitude needs parts of its own.
+A part is a region edit of the base drawing it sits on (docs/design.md "Face layers"), so it is shown on that drawing only: where
+the head layer shows another drawing, the part needs one of its own, even when the head has not moved. It is glued to its base
+drawing by construction, and moves exactly as that drawing does (compose.face_stand).
 """
 
 import math
@@ -75,9 +76,23 @@ def base_frames(store, shot: dict, base, pending: bool = False) -> list:
 
 
 def head_of(base, frames):
-    """head(x): the frame of the base drawing that shows at frame x (the layer's hold and cycle), None when it shows none or
-    there is no base layer."""
-    return lambda x: None if base is None else timing.exposure(frames, x, base.get("cycle"))
+    """head(x): the frame of the base drawing a part is cut from at frame x: the one that shows (the layer's hold and cycle), the
+    first one's before it starts. With no base layer or none drawn yet it is 0: the one drawing to come, which a part planned
+    before it exists is cut from (nothing is drawn before the head is, but the plan is the same whatever the head will be)."""
+    if base is None or not frames:
+        return lambda x: 0
+
+    def head(x):
+        shown = timing.exposure(frames, x, base.get("cycle"))
+        return frames[0] if shown is None else shown
+    return head
+
+
+def starts_of(head, duration: int) -> set:
+    """The frames where another head drawing starts to show (head: see head_of). A part is cut from the drawing that shows, so it starts
+    there too, whatever its cadence: on twos the head drawing of frame 33 shows from 33, and a part that began at 34 would leave the
+    drawing's own mouth and eyes showing for one frame."""
+    return {f for f in range(1, int(duration)) if head(f) != head(f - 1)}
 
 
 # What a part shows ----------------------------------------------------------------------------------------------------
@@ -116,45 +131,29 @@ def attitude(shot: dict, member: dict, part: str, f):
 
 
 def record(shot: dict, member: dict, part: str, f, step: int = 1, on=None) -> dict:
-    """The `face` of a drawing made for frame f on the base drawing of frame `on` (f when there is none): what it shows, the
-    base drawing it was drawn on and the attitude the head has in that drawing."""
-    on = int(f if on is None else on)
-    s, a = state(shot, member, part, f, step), attitude(shot, member, part, on) or {"yaw": 0.0, "pitch": 0.0}
-    return {"part": part, "key": s["key"], "label": s["label"], "yaw": round(a["yaw"], 3), "pitch": round(a["pitch"], 3),
-            "frame": int(f), "on": on}
+    """The `face` of a drawing made for frame f, cut from the base drawing of frame `on` (f when there is none): what it shows
+    and the base drawing it is cut from."""
+    s = state(shot, member, part, f, step)
+    return {"part": part, "key": s["key"], "label": s["label"], "frame": int(f), "on": int(f if on is None else on), "cut": True}
 
 
 def drawn_state(shot: dict, member: dict, part: str, d: dict, step: int, head=None) -> dict:
-    """{key, label, yaw, pitch, on} of a drawing: as recorded, else as it would be recorded for the frame it was made for (on
-    the base drawing that shows there, `head`)."""
+    """{key, label, on, cut} of a drawing: as recorded, else (a drawing that says nothing of what it shows: one made before faces were
+    recorded) as it would be recorded for the frame it was made for, on the base drawing that shows there (`head`), but not cut from it:
+    it is not shown."""
     made = d.get("made_for", d.get("frame", 0))
     face = d.get("face")
-    on = head(made) if head else None   # (an older drawing does not say: the base drawing that shows where it was made)
-    if face and "key" in face and "yaw" in face:
+    on = head(made) if head else None
+    if face and "key" in face:
         return face if "on" in face else {**face, "on": made if on is None else on}
-    return record(shot, member, part, made, step, on=on)
+    return {**record(shot, member, part, made, step, on=on), "cut": False}
 
 
 def fits(here: dict, d: dict) -> bool:
-    """Whether a part drawn on the base drawing `d["on"]` (at attitude d["yaw"], d["pitch"]) can show on the base drawing now
-    under it, `here` = {on: its frame, yaw, pitch}: the same drawing, or one at an attitude within the limits."""
-    return d["on"] == here["on"] or not rig.face_turned(here, d)
-
-
-def stale(shot: dict, member: dict, layer: dict, d: dict, f, now=None, head=None) -> bool:
-    """Whether the drawing shown at frame f no longer fits it: it shows another mouth shape or other eyes than the frame wants
-    (on the layer's cadence), or it was drawn on a head drawing at another attitude than the one that shows now. now: the
-    attitude of the head drawing under f ({yaw, pitch, on}), when the caller has it; head: see head_of."""
-    part, step = layer["part"], step_of(layer)
-    shows = drawn_state(shot, member, part, d, step, head)
-    if shows["key"] != state(shot, member, part, slot(f, step), step)["key"]:
-        return True
-    if now is None:
-        hf = head(slot(f, step)) if head else None
-        x = slot(f, step) if hf is None else hf
-        a = attitude(shot, member, part, x)
-        now = None if a is None else {**a, "on": x}
-    return now is not None and not fits(now, shows)
+    """Whether a part (its `face` record `d`) can show on the base drawing now under it, `here` = {on: its frame}: it is cut
+    from that very drawing. A part is never taken to another head drawing, however alike they are: its mask and its pixels are
+    the first one's, so the next one needs parts of its own."""
+    return bool(d.get("cut")) and d["on"] == here["on"]
 
 
 def visible(shot: dict, v) -> bool:
@@ -166,7 +165,7 @@ def rows(store, shot: dict, layer: dict, member: dict, docs=None, cache=None, ba
     """What a mouth or eyes layer does at each frame of the shot: [{f, shown (the frame of the drawing exposed, None when there
     is none or the face is turned away), seen, want (the label of what the frame wants), shows (the label of the drawing shown),
     stale}]. A layer on a cadence decides at its slots. The face is seen, and the drawing fits, by the base drawing the part is
-    laid on (the head layer's, else the whole figure's), not by the rig's head. docs: {frame: drawing} of the layer; cache: a
+    cut from (the head layer's, else the whole figure's), not by the rig's head. docs: {frame: drawing} of the layer; cache: a
     dict that remembers the rig's answers (see _view), shared between the parts of a character and between calls while the shot
     is as it was; bases: {layer id: sorted frames with pixels}, when the caller has them."""
     part, step = layer["part"], step_of(layer)
@@ -176,11 +175,11 @@ def rows(store, shot: dict, layer: dict, member: dict, docs=None, cache=None, ba
     base = base_layer(shot, layer)
     head = head_of(base, (bases or {}).get(base["id"]) if base is not None and bases and base["id"] in bases
                    else base_frames(store, shot, base))
+    starts = starts_of(head, int(shot["duration"]))
     out = []
     for f in range(int(shot["duration"])):
-        at = slot(f, step)
-        hf = head(at)
-        x = at if hf is None else hf                        # the frame of the head drawing the part is laid on
+        at = f if f in starts else slot(f, step)            # (a part starts with its head drawing, on its cadence or not)
+        x = head(f)                                         # the frame of the head drawing the part is cut from
         v = _view(shot, member, "eyes", x, cache)           # (the head turns the same for both parts)
         row = {"f": f, "shown": None, "seen": visible(shot, v), "want": None, "shows": None, "stale": False}
         if row["seen"]:
@@ -190,7 +189,7 @@ def rows(store, shot: dict, layer: dict, member: dict, docs=None, cache=None, ba
             if shown is not None:
                 shows = drawn_state(shot, member, part, docs[shown], step, head)
                 row.update(shown=shown, shows=shows["label"],
-                           stale=shows["key"] != want["key"] or not fits({"yaw": v["yaw"], "pitch": v["pitch"], "on": x}, shows))
+                           stale=shows["key"] != want["key"] or not fits({"on": x}, shows))
         out.append(row)
     return out
 
@@ -243,13 +242,14 @@ def _state(shot: dict, member: dict, part: str, f, step: int, cache):
 def needed(store, shot: dict, layer: dict, member: dict, extra=(), limit=None, cache=None, span=None) -> list:
     """Frames where a mouth or eyes layer must show a different drawing (docs/design.md "Face layers"): the first frame the
     face is seen, then wherever what the part shows changes (another mouth shape, eyes closing or opening, a new expression)
-    or the head layer shows a drawing at another attitude than the one the drawing shown was drawn on (FACE_YAW / FACE_PITCH;
-    the head layer turning in the rig while it holds one drawing asks for nothing: the part stays on that drawing). Only frames
-    on the layer's cadence count (twos: even frames). Given the approved and planned drawings of the layer (and of the base
-    layer: with none, the rig's head stands in for it) and `extra` planned frames. Whether a new picture is drawn or an earlier
-    one is reused, one drawn on that head drawing or one like it, is `Studio.fill_motion`'s business (which asks for one frame
-    at a time, `limit`=1, since a reused picture was drawn on another head drawing). cache: see _view. span: (first, last)
-    frames, to plan only a stretch (plan_inbetweens)."""
+    or the head layer shows another drawing than the one the drawing shown was cut from (a part is for one head drawing: the
+    head layer turning in the rig while it holds one drawing asks for nothing, the part stays on that drawing). Only frames on
+    the layer's cadence count (twos: even frames), and the frames where another head drawing starts to show (`starts_of`). Given the
+    approved and planned drawings of the layer (and of the base layer:
+    with none, the rig's head stands in for it) and `extra` planned frames. Whether a new picture is drawn or an earlier one is
+    reused, one cut from that head drawing, is `Studio.fill_motion`'s business (which asks for one frame at a time, `limit`=1,
+    since what is drawn on the way changes what the next frame needs). cache: see _view. span: (first, last) frames, to plan
+    only a stretch (plan_inbetweens)."""
     part, step = layer["part"], step_of(layer)
     W, H = int(shot.get("width", 1920)), int(shot.get("height", 1080))
     docs = {int(d["frame"]): d for d in store.list("drawings", shot_id=shot["id"], layer_id=layer["id"])}
@@ -257,22 +257,22 @@ def needed(store, shot: dict, layer: dict, member: dict, extra=(), limit=None, c
     base = base_layer(shot, layer)
     head = head_of(base, base_frames(store, shot, base, pending=True))
     every = list(range(int(shot["duration"]) + 1))
+    starts = starts_of(head, int(shot["duration"]))
     known, need, cur = {}, [], None
 
     def drawn(f):
-        if f not in known:
-            known[f] = drawn_state(shot, member, part, docs.get(f) or {"frame": f}, step, head)
+        if f not in known:   # (a frame that is only planned will be cut from the head drawing under it)
+            known[f] = drawn_state(shot, member, part, docs[f], step, head) if f in docs else record(shot, member, part, f, step, on=head(f))
         return known[f]
     for f in range(int(shot["duration"])):
         if f in have:
             cur = f
             continue
-        if f % step or timing.exposure(every, f, layer.get("cycle")) != f or (span and not span[0] <= f <= span[1]):
-            continue                       # between two slots a drawing holds; a cycle shows another frame's drawing here
-        hf = head(f)
-        x = f if hf is None else hf
+        if (f % step and f not in starts) or timing.exposure(every, f, layer.get("cycle")) != f or (span and not span[0] <= f <= span[1]):
+            continue                       # between two slots a drawing holds (but a new head drawing starts one); a cycle shows another frame's drawing here
+        x = head(f)
         v = _view(shot, member, part, f, cache)                          # where the rig has the part: where it can be drawn
-        under = v if x == f else _view(shot, member, part, x, cache)     # the head drawing it is laid on
+        under = v if x == f else _view(shot, member, part, x, cache)     # the head drawing it is cut from
         if not visible(shot, under) or not _on_screen(v["box"] if v else None, W, H):
             continue                       # turned away or out of the frame: nothing to draw
         if cur is None:
@@ -280,7 +280,7 @@ def needed(store, shot: dict, layer: dict, member: dict, extra=(), limit=None, c
             cur = f
         else:
             d = drawn(cur)
-            if d["key"] != _state(shot, member, part, f, step, cache)["key"] or not fits({"yaw": under["yaw"], "pitch": under["pitch"], "on": x}, d):
+            if d["key"] != _state(shot, member, part, f, step, cache)["key"] or not fits({"on": x}, d):
                 need.append(f)
                 cur = f
         if limit and len(need) >= limit:
@@ -290,17 +290,14 @@ def needed(store, shot: dict, layer: dict, member: dict, extra=(), limit=None, c
 
 def reusable(shot: dict, member: dict, layer: dict, docs: list, f: int, exclude=None, cache=None, head=None):
     """The drawing of a part layer that can show at frame f instead of a new one: the same key (mouth shape or eyes, with the
-    expression) drawn on the head drawing that is under f, else on one at an attitude within FACE_YAW / FACE_PITCH of it
-    (head: see head_of; with none, the rig's head stands in). The same head drawing wins, then the closest attitude, then
-    a drawing that has pixels, then the nearer frame; a drawing that is itself a reuse gives its source. None when nothing
-    fits."""
+    expression) cut from the head drawing that is under f (head: see head_of; with none, the rig's head stands in: the frame
+    itself). One that has pixels wins, then the nearer frame; a drawing that is itself a reuse gives its source. None when
+    nothing fits: a part cut from another head drawing never does, however alike they are."""
     part, step = layer["part"], step_of(layer)
-    hf = head(f) if head else None
-    x = f if hf is None else hf
-    v = _view(shot, member, part, x, cache)
-    if not visible(shot, v):
+    x = head(f) if head else f
+    if not visible(shot, _view(shot, member, part, x, cache)):
         return None
-    here = {"yaw": v["yaw"], "pitch": v["pitch"], "on": x}
+    here = {"on": x}
     want = _state(shot, member, part, f, step, cache)["key"]
     by_id = {d["id"]: d for d in docs}
     best = None
@@ -310,9 +307,7 @@ def reusable(shot: dict, member: dict, layer: dict, docs: list, f: int, exclude=
         face = drawn_state(shot, member, part, d, step, head)
         if face["key"] != want or not fits(here, face):
             continue
-        dist = 0.0 if face["on"] == x else math.hypot(((v["yaw"] - face["yaw"] + 180.0) % 360.0 - 180.0) / rig.FACE_YAW,
-                                                       (v["pitch"] - face["pitch"]) / rig.FACE_PITCH)
-        score = (round(dist, 6), 0 if d.get("blob") else 1, abs(int(d["frame"]) - f))
+        score = (0 if d.get("blob") else 1, abs(int(d["frame"]) - f))
         if best is None or score < best[0]:
             best = (score, d)
     if best is None:

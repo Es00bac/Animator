@@ -124,43 +124,13 @@ PART_RULE = {
              "neck must join that body exactly, with the same size, line and color. No shoulders, arms or body."),
     "body": ("SPLIT CEL: draw the character WITHOUT the head: the body, arms, legs, clothes and the neck up to the "
              "collar only. The head (with hair) is drawn on a separate layer and placed on top."),
-    # Face parts (docs/design.md "Face layers"): a small patch of the held head drawing, laid back over it; {shape} / {looks} say what
-    # the feature shows. Everything else on the patch is that drawing's own, so that the patch blends in.
-    "mouth": ("SPLIT CEL: draw ONLY the mouth of the character, in the shape {shape}, as a small PATCH OF THE HEAD DRAWING "
-              "(attached, placed on this canvas): around the mouth the patch must reproduce exactly what that drawing shows "
-              "there, the same skin tone and shading, the cheek and chin lines and shadows, and any hair strands that cross "
-              "the lower face, each in the same place, at the same size and in the same color, so that laid over the head "
-              "drawing it blends in without a seam. Only the mouth itself changes: draw it big enough to cover the mouth "
-              "that drawing already has, the patch's edge soft and plain, without an outline. No nose, eyes, ears or any "
-              "other change. The patch sits where the mannequin's mouth is, and the studio lays it over the head drawing."),
-    "eyes": ("SPLIT CEL: draw ONLY the eyes and brows of the character, {looks}, as a small PATCH OF THE HEAD DRAWING "
-             "(attached, placed on this canvas): around the eyes and brows the patch must reproduce exactly what that drawing "
-             "shows there, the same skin tone and shading, the lids', nose bridge's and cheeks' lines and shadows, and any hair "
-             "strands that cross the brows or the cheeks, each in the same place, at the same size and in the same color, so "
-             "that laid over the head drawing it blends in without a seam. Only the eyes and brows themselves change: draw "
-             "them big enough to cover those that drawing already has, the patch's edge soft and plain, without an outline. "
-             "No mouth, ears or any other change. The patch sits where the mannequin's eyes are, and the studio lays it over "
-             "the head drawing."),
 }
-# What a head or whole-figure drawing is told when its eyes and/or mouth are drawn on cels of their own (laid over it).
+# What a head or whole-figure drawing is told when its eyes and/or mouth are drawn on cels of their own (laid over it). (The face
+# parts themselves are edits of that drawing's pixels: `face_edit`.)
 LAYERED_FACE = {
     "eyes": "the eyes open and calm and the brows relaxed",
     "mouth": "the mouth as a small plain closed line",
 }
-
-
-def part_rule(part: str, **ctx) -> str:
-    """The rule for drawing one part of a split character (PART_RULE), with the face parts' {placeholders} filled in."""
-    return PART_RULE[part].format(**ctx) if "{" in PART_RULE[part] else PART_RULE[part]
-
-
-FACE_EXPLAINER = (
-    "The pose guide is a close-up of the jointed mannequin's head, rendered from the exact shot camera and canvas: a "
-    "light face disc with two dark eyes (a short dark bar each when they are shut) and a small nose cone where the face "
-    "points, a dark mouth line or shape below the nose, dark hair on the back and top. Where the mannequin's eyes and "
-    "mouth are, the character's go: match their place, size, tilt and turn exactly, but never draw the mannequin, its "
-    "colors, the dashed area or the words on the labeled copy."
-)
 
 
 def cel_drawing(subject: dict, shot: dict, frame: int, images: list, *, mode: str, expression: str = "",
@@ -222,7 +192,7 @@ def cel_drawing(subject: dict, shot: dict, frame: int, images: list, *, mode: st
         "character's hidden parts anyway: the studio places those set pieces over the drawing itself."
     )
     if part in PART_RULE:
-        lines.append(part_rule(part))
+        lines.append(PART_RULE[part])
     if layered and part != "body":
         lines.append("FACE ON SEPARATE CELS: the character's " + " and ".join("eyes and brows" if p == "eyes" else p for p in layered)
                      + " are drawn on cels of their own that the studio lays over this drawing, so draw "
@@ -238,48 +208,51 @@ def cel_drawing(subject: dict, shot: dict, frame: int, images: list, *, mode: st
     return "\n\n".join(lines)
 
 
-def face_drawing(subject: dict, shot: dict, frame: int, images: list, *, part: str, state: dict, project=None, style=None,
-                 direction: str = "", note: str = "", size=(1536, 1024)) -> str:
-    """Prompt for a mouth or eyes drawing (a face part, docs/design.md "Face layers"): a small patch drawn over a close-up of
-    the head, laid by the studio over the character's held head drawing. state: faces.state of the frame (shape, expression)."""
+def face_edit(subject: dict, shot: dict, frame: int, images: list, *, part: str, state: dict, project=None, style=None,
+              direction: str = "", note: str = "", size=(1024, 1024)) -> str:
+    """Prompt for a mouth or eyes drawing (a face part, docs/design.md "Face layers"): an edit of one region of the head drawing
+    the part is cut from, which the image model is given as a crop. The first attached images are always the edit crop and the
+    mask (Studio._freeze_face), then the detail sheet the frame needs. The model has no mask parameter and the studio keeps only
+    the picture under the mask, so what this asks for is the same canvas, the same everything and one changed feature.
+    state: faces.state of the frame (shape, expression)."""
     from . import lipsync
 
-    seconds = frame / max(1, shot.get("fps", 24))
-    name = "mouth" if part == "mouth" else "eyes and brows"
-    shut = part == "eyes" and state["shape"] == "blink"
     ex = state.get("expression") or ""
     if part == "mouth":
-        shape = f"“{state['shape']}” ({lipsync.phrase(state['shape'])})"
-        looks = ""
+        what = f"the mouth in the shape “{state['shape']}” ({lipsync.phrase(state['shape'])})"
+        feature = "mouth"
+    elif state["shape"] == "blink":
+        what = "the eyes closed for a blink (the lids shut, a curved lash line each, the brows as the expression has them)"
+        feature = "eyes and brows"
     else:
-        shape = ""
-        looks = "shut in a blink (the lids closed, a curved lash line each, brows as the expression has them)" if shut else \
-            "open, looking the way the head faces (the pupils centered)"
-    lines = [f"Draw the {name} drawing of {subject['name']} for frame {frame} ({seconds:.2f} s) of the shot \"{shot['name']}\": "
-             f"a small cut-out patch of the character's held head drawing, with only the {name} redrawn, that the studio lays "
-             f"back over it, so that this one drawing serves every frame that wants the same "
-             f"{'mouth shape' if part == 'mouth' else 'eyes'} on that head drawing.",
-             part_rule(part, shape=shape, looks=looks)]
-    if shot.get("action"):
-        lines.append(f"What happens in this shot: {shot['action']}")
+        what = "the eyes and brows open, looking the way the head faces (the pupils centered)"
+        feature = "eyes and brows"
     if ex:
-        lines.append(f"Facial expression: {ex}. Show it in the {name}.")
-    lines.append(f"Character design: {subject.get('description') or subject['name']}")
-    lines.append(FACE_EXPLAINER)
-    lines.append(image_list(images))
+        what = f"the eyes and brows showing {ex}" if part == "eyes" and state["shape"] != "blink" else f"{what}, showing {ex}"
+    lines = [f"Edit only inside the marked area: {what}. Keep everything else exactly as it is. This is the drawing of "
+             f"{subject['name']} for frame {frame} of the shot \"{shot['name']}\"; the studio uses this one edit for every frame "
+             f"that needs the same {'mouth shape' if part == 'mouth' else 'eyes'} on it.",
+             f"Character design: {subject.get('description') or subject['name']}",
+             image_list(images),
+             "This is a local edit. Image 1 is the exact picture to edit and Image 2 is the mask of the area to change. Change ONLY "
+             "what the white area of the mask covers, to do what is asked above. Everything outside the white area must stay exactly "
+             "as it is in Image 1: the same lines, colors, shading, position, size and crop. Do not move, scale, redraw, restyle or "
+             "tidy anything outside it, and add nothing outside it.",
+             f"Inside the white area, match the rest of the drawing: the same line weight and line color, the same flat cel colors "
+             f"and shadow tone, so that the {feature} join the drawing invisibly at the edge of the area. The white area is generous "
+             f"on purpose, because the {feature} of this drawing may sit a little higher or lower than you would expect: redraw them "
+             f"where Image 1 has them, as large and in the same place and tilt, and keep everything else inside the white area (skin, "
+             f"shadows, nose, cheeks, ears, hair strands, lines) exactly as Image 1 has it. The studio pastes only what is inside "
+             f"the white area back into the drawing, so the canvas, framing and position must be identical to Image 1."]
     kind = "portrait" if size[1] > size[0] else "landscape" if size[0] > size[1] else "square"
-    lines.append(
-        f"Canvas: {size[0]}x{size[1]} ({kind}), a close-up window of the character's face, exactly the canvas of the pose "
-        f"guide. The dashed area on the labeled copy marks where the {name} patch goes: draw it there at that size, tilt "
-        "and turn, and keep the rest of the canvas empty. Do not enlarge it or move it to fill the canvas. Draw only this "
-        "part of this character: no body, no background, no other characters.")
+    lines.append(f"Canvas: {size[0]}x{size[1]} ({kind}), exactly the canvas of Image 1.")
     lines.append(_cutout_rule(subject.get("key_color", "#00ff00")))
     lines.append(_style_line(project, style))
     if direction:
         lines.append(f"Additional direction: {direction}")
     if note:
         lines.append(f"Correct these problems from the previous attempt: {note}")
-    lines.append("Output exactly one image. No text, labels or watermark.")
+    lines.append("Output exactly one image. No text, labels, outlines or watermark.")
     return "\n\n".join(lines)
 
 

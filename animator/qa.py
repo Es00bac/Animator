@@ -208,9 +208,9 @@ def needed_frames(store, shot: dict, layer: dict, member: dict, bound=0.04, extr
     changes, a drawing goes there even if the body holds still (except on a split body layer, which has no face).
     A face split off onto its own layers (part_layer mouth / eyes) is theirs to redraw: the mouth layer asks for a
     drawing where the mouth shape changes, the eyes layer where the expression changes or at a blink (faces.needed, in
-    both: wherever the head layer shows a drawing at another attitude, past FACE_YAW / FACE_PITCH, than the one the part
-    shown was drawn on), and the head or whole-figure layer then holds through all of that, being redrawn only for the pose
-    and for the head turning that far (the parts stay glued to the head drawing that holds)."""
+    both: wherever the head layer shows another drawing than the one the part shown was cut from), and the head or
+    whole-figure layer then holds through all of that, being redrawn only for the pose and for the head turning past
+    FACE_YAW / FACE_PITCH from the drawing shown (the parts stay on the head drawing that holds)."""
     if layer.get("part") in rig.FACE_PARTS:
         return faces.needed(store, shot, layer, member, extra)
     _f, by = compose._drawings(store, shot["id"], layer["id"], None)
@@ -254,7 +254,7 @@ def needed_frames(store, shot: dict, layer: dict, member: dict, bound=0.04, extr
             cur = f
             continue
         if watch and attitude(f) and attitude(cur) and rig.face_turned(attitude(f), attitude(cur)):
-            need.append(f)   # the head has turned past where the parts drawn on this drawing match it
+            need.append(f)   # the head has turned past where this drawing stands for it (the parts are cut from it)
             cur = f
             continue
         e = pose_error(r, shot, layer, member, cur, f)
