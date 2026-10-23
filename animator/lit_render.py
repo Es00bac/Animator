@@ -1070,9 +1070,9 @@ def render(shot, f, size, cast_ids=None, scene=True, window=None, camera=None, m
     sc = Scene(shot, f, size, window, camera)
     cast = shot.get("cast") or []
     chosen = [c for c in cast if cast_ids is None or c["id"] in cast_ids]
-    blocks = [Block(o) for o in rig.objects_at(shot, f)]
-    for b in blocks:
-        b.prepare(sc.cam)
+    # (prepared, and the ones that cannot be on the picture left out: a scene holds every set its cuts visit, and the paint order
+    # compares every pair of blocks; blocks cast no shadows, so no pixel changes. web/js/lit-cpu.js inView)
+    blocks = guide._in_view([Block(o) for o in rig.objects_at(shot, f)], sc.cam, w, h)
     solid = [b for b in blocks if b.opacity >= 0.999]
     glass = [b for b in blocks if b.opacity < 0.999]
     figures = [lit_geom.Figure(c, f, cast.index(c), (mouths or {}).get(c["id"]) if mouths is not None else _mouth(shot, c, f),

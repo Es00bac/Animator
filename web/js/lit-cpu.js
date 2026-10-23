@@ -3,7 +3,7 @@
 //
 // Everything opaque (blocks and characters) goes into one z-buffer at twice the resolution (SS x SS samples a pixel); each visible sample is shaded
 // on its own, a pixel is the mean of its samples. Then see-through blocks are blended, the characters are outlined, bright things glow.
-import { blockMatrix, cameraAt, cameraBasis, objectsAt } from './rig3d.js';
+import { apply, blockMatrix, cameraAt, cameraBasis, objectsAt } from './rig3d.js';
 import { effectiveLook, lightsAt } from './lit-data.js';
 import { buildBlock, buildFigure } from './lit-geom.js';
 import { C, fogMix, floorColor, headPaint, makeScene, shade, skyColor, sstep } from './lit-shade.js';
@@ -13,6 +13,29 @@ const NEAR = 0.05, BIG = 1e9;
 const COLS = 15;   // a material row: the 12 of lit-geom, then 12 rim allowed, 13 character, 14 opacity
 
 // The camera a picture is made for: its place and axes, the focal length in pixels and the principal point. fov is vertical; the picture is w x h.
+// Whether any of a block can be on the picture: not wholly behind the lens, nor wholly off one side of it (its bounding box, through the camera). A scene holds
+// every set its cuts visit (an episode's opening: 1,667 blocks) and one cut sees a few dozen; a block left out changes no pixel, since blocks cast no shadows (lit_render.py: guide._in_view).
+export function inView(ob, V) {
+  const R = blockMatrix(ob), [w, h, d] = (ob.size || [1, 1, 1]).map((v) => Math.max(Math.abs(+v), 1e-3)), pos = ob.pos || [0, 0, 0];
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, behind = 0;
+  for (const y of [0, h]) {
+    for (const [sx, sz] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+      const q = apply(R, [sx * w / 2, y, sz * d / 2]);
+      const dx = pos[0] + q[0] - V.E[0], dy = pos[1] + q[1] - V.E[1], dz = pos[2] + q[2] - V.E[2];
+      const z = dx * V.fwd[0] + dy * V.fwd[1] + dz * V.fwd[2];
+      if (z <= NEAR) { behind++; continue; }
+      const k = V.focal / z, x = V.cx + (dx * V.right[0] + dy * V.right[1] + dz * V.right[2]) * k, yy = V.cy - (dx * V.up[0] + dy * V.up[1] + dz * V.up[2]) * k;
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (yy < y0) y0 = yy;
+      if (yy > y1) y1 = yy;
+    }
+  }
+  if (behind === 8) return false;
+  if (behind) return true;   // through the lens plane: its outline on the picture is not this box
+  return x1 >= 0 && y1 >= 0 && x0 <= V.w && y0 <= V.h;
+}
+
 export function viewOf(cam, w, h, over = {}) {
   const { right, up, fwd } = cameraBasis(cam);
   return { E: cam.pos, right, up, fwd, w, h, focal: over.focal ?? (h / 2) / Math.tan(((cam.fov ?? 35) * Math.PI) / 360), cx: over.cx ?? w / 2, cy: over.cy ?? h / 2 };
@@ -161,7 +184,7 @@ export function renderLitCPU(rig, shot, f, w, h, o = {}) {
   const scene = o.scene !== false;
   const cast = shot.cast || [];
   const chosen = cast.filter((c) => !o.castIds || o.castIds.includes(c.id));
-  const objs = objectsAt(shot, f).map((ob) => ({ ob, b: buildBlock(ob, blockMatrix(ob)) }));
+  const objs = objectsAt(shot, f).filter((ob) => inView(ob, V)).map((ob) => ({ ob, b: buildBlock(ob, blockMatrix(ob)) }));
   const solid = objs.filter((x) => x.b.opacity >= 0.999).map((x) => x.b), glass = objs.filter((x) => x.b.opacity < 0.999);
   const figures = chosen.map((c) => buildFigure(rig, c, f, cast.indexOf(c), { mouth: o.mouths ? o.mouths[c.id] ?? null : null, blink: o.eyes ? o.eyes[c.id] === 'blink' : false }));
   if (o.parts) o.parts.push(...figureBoxes(V, figures, chosen));
