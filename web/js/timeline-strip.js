@@ -32,7 +32,10 @@ export function drawStrip(g, S, T, row, top, h, t) {
     if (!st || st === 'empty') continue;
     const x = geo.x(f) + inset;
     if (st === 'drawn') { g.fillStyle = T.st.approved; rr(g, x, top, cw, h, r); g.fill(); }
-    else if (st === 'held') {
+    else if (st === 'outdated') {   // approved, but made from something that has since changed: a violet cell with the green of an approved drawing along its foot
+      g.fillStyle = T.st.outdated; rr(g, x, top, cw, h, r); g.fill();
+      g.fillStyle = T.st.approved; g.fillRect(x, top + h * 0.62, cw, h * 0.38);
+    } else if (st === 'held') {
       g.globalAlpha = 0.3; g.fillStyle = T.st.approved; rr(g, x, top, cw, h, r); g.fill();
       g.globalAlpha = 0.55; g.strokeStyle = T.st.approved; g.lineWidth = 1; rr(g, x + 0.5, top + 0.5, cw - 1, h - 1, r); g.stroke(); g.globalAlpha = 1;
     } else if (st === 'stale') {

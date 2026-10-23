@@ -335,9 +335,10 @@ def _export(api, a):
 
 
 # Tools: studio ------------------------------------------------------------------------------------------------------
-tool("studio_overview", "Start here. Settings (review policy per image class, image workers, queue_paused, gen_size), "
-     "projects with shot ids and script version, library counts per kind, job counts per status, open notes, active agents. "
-     "Call it first and whenever you lose track.", fn=lambda api, a: {**api.get("/api/state"), "you": api.agent}, ro=True)
+tool("studio_overview", "Start here: settings (review policy, workers, paused), projects (shot ids, script version), "
+     "library and job counts, open notes, agents, `throughput` (a line: drawings approved, first-try rate, accepted seconds). "
+     "Call it first and whenever you lose track.",
+     fn=lambda api, a: {**api.get("/api/state"), "you": api.agent}, ro=True)
 tool("studio_guide", "The director's guide: workflow, cheap-motion rules, consistency, resource discipline, review manners. "
      "Read it once if you were not already briefed.", fn=lambda api, a: GUIDE.read_text("utf-8"), ro=True)
 tool("say", "Tell the person, in one or two plain sentences, what you are doing or just did ('Posing Bob's reach at frame "
@@ -638,9 +639,9 @@ tool("clear_drawings", "Remove drawings from a cel layer (all, `frames`, except 
      {"shot_id": SHOT, "layer_id": LAYER, "frames": ARR("Frames to remove (default all)", INT()),
       "keep": ARR("Frames to keep", INT())}, ["shot_id", "layer_id"],
      http=("POST", "/api/shots/{shot_id}/layers/{layer_id}/clear"))
-tool("shot_qa", "Measure a shot against its rig, per cast layer: pose error percentiles (shown drawing vs the rig), under-drawn "
-     "frames (error over pose_bound), drawn/rig scale median and spread, and pops (unexplained jumps in position or size). "
-     "Smooth = under-drawn frames and pops near zero, small scale spread.",
+tool("shot_qa", "Measure a shot against its rig, per cast layer: pose error percentiles (drawing vs rig), under-drawn frames "
+     "(error over pose_bound), scale spread, pops (jumps), `outdated` drawings (pose, camera, end key or design changed "
+     "since: frames, reasons, job_ids to job_redraw). Smooth = near zero.",
      {"shot_id": SHOT, "pose_bound": NUM(), "jump_bound": NUM()}, ["shot_id"],
      http=("GET", "/api/shots/{shot_id}/qa"), ro=True)
 tool("paint_background", "Queue a background plate from the layout guide (staging camera at `frame`, blocks, scale figures) and "

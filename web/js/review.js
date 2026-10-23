@@ -131,8 +131,9 @@ export function jobWait(job, ctx) {
       out.push({ text: `${a ? a.name : 'a deleted item'} · ${viewLabel(view)} view`, status: j?.status || 'missing' });
     } else if (dep.drawing) {
       const d = drawings.find((x) => x.id === dep.drawing);
-      if (d?.blob) continue;
-      const j = latest(jobs.filter((x) => x.drawing_id === dep.drawing));
+      const redo = d?.blob && dep.after ? jobs.find((x) => x.id === dep.after) : null;   // drawn from the result of a redraw that is on its way
+      if (d?.blob && !(redo && PENDING.includes(redo.status))) continue;
+      const j = redo || latest(jobs.filter((x) => x.drawing_id === dep.drawing));
       out.push({ text: j?.title ? `“${j.title}”` : `the drawing at frame ${d ? d.frame : '?'}`, status: j?.status || d?.status || 'missing' });
     }
   }
@@ -273,7 +274,8 @@ export async function mount(container, ctx) {
       el('header', {},
         el('div', { class: 'rv-title' }, el('b', {}, job.title || job.type), el('span', { class: 'p-pill', title: CLASS_HINT[job.review_class] || '' }, CLASS_LABEL[job.review_class] || job.review_class)),
         el('div', { class: 'p-hint' }, `Asked by ${job.requested_by || 'someone'} · drawn by ${job.worker || 'Codex'} · attempt ${job.attempt || 1} · ready `,
-          el('span', { class: 'rv-ago', dataset: { ts: jobSince(job) } }, timeAgo(jobSince(job))), ' · ', el('span', { class: pol === 'human' ? 'rv-you' : '' }, POLICY[pol]))),
+          el('span', { class: 'rv-ago', dataset: { ts: jobSince(job) } }, timeAgo(jobSince(job))), ' · ', el('span', { class: pol === 'human' ? 'rv-you' : '' }, POLICY[pol])),
+        job.previous && job.request?.note ? el('div', { class: 'p-hint rv-again' }, job.request.flag === 'outdated' ? 'Drawn again because it was out of date: ' : 'Drawn again because: ', job.request.note) : null),
       el('div', { class: 'rv-flip' }, el('div', { class: 'p-segbtn' }, seg), slider,
         el('span', { class: 'spacer' }), seesButton(ctx, job), el('button', { class: 'sm ghost', title: 'Enlarge', onclick: (e) => { e.stopPropagation(); zoom(ctx, [{ blob: job.result.blob, label: 'New result' }, ...(list[s.cmp] ? [{ blob: list[s.cmp].blob, label: list[s.cmp].now ? 'Currently approved' : shortLabel(list[s.cmp].label) }] : [])], job.title); } }, 'Enlarge ⤢')),
       stage,

@@ -29,7 +29,7 @@ sends `{name, args}` to `web/js/desktop.js`, which presses the interface's own b
 | **Shot** | One continuous setup: action text, duration (frames), environment, *staging camera* (3D, used for pose guides), *camera move* (2D pans/zooms/roll over the layers), layout blocks, cast and layers. |
 | **Cast member** | An asset placed in a shot, with mannequin pose keys and its own cel layer. |
 | **Layer** | `background`, `cel` (generated drawings of one cast member), `vector` (shapes and effects; a *title* is a vector layer made from words, see "Titles and credits"), `image` (a still), `guide`. Each has opacity, blend, parallax, cadence (`step`: ones/twos/threes), keyframed transform, effects and optional cycle. |
-| **Drawing** | A generated image at one frame of one cel layer. `origin` is `key` or `inbetween`. |
+| **Drawing** | A generated image at one frame of one cel layer. `origin` is `key` or `inbetween`. It remembers what it was made from (`made_from`), so that it can be flagged when that changes ("Outdated drawings"). |
 | **Job** | A frozen generation request: prompt + numbered images (references, pose guide, endpoints). Status: waiting → queued → running → review → approved / rejected / failed / cancelled. A job of type `audio` is a *take* of a sound cue. |
 | **Cue** | One sound written as text on a shot's (or scene's) timeline: `dialog`, `sfx`, `music` or `ambience`; made into audio by takes ("Audio"). |
 | **Voice** | `asset.voice` of a character: an ElevenLabs voice with its settings; composites and variants speak with their parent's. |
@@ -775,7 +775,92 @@ ellipsoid with its face disc and nose cone.
 In animatic mode a cel drawing held from frame d is not shown at frame f when it no longer stands for the rig: with J the
 head, wrists, elbows, knees and ankles projected at d (carried to f by `carry_matrix` when the layer carries) and at f,
 error = max |J_d − J_f| / (vertical span of J_f); above `STALE_POSE` = 0.12 the moving mannequin stands in instead.
-Final renders always show the drawings.
+Final renders always show the drawings. (A *held* drawing the rig has moved away from is "stale"; a drawing made for its own frame
+from something that has since changed is "outdated", below. The two are different cells on the timeline.)
+
+## Outdated drawings (`outdated.py`, `studio_outdated.py`, `web/js/outdated.js`)
+An approved drawing was made from things that can change afterwards: the pose and body of its character and the camera at its
+frame, the two drawings an in-between was drawn between, and the model sheet views the image model was given. When one of them
+changes the drawing is not wrong, but it was made for something that is no longer so. The studio says so and offers to redraw it;
+it never redraws on its own, and the person can leave a drawing as it is.
+- **What a drawing is made from** is `frozen.made_from`, written by `Studio.freeze` for a `key` or `inbetween` job (`outdated.made_from`)
+  and copied to the drawing by `approve`: `pose`, `body` and `camera` (short hashes of the character's evaluated pose at the drawing's
+  frame, of its body and markers, and of the staging camera there; numbers are rounded to 4 decimals as the previs fingerprint
+  rounds them and a joint at rest is a joint nobody mentioned, so saving the same keys again changes nothing), `ends` (an in-between's
+  two drawings: id, frame, blob, the job that approved each, key or in-between), `views` (the character's reference views the model
+  was given: library item, view, blob; a view the `MAX_IMAGES` cap left out is not named), `asset` (the library item that played the
+  character), `frame` and `v` (the record's version). The record is kept on the drawing (and so not sent with `GET
+  /api/shots/{id}/drawings`). **A drawing approved before this existed has none and is never flagged**, nor is one whose job was frozen
+  before; a record that does not say something is not compared on it.
+- **When a drawing is outdated** (`Studio.outdated(shot_id)`: `{layer_id: {frame: {drawing, job, origin, level, why, reasons, text}}}`):
+  `pose` ("The pose at frame 34 changed after this was drawn."), `body`, `camera`, `endpoint` (a drawing it was drawn between was
+  redrawn, replaced or cleared: "Drawn from Hana's key at 34 before that key was redrawn."; what is compared is the job that approved
+  the end drawing, so one registered to the rig again, which keeps its job, is still the same drawing) and `design` (an approved view it
+  was given was replaced: "The approved front view of Hana was replaced after this was drawn."; or the member was recast as another
+  library item). A drawing can have several reasons and all are told. It is right again, and the mark goes, when the cause is undone
+  (the pose put back, the same picture approved again: the hashes and blobs match) or when it is redrawn. Not covered: the 2D camera
+  move, layout blocks, lights and sound; a change to those that matters is asked for with a redraw or a note.
+- **Computed on read, cheaply.** Nothing is stored about the answer. The signatures of a shot's poses, bodies and cameras and what each
+  frame of a cel layer shows (drawn, held, stale, empty: the stale check projects the rig twice per frame, about 3 ms) are kept under
+  `(shot, Store.rev(shot), scene, Store.rev(scene))`, revisions read before the documents as the previs summary does (`_shot_key`,
+  `_kept`), and a library item's approved views under the item's revision. A shot with no drawing that has a record costs one query.
+  `frame_states` uses the same kept classification, so a long shot's timeline no longer works its stale frames out on every refresh
+  (0.7 s a layer for 240 frames, once per edit now).
+- **What shows.** `frame_states` (`GET /api/shots/{id}/frames`) gives the frame of an outdated drawing the state `outdated` (a pending
+  job for the frame still shows its own state) and each layer an `outdated` map `{frame: {why, text, redrawing}}`;
+  `GET /api/shots/{id}/outdated` says it in full; `shot_qa` (`Studio.qa_report`) adds `outdated` to each cast layer: `{count, frames,
+  reasons: [{why, text, frames, job_ids}]}`, the job ids being what `job_redraw` takes. The timeline: a violet cell with a green foot in
+  the frame strip, a violet dot on the drawing's cell, the reason on hover, **a line above the transport** ("3 drawings are out of date:
+  the pose changed (2) and the camera changed (1)", *Show*, *Redraw outdated drawings*), the same action in the selected layer's toolbar
+  and menu and, for a range of selected frames, a *Redraw outdated (N)* button beside *Note on frames*. The Review card of a redraw says
+  why it was drawn again.
+- **Redrawing** (`POST /api/shots/{id}/redraw-outdated {layer_id?, frames?}`, `Studio.redraw_outdated`) asks for a new attempt of each
+  outdated drawing through `Studio.redraw`, the existing path: the reasons are the job's note ("The pose at frame 34 changed after this
+  was drawn. Draw it again for the pose guide and references as they are now."; it reaches the image model as the correction of the last
+  attempt), the job is a second attempt of the one that drew it (`previous`, `request.flag = "outdated"`), review applies as to any
+  drawing of its class, and the previs gate holds it like any other (`held` says how many wait). A drawing already being redrawn is left
+  alone. Keys are asked for first, and **an in-between is drawn from the new version of a drawing it is drawn between**: its `deps` entry
+  for that drawing carries `after: <the redraw's job>` and the engine does not freeze it until that job is decided (`deps_state`;
+  `_waiting_on` and the Review tab say what it waits for; a second try of the redraw takes over what waited for the first,
+  `_follow_redraw`). When the redraw of a key is approved, the in-betweens that were drawn from the old one become outdated in their turn
+  (`endpoint`) unless they were redrawn in the same batch. The person's request is recorded as an action for the director.
+- **Interface and director.** The director sees the same list in `shot_qa`; it is told to say which drawings an edit left behind and to
+  redraw (`job_redraw`, the reason as the note, keys before the in-betweens drawn from them) only when the person wants the drawings to
+  follow the change. No tool was added.
+
+## Throughput (`studio_metrics.py`, `web/js/progress.js`)
+How fast does the studio turn requests for drawings into accepted animation? `Studio.metrics(project_id=None, since=None)` answers from the
+jobs' own histories (`events`, `review.ts`, `created`) and from what the shots show now; `GET /api/metrics?project=…&hours=24` (or
+`&since=<epoch>`; neither: the whole history) returns it, the interface's **Progress** tab (right-hand panel, beside Review) shows it, and
+`studio_overview` carries a one-line `throughput` (the last 24 hours, worked out at most every 5 s).
+- **Counted**: the drawings of characters (`key` and `inbetween` jobs). Reference sheets, backgrounds, set pieces and sound have their own
+  cost and their own review. A job is in the window by when things happened to it: *asked* when it was made (a second try is asked for too),
+  *approved* or *rejected* when it was decided.
+- **Numbers**: `drawings.asked / approved / rejected` (and per class, `by_class`); `redraws`: the asked jobs that were a second try (`previous`,
+  which `redraw` and a rejection with a new attempt set; `attempt` also rises when a failed job is retried, which is not a second try of a
+  picture) and `redone_for_changes`: those made because what the drawing was made from changed (`request.flag = "outdated"`: not a failure, so
+  `redraws_per_approved` = redraws ÷ approved leaves them out); `first_pass`: of the first attempts decided in the window, the share
+  approved (`rate`, with `decided` and `approved`); `time.machine_s`: the median of *ready for review − the last start before it* (the
+  image worker's time on a drawing, `n` samples); `time.review_wait_s`: the median of *decided − ready for review* (automatic approvals wait
+  for nobody and are left out); `waiting`: drawings in review now and how long the oldest has waited.
+- **Accepted screen-seconds** (`screen`): the frames of every cel layer of every shot (of the project) that approved drawings cover now:
+  the layer's own drawing for a frame ("drawn", outdated ones included: they are approved), or an earlier drawing the rig still fits
+  ("held"); a held drawing the rig has moved away from ("stale") does not count, so one key does not accept the rest of the shot. Over the
+  shot's frame rate. A frame counts once for each character on it (two characters for one second are two). `per_hour` is what the drawings
+  approved in the window cover (`in_window_seconds`), over the hours of the window (`hours`: the window, or since the first job when it is the
+  whole history, at least a minute). The frames come from the same kept classification as the timeline.
+- **Kept** under `Store.changes(collection)` of jobs, drawings, shots and scenes (a write to any document of the collection changes it) and the
+  half minute; the jobs are read with `Store.rows`, which takes the named fields and the `updated` column's window without parsing the
+  prompts and image lists a job carries. `line` is the sentence: "Last 24 hours: 12 drawings approved of 18 asked for, 83% right the first
+  time, 2 rejected. 4.3 s of animation accepted in all, 0.9 s for each hour of the window. Typically a drawing takes 70 s to draw and waits 14
+  min for review."
+- **The Progress tab** has seven cards in plain words, each with its number and a line on what it means: *Drawings accepted*, *Right the
+  first time*, *Extra tries per drawing*, *Time to draw one*, *Wait for a decision*, *Animation accepted*, *Accepted per hour*; when a
+  number is poor (`POOR` in `progress.js`: at least 6 asked and under half accepted; at least 5 decided and under 60 % first time; more
+  than one redraw per drawing; a drawing taking over 4 min; waiting over 15 min; under 0.5 s an hour) the card is marked and the line adds
+  what to do (improve the model sheet, check the pose in Rig & staging, add image workers, open Review or let a director approve in-betweens,
+  use cheaper motion). A line on top says what is waiting for review and for how long. The window is the day, the week or all time, for the
+  open project or every project.
 
 ## Depth sort (`compose.plate_order`, `web/js/compositor-plate.js` plateOrder)
 With `shot.depth_sort`, the cast's cel layers and the set pieces' cut-out layers (image layers with `object_id`) are
@@ -816,6 +901,9 @@ also gets the run's original approved keys as **anchors** for the design (`_anch
 character's **detail sheets** (`model.DETAIL_SPECS`: expressions, mouth shapes, hands, asked for on their own and drawn from
 the front view) come only when the frame needs one (`_detail_sheets`: an expression, a spoken line, a hand shape other than
 relaxed). Drawing selection (`qa.needed_frames`) also asks for a drawing where the expression or the lip-sync mouth changes.
+A key or an in-between also records what it is made from (`frozen.made_from`: the pose, body and camera at its frame, the
+drawings it is drawn between and the model sheet views it is given), which is how a drawing is later found to be out of date
+("Outdated drawings").
 
 In this order, most important first, each with a label that says what it is for: the neighbouring drawings placed on
 this canvas (an in-between's start and end; a key's nearest approved drawings before and after), the model sheet views,

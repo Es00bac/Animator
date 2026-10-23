@@ -44,6 +44,7 @@ class Store:
         (self.root / "exports").mkdir(exist_ok=True)
         self._lock = threading.RLock()
         self._rev = {}   # (collection, id) -> how many times this process has written or deleted the document (see rev)
+        self._crev = {}  # collection -> how many times this process has written or deleted any of its documents (see changes)
         self._db = sqlite3.connect(self.root / "studio.db", check_same_thread=False, isolation_level=None)
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute(
@@ -66,12 +67,14 @@ class Store:
                 (coll, doc["id"], json.dumps(doc, separators=(",", ":")), doc["updated"]),
             )
             self._rev[(coll, doc["id"])] = self._rev.get((coll, doc["id"]), 0) + 1
+            self._crev[coll] = self._crev.get(coll, 0) + 1
         return doc
 
     def delete(self, coll: str, id: str) -> bool:
         with self._lock:
             cur = self._db.execute("DELETE FROM docs WHERE coll=? AND id=?", (coll, id))
             self._rev[(coll, id)] = self._rev.get((coll, id), 0) + 1
+            self._crev[coll] = self._crev.get(coll, 0) + 1
         return cur.rowcount > 0
 
     def rev(self, coll: str, id: str) -> int:
@@ -80,6 +83,11 @@ class Store:
         What is worked out from a document can be kept under (id, rev): read the rev BEFORE the document, so that a write
         in between can only make the kept answer newer than its key, never older. 0 until the process writes it."""
         return self._rev.get((coll, id), 0)
+
+    def changes(self, coll: str) -> int:
+        """The same for a whole collection: a number that changes whenever any document of it is written or deleted (what is
+        worked out from many documents, such as the throughput numbers, is kept under it)."""
+        return self._crev.get(coll, 0)
 
     def list(self, coll: str, **match) -> list:
         """Documents of a collection in update order; match filters on top-level fields (None matches anything),
@@ -103,6 +111,32 @@ class Store:
         if match:  # exact semantics for anything SQLite compared loosely
             docs = [d for d in docs if all(v is None or d.get(k) == v for k, v in match.items())]
         return docs
+
+    def rows(self, coll: str, names, since: float | None = None, **match) -> list:
+        """The named fields of every document of a collection as dicts, in update order, without parsing the rest of each
+        document (jobs carry prompts and image lists that a count has no use for). A name may be dotted ("review.ts"); an array
+        or object value is parsed. since: only documents written at or after that time (their `updated`, read from its own column).
+        match: top-level fields that must equal a value, or be one of a list of values."""
+        names = list(names)
+        for n in [*names, *match]:
+            if not n.replace("_", "").replace(".", "").isalnum():
+                raise ValueError("bad field name")
+        cols = ", ".join(f"json_extract(body, '$.{n}'), json_type(body, '$.{n}')" for n in names)
+        where, args = ["coll=?"], [coll]
+        if since is not None:
+            where.append("updated >= ?")
+            args.append(since)
+        for k, v in match.items():
+            if isinstance(v, (list, tuple, set)):
+                where.append(f"json_extract(body, '$.{k}') IN ({','.join('?' * len(v))})")
+                args += list(v)
+            else:
+                where.append(f"json_extract(body, '$.{k}') = ?")
+                args.append(v)
+        with self._lock:
+            found = self._db.execute(f"SELECT {cols} FROM docs WHERE {' AND '.join(where)} ORDER BY updated", args).fetchall()
+        return [{n: json.loads(r[2 * i]) if r[2 * i + 1] in ("object", "array") else r[2 * i] for i, n in enumerate(names)}
+                for r in found]
 
     def peek(self, coll: str, id: str, *fields: str) -> tuple | None:
         """The named top-level fields of one document (JSON values parsed), without parsing the rest of it: None when there is

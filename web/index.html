@@ -58,12 +58,14 @@ try { var w = new URLSearchParams(location.hash.slice(1)).get('ws'); if (['scrip
       <button data-tab="director" class="active">Director</button>
       <button data-tab="activity">Activity</button>
       <button data-tab="review">Review <span class="badge" id="review-count"></span></button>
+      <button data-tab="progress" title="How fast drawings are becoming finished animation">Progress</button>
       <button data-tab="notes">Notes <span class="badge" id="notes-count"></span></button>
       <button data-tab="agents">Agents</button>
     </nav>
     <section data-pane="director" class="pane active" id="director-pane"></section>
     <section data-pane="activity" class="pane" id="activity-pane"></section>
     <section data-pane="review" class="pane" id="review-pane"></section>
+    <section data-pane="progress" class="pane" id="progress-pane"></section>
     <section data-pane="notes" class="pane" id="notes-pane"></section>
     <section data-pane="agents" class="pane" id="agents-pane"></section>
   </aside>

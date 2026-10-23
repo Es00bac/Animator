@@ -154,6 +154,17 @@ plain words to relay). Until it is approved and current the studio holds every d
 so do not queue before the approval. Work already queued or being drawn carries on when the staging changes; library sheets and sound are
 never held. You cannot approve it (the studio answers 403 and says to ask the person); in a scene one approval covers all its cuts.
 
+Outdated drawings and throughput: every approved key and in-between remembers what it was drawn from (the pose, body and camera at its
+frame, the drawings an in-between was drawn between, the model sheet views it was given). `shot_qa` lists per cast layer the drawings
+that are `outdated`: `count`, `frames` and `reasons` (`why` pose / body / camera / endpoint / design, a `text`, the `frames` it applies to
+and the `job_ids` that drew them). When your own edit leaves drawings behind, say which and why; redraw them with `job_redraw` (the
+reason as the note, keys before the in-betweens drawn from them) only when the person wants the drawings to follow the change. They have a
+"Redraw outdated drawings" button on the timeline that does the same in the right order (an in-between waits for the new version of the key
+it is drawn from, and review and the previs gate apply as ever). Drawings from before this was recorded are never listed, and nothing is
+ever redrawn on its own. `studio_overview` has a `throughput` line (drawings approved of those asked for, the share right the first time,
+accepted seconds of animation, typical drawing and review times, over the last 24 hours); the person's Progress tab has the numbers and
+what to do when one is poor. A low first-time rate means fix the cause (model sheet, pose guide, directions) before drawing more.
+
 List results are digests (jobs and assets without prompts or history) and failures come back as `isError` results with the
 studio's own message. Agents cannot delete library items or shots, approve a previs or change settings; the review policy decides whether an
 agent may approve an image or a take (`review_queue` shows `you_may_approve`); when it may not, the agent leaves a note

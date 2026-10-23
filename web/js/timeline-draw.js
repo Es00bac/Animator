@@ -16,6 +16,7 @@ export function readTheme(el) {
   for (const s of SLOT_STATUS) st[s] = v(`--st-${s}`, '#999');
   st.stale = v('--st-stale', '#e8702a');   // a held drawing the rig has moved away from
   st.previs = v('--st-previs', '#c98a12');   // a drawing on hold until the person approves the shot's previs
+  st.outdated = v('--st-outdated', '#a448c8');   // an approved drawing made from something that has since changed
   return {
     cams: camColors(v),   // a scene's cameras, one colour each (the same as in the viewport)
     st, text: v('--text', '#1d1d1f'), muted: v('--muted', '#6b6a66'), faint: v('--faint', '#9a9892'), line: v('--line', '#e2e0da'),
@@ -234,6 +235,10 @@ function drawCel(g, S, T, row, y, t) {
       if (key) { g.strokeStyle = 'rgba(0,0,0,.35)'; g.lineWidth = 1; rr(g, x + 0.5, cy - h / 2 + 0.5, cw - 1, h - 1, 2.5); g.stroke(); }
     }
     if (d.blob && d.status !== 'approved') { g.fillStyle = T.st.approved; g.fillRect(x + 1, cy + h / 2 - 3, Math.max(1, cw - 2), 3); }
+    if (row.fs?.outdated?.[d.frame]) {   // made from something that has since changed: a violet dot on the cell, as in the strip below
+      g.beginPath(); g.arc(x + cw / 2, cy - h / 2 - 1, 3.4, 0, 6.2832);
+      g.fillStyle = T.st.outdated; g.fill(); g.strokeStyle = T.panel; g.lineWidth = 1.2; g.stroke();
+    }
     if (S.hover?.row?.id === row.id && S.hover.frame === d.frame && !S.hover.diamond) {
       g.strokeStyle = T.text; g.lineWidth = 1.5; rr(g, x - 0.5, cy - h / 2 - 0.5, cw + 1, h + 1, 3); g.stroke();
     }
