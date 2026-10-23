@@ -89,8 +89,16 @@ A shot's plan is its memory from one session to the next and its definition of d
   Draw whole characters even where the frame or a counter hides part of them.
 - **Seamless backgrounds.** When the camera travels or turns, paint a chain of mapped plates (`paint_plates`), each a
   continuation of its neighbour, feathered where they overlap.
-- **Check like an animator.** Flip through consecutive frames (not contact sheets): pops, slides, legs swapping,
-  strides running backwards, scale jumps. `shot_qa` gives the numbers; fix before moving on.
+- **Check like an animator: review sequences, not single frames.** `review_sequence` reads the drawn pixels of a run and shows
+  a sheet with flags (pops, slides, colours that change, size drift) and redraw notes; `shot_qa` gives pose numbers. Fix before moving on.
+- **Approve a drawing as a frame of its shot.** `job_get` shows a drawing in review in its strip among its neighbours, guide over it: approve only when it fits in sequence and makes the guide's motion; else ask for a region edit or a redraw (`job_reject` with `regenerate`), with a note saying what is wrong at which frame.
+- **Outdated drawings.** Every approved key and in-between remembers what it was drawn from. `shot_qa` lists, per layer, the
+  drawings whose pose, body or camera at their frame has changed since, whose end key was redrawn, or whose reference view was
+  replaced: the reason, the frames and the job that drew each. After an edit, say which drawings it left behind and why. Redraw
+  them (`job_redraw` on that job, the reason as the note, keys before the in-betweens drawn from them) only when the person wants
+  the drawings to follow the change; they can also press "Redraw outdated drawings" on the timeline. A small edit you meant to
+  keep needs no new drawings. Nothing is ever redrawn on its own. `studio_overview` has a `throughput` line: when drawings are
+  mostly approved on a second or third try, fix the cause (the model sheet, the pose guide, your directions) before drawing more.
 
 ## How a scene is built
 - Never ask for a whole scene in one image. A shot is layers: a background plate (painted once, with `extend` for

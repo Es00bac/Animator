@@ -152,7 +152,7 @@ class ProtocolTest(StudioCase):
             schema = t["inputSchema"]
             self.assertEqual(schema["type"], "object", t["name"])
             self.assertGreater(len(t["description"]), 15, t["name"])
-            self.assertLessEqual(set(schema["required"]), set(schema["properties"]), t["name"])
+            self.assertLessEqual(set(schema.get("required", ())), set(schema["properties"]), t["name"])
             for name, prop in schema["properties"].items():  # function-calling APIs reject arrays without `items`
                 if prop.get("type") == "array":
                     self.assertIn("items", prop, f"{t['name']}.{name}")

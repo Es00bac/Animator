@@ -86,9 +86,11 @@ class Store:
 
     def coll_rev(self, coll: str) -> int:
         """The same for a whole collection: a number that changes whenever a document of it is written or deleted (by this process).
-        Cheap to read, so an answer made from many documents (what every frame of a shot shows) can be kept under it; any write to the
-        collection, whichever document, makes the kept answer out of date, which is never wrong, only sometimes early."""
+        Cheap to read, so an answer made from many documents (what every frame of a shot shows, the throughput numbers) can be kept
+        under it; any write to the collection, whichever document, makes the kept answer out of date, which is never wrong, only
+        sometimes early."""
         return self._crev.get(coll, 0)
+
 
     def list(self, coll: str, **match) -> list:
         """Documents of a collection in update order; match filters on top-level fields (None matches anything),
@@ -112,6 +114,32 @@ class Store:
         if match:  # exact semantics for anything SQLite compared loosely
             docs = [d for d in docs if all(v is None or d.get(k) == v for k, v in match.items())]
         return docs
+
+    def rows(self, coll: str, names, since: float | None = None, **match) -> list:
+        """The named fields of every document of a collection as dicts, in update order, without parsing the rest of each
+        document (jobs carry prompts and image lists that a count has no use for). A name may be dotted ("review.ts"); an array
+        or object value is parsed. since: only documents written at or after that time (their `updated`, read from its own column).
+        match: top-level fields that must equal a value, or be one of a list of values."""
+        names = list(names)
+        for n in [*names, *match]:
+            if not n.replace("_", "").replace(".", "").isalnum():
+                raise ValueError("bad field name")
+        cols = ", ".join(f"json_extract(body, '$.{n}'), json_type(body, '$.{n}')" for n in names)
+        where, args = ["coll=?"], [coll]
+        if since is not None:
+            where.append("updated >= ?")
+            args.append(since)
+        for k, v in match.items():
+            if isinstance(v, (list, tuple, set)):
+                where.append(f"json_extract(body, '$.{k}') IN ({','.join('?' * len(v))})")
+                args += list(v)
+            else:
+                where.append(f"json_extract(body, '$.{k}') = ?")
+                args.append(v)
+        with self._lock:
+            found = self._db.execute(f"SELECT {cols} FROM docs WHERE {' AND '.join(where)} ORDER BY updated", args).fetchall()
+        return [{n: json.loads(r[2 * i]) if r[2 * i + 1] in ("object", "array") else r[2 * i] for i, n in enumerate(names)}
+                for r in found]
 
     def peek(self, coll: str, id: str, *fields: str) -> tuple | None:
         """The named top-level fields of one document (JSON values parsed), without parsing the rest of it: None when there is

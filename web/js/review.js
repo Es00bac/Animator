@@ -131,8 +131,9 @@ export function jobWait(job, ctx) {
       out.push({ text: `${a ? a.name : 'a deleted item'} · ${viewLabel(view)} view`, status: j?.status || 'missing' });
     } else if (dep.drawing) {
       const d = drawings.find((x) => x.id === dep.drawing);
-      if (d?.blob) continue;
-      const j = latest(jobs.filter((x) => x.drawing_id === dep.drawing));
+      const redo = d?.blob && dep.after ? jobs.find((x) => x.id === dep.after) : null;   // drawn from the result of a redraw that is on its way
+      if (d?.blob && !(redo && PENDING.includes(redo.status))) continue;
+      const j = redo || latest(jobs.filter((x) => x.drawing_id === dep.drawing));
       out.push({ text: j?.title ? `“${j.title}”` : `the drawing at frame ${d ? d.frame : '?'}`, status: j?.status || d?.status || 'missing' });
     }
   }
@@ -215,6 +216,13 @@ export async function mount(container, ctx) {
     } catch (e) { ctx.toast(e.message, 'error'); }
   }
 
+  // The frames around a drawing, looked at together: in its shot (opening it first), on its layer.
+  async function sequenceAround(job) {
+    await gotoShot(ctx, job.shot_id, job.frame);
+    const waiting = (job.type === 'key' || job.type === 'inbetween') && job.status === 'review' && job.result?.blob;   // a drawing waiting for review is shown in place
+    if (ctx.state.shot?.id === job.shot_id) ctx.showSequence({ layerId: job.layer_id, frame: job.frame, candidates: waiting ? job.id : undefined });
+  }
+
   // A drawing that this result would replace, shown as an extra picture to compare against.
   function replaces(job) {
     const a = job.asset_id && ctx.state.assets.find((x) => x.id === job.asset_id);
@@ -273,7 +281,8 @@ export async function mount(container, ctx) {
       el('header', {},
         el('div', { class: 'rv-title' }, el('b', {}, job.title || job.type), el('span', { class: 'p-pill', title: CLASS_HINT[job.review_class] || '' }, CLASS_LABEL[job.review_class] || job.review_class)),
         el('div', { class: 'p-hint' }, `Asked by ${job.requested_by || 'someone'} · drawn by ${job.worker || 'Codex'} · attempt ${job.attempt || 1} · ready `,
-          el('span', { class: 'rv-ago', dataset: { ts: jobSince(job) } }, timeAgo(jobSince(job))), ' · ', el('span', { class: pol === 'human' ? 'rv-you' : '' }, POLICY[pol]))),
+          el('span', { class: 'rv-ago', dataset: { ts: jobSince(job) } }, timeAgo(jobSince(job))), ' · ', el('span', { class: pol === 'human' ? 'rv-you' : '' }, POLICY[pol])),
+        job.previous && job.request?.note ? el('div', { class: 'p-hint rv-again' }, job.request.flag === 'outdated' ? 'Drawn again because it was out of date: ' : 'Drawn again because: ', job.request.note) : null),
       el('div', { class: 'rv-flip' }, el('div', { class: 'p-segbtn' }, seg), slider,
         el('span', { class: 'spacer' }), seesButton(ctx, job), el('button', { class: 'sm ghost', title: 'Enlarge', onclick: (e) => { e.stopPropagation(); zoom(ctx, [{ blob: job.result.blob, label: 'New result' }, ...(list[s.cmp] ? [{ blob: list[s.cmp].blob, label: list[s.cmp].now ? 'Currently approved' : shortLabel(list[s.cmp].label) }] : [])], job.title); } }, 'Enlarge ⤢')),
       stage,
@@ -289,7 +298,8 @@ export async function mount(container, ctx) {
           el('select', { 'aria-label': 'Note type', onchange: (e) => { s.verdict = e.target.value; } }, ['fix', 'good', 'idea', 'question'].map((v) => el('option', { value: v, selected: v === s.verdict }, v))),
           btn('Add note', '', addNote, noShot ? 'Notes are pinned to a shot; use Reject & redraw to comment on a reference sheet.' : 'Pin your note to this frame of the shot', noShot)),
         job.shot_id ? el('button', { class: 'ghost sm', title: 'Open the shot at this frame with this drawing in place, where it will sit once approved: the way to tell if it fits',
-          onclick: (e) => { e.stopPropagation(); if (ctx.seeInShot && job.frame != null) ctx.seeInShot(job); else gotoShot(ctx, job.shot_id, job.frame); } }, `See it in the shot${job.frame != null ? ` (f${job.frame})` : ''}`) : null));
+          onclick: (e) => { e.stopPropagation(); if (ctx.seeInShot && job.frame != null) ctx.seeInShot(job); else gotoShot(ctx, job.shot_id, job.frame); } }, `See it in the shot${job.frame != null ? ` (f${job.frame})` : ''}`) : null,
+        job.shot_id && job.layer_id && job.frame != null ? el('button', { class: 'ghost sm', title: 'Play the frames around this drawing together and see what the numbers find in them', onclick: (e) => { e.stopPropagation(); sequenceAround(job); } }, 'In sequence') : null));
     return c;
   }
 
@@ -310,7 +320,9 @@ export async function mount(container, ctx) {
     const j = ctx.state.overview?.jobs || {};
     const busy = [j.running ? `${j.running} being drawn` : '', j.queued ? `${j.queued} in line` : '', j.waiting ? `${j.waiting} waiting on earlier drawings` : ''].filter(Boolean).join(' · ');
     head.replaceChildren(
-      el('div', { class: 'rv-line' }, el('b', {}, all.length ? `${all.length} waiting for review` : 'Nothing to review'), el('span', { class: 'p-hint' }, busy ? ` · coming up: ${busy}` : '')),
+      el('div', { class: 'rv-line' }, el('b', {}, all.length ? `${all.length} waiting for review` : 'Nothing to review'), el('span', { class: 'p-hint' }, busy ? ` · coming up: ${busy}` : ''), el('span', { class: 'spacer' }),
+        el('button', { class: 'sm ghost', title: 'Play a run of the open shot’s drawings together and see what the numbers find in them: pops, colour changes, sliding feet, size drift. It uses the frames you selected on the timeline, or the ones around the playhead.',
+          onclick: () => ctx.showSequence({ range: ctx.state.range, layerId: ctx.state.range?.layerId || undefined }) }, 'Review a sequence')),
       el('div', { class: 'p-chips' }, [['all', 'All', all.length], ...Object.keys(CLASS_LABEL).map((k) => [k, CLASS_LABEL[k], counts[k]])].map(([k, label, n]) =>
         el('button', { class: `p-chip${S.cls === k ? ' on' : ''}`, title: CLASS_HINT[k] || 'Everything', onclick: () => { S.cls = k; S.sigBody = ''; draw(); } }, `${label} `, el('span', { class: 'n' }, n)))),
       el('div', { class: 'p-hint' }, el('kbd', {}, 'A'), ' approve  ', el('kbd', {}, 'R'), ' reject  ', el('kbd', {}, 'J'), '/', el('kbd', {}, 'K'), ' next/previous  ', el('kbd', {}, 'F'), ' flip  ', el('kbd', {}, 'P'), ' play a sound'));

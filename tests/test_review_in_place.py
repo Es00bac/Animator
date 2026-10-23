@@ -406,6 +406,38 @@ class EditTest(ReviewCase):
         self.assertEqual(s._get("drawings", d["id"])["blob"], job["result"]["blob"])
         self.assertEqual(s.candidates(self.shot["id"]), [])
 
+    def test_an_edited_drawing_is_still_made_from_what_it_was_drawn_for_and_is_drawn_again_by_the_job_that_drew_it(self):
+        """Outdated drawings (studio_outdated.py): an edit of a part does not change what the drawing was drawn for, and when that changes
+        drawing it again is the job that drew it, not the edit repeated."""
+        s = self.s
+        made = {"v": 1, "frame": 12, "asset": self.mara["id"], "pose": "0123456789abcdef"}   # a pose that is not the one at frame 12 now
+        d = s._get("drawings", self.old["id"])
+        d["made_from"] = made
+        s.store.put("drawings", d)
+        job = self.edit_to_review()
+        s.approve(job["id"], "user")
+        d = s._get("drawings", self.old["id"])
+        self.assertEqual((d["approved_job"], d["made_from"]), (job["id"], made))
+        self.assertEqual(s.drawn_by(job["id"]), self.base_job["id"])
+        self.assertEqual(s.drawn_by(self.base_job["id"]), self.base_job["id"])
+        self.assertIsNone(s.drawn_by(None))
+        self.assertEqual(s.outdated(self.shot["id"])[self.layer][12]["job"], self.base_job["id"], "asked for again through the job that drew it")
+        out = s.redraw_outdated(self.shot["id"], by="user")
+        self.assertEqual([(q["frame"], q["layer_id"]) for q in out["queued"]], [(12, self.layer)], out)
+        again = s._get("jobs", out["queued"][0]["job_id"])
+        self.assertEqual((again["type"], again["previous"]), ("key", self.base_job["id"]))
+
+    def test_an_edit_that_replaces_a_waiting_candidate_takes_what_the_candidate_was_drawn_for(self):
+        s = self.s
+        d, cand = self.drawing(30, figure(shirt=(30, 200, 30)), status="review")
+        made = {"v": 1, "frame": 30, "asset": self.mara["id"], "pose": "fedcba9876543210"}
+        cand["frozen"]["made_from"] = made
+        s.store.put("jobs", cand)
+        job = s.redraw(cand["id"], "a red glove", "user", self.hand_region())
+        drain(s.engine)
+        s.approve(s._get("jobs", job["id"])["id"], "user")
+        self.assertEqual(s._get("drawings", d["id"])["made_from"], made)
+
     def test_the_review_policy_and_the_persons_role_decide_who_approves_an_edit(self):
         s = self.s
         job = self.edit_to_review(by="claude")

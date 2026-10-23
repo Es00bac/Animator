@@ -11,6 +11,9 @@ Measured per cel layer of a cast member and per frame f (docs/design.md "Shot QA
   jump      the frame-to-frame change of the drawn silhouette's box (center, height) that the rig's motion does not
             explain, over the figure height: a pop in position or size
 
+Nothing here reads a drawing's colours or outline, only its alpha bounding box: a figure that turns from red to blue between two
+frames passes. `sequence.py` (docs/design.md "Sequence review") judges a run of frames from the drawn pixels.
+
 `report(store, shot)` summarizes every cast layer; `needed_frames` says where new drawings must go so that the pose
 error stays under a bound (auto-timing: ones in fast motion, twos or threes in slower motion, holds when still).
 """

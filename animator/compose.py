@@ -738,6 +738,60 @@ def depth_keys(shot: dict, f: float) -> dict:
     return out
 
 
+def frame_matrix(shot: dict, layer: dict, f: float, size=None) -> np.ndarray:
+    """3x3 taking shot-frame pixels to composition pixels (of `size`, default the shot's) for a layer at frame f: the layer's
+    shake, the 2D camera move with its parallax and the layer's own transform, as render_frame composes them for a
+    picture generated for a window of the frame (the carry of a held drawing comes after it, see carry_matrix). A point
+    the staging camera projects (rig.project) lands where the layer would draw it."""
+    W, H = int(shot.get("width", 1920)), int(shot.get("height", 1080))
+    ow, oh = (int(size[0]), int(size[1])) if size else (W, H)
+    cam = timing.keyed((shot.get("camera") or {}).get("keys") or [], f, CAMERA2D_PROPS, CAMERA_DEFAULT)
+    dx, dy = _shake(layer, f, float(shot.get("fps") or 24))
+    return _S(ow / W, oh / H) @ _T(dx, dy) @ _camera_matrix(cam, layer.get("parallax", 1.0), W, H) \
+        @ _layer_matrix(layer, _props(layer, f), W, H, W, H, "none")
+
+
+def _place(store, shot: dict, layer: dict, f: float, mode: str, ow: int, oh: int, cam: dict, cache, given=None, props=None,
+           candidates: bool = False, marks: dict | None = None):
+    """Where a layer's picture lands in a render of ow x oh at frame f: ((x, y, premultiplied piece), m, picture), m taking
+    the picture's pixels to the output's; None when the layer shows nothing there. `given` is a picture to place instead of
+    the layer's own (render_frame's rig overlay). candidates and marks: see _source."""
+    W, H = int(shot.get("width", 1920)), int(shot.get("height", 1080))
+    src = given or _source(store, shot, layer, f, mode, ow / W, cache, candidates, marks)
+    if src is None:
+        return None
+    img, nw, nh, (ox, oy, sx, sy), *placed = src
+    fit = placed[0] if placed else "none" if layer.get("kind") == "vector" else layer.get("fit") or "cover"
+    carry = placed[1] if len(placed) > 1 else np.eye(3)  # a held drawing carried along with the rig
+    dx, dy = _shake(layer, f, float(shot.get("fps") or 24))
+    to_view = _S(ow / W, oh / H) @ _T(dx, dy) @ _camera_matrix(cam, layer.get("parallax", 1.0), W, H) \
+        @ _layer_matrix(layer, props or _props(layer, f), W, H, nw, nh, fit)  # nominal image pixels -> output pixels
+    m = to_view @ carry @ _T(ox, oy) @ _S(sx, sy)  # image pixels -> output pixels
+    if not np.isfinite(m).all() or abs(np.linalg.det(m)) < 1e-12:
+        return None  # collapsed or broken placement: nothing to draw
+    try:
+        piece = _warp(img, m, ow, oh)
+    except (ArithmeticError, ValueError):  # a placement too extreme to sample (e.g. numerically singular)
+        return None
+    return None if piece is None else (piece, m, img)
+
+
+def layer_rgba(store, shot: dict, layer: dict, f: float, size=None, mode: str = "final", cache: dict | None = None):
+    """One layer alone, placed exactly as render_frame places it at frame f (exposure, cycles, carry, the layer's transform,
+    the camera move, shake): (RGBA picture of `size`, transparent where the layer draws nothing, m) with m taking the layer's
+    own picture (the drawing's pixels) to the output's, or None when the layer shows nothing at f."""
+    W, H = int(shot.get("width", 1920)), int(shot.get("height", 1080))
+    ow, oh = (int(size[0]), int(size[1])) if size else (W, H)
+    cam = timing.keyed((shot.get("camera") or {}).get("keys") or [], f, CAMERA2D_PROPS, CAMERA_DEFAULT)
+    placed = _place(store, shot, layer, f, mode, ow, oh, cam, cache)
+    if placed is None:
+        return None
+    (x, y, im), m, _img = placed
+    out = Image.new("RGBa", (ow, oh))
+    out.paste(im, (x, y))
+    return out.convert("RGBA"), m
+
+
 def render_frame(store, shot: dict, f: float, mode: str = "animatic", size=None, cache: dict | None = None,
                  rig: float = 0.0, trace: list | None = None, candidates: bool = False) -> Image.Image:
     """Composite frame f of a shot (RGB) at the shot's size or `size` (width, height).
@@ -755,9 +809,7 @@ def render_frame(store, shot: dict, f: float, mode: str = "animatic", size=None,
     ow, oh = (int(size[0]), int(size[1])) if size else (W, H)
     if not (8 <= ow <= 8192 and 8 <= oh <= 8192):
         raise ValueError("frame size must be between 8 and 8192 pixels each way")
-    fps = float(shot.get("fps") or 24)
     cam = timing.keyed((shot.get("camera") or {}).get("keys") or [], f, CAMERA2D_PROPS, CAMERA_DEFAULT)
-    to_out = _S(ow / W, oh / H)
     out = np.zeros((oh, ow, 3), np.float32)
     layers = [(layer, None) for layer in plate_order(shot.get("layers") or [], f, shot)]
     marks, outlines = {}, []   # layer id -> the job of the candidate it shows; where those candidates landed (candidates=True)
@@ -778,25 +830,10 @@ def render_frame(store, shot: dict, f: float, mode: str = "animatic", size=None,
             opacity = max(0.0, min(1.0, float(rig)))
         if opacity <= 0:
             continue
-        src = given or _source(store, shot, layer, f, mode, ow / W, cache, candidates, marks)
-        if src is None:
+        placed = _place(store, shot, layer, f, mode, ow, oh, cam, cache, given, props, candidates, marks)
+        if placed is None:
             continue
-        img, nw, nh, (ox, oy, sx, sy), *placed = src
-        fit = placed[0] if placed else "none" if layer.get("kind") == "vector" else layer.get("fit") or "cover"
-        carry = placed[1] if len(placed) > 1 else np.eye(3)  # a held drawing carried along with the rig
-        dx, dy = _shake(layer, f, fps)
-        to_view = to_out @ _T(dx, dy) @ _camera_matrix(cam, layer.get("parallax", 1.0), W, H) \
-            @ _layer_matrix(layer, props, W, H, nw, nh, fit)  # nominal image pixels -> output pixels
-        m = to_view @ carry @ _T(ox, oy) @ _S(sx, sy)  # image pixels -> output pixels
-        if not np.isfinite(m).all() or abs(np.linalg.det(m)) < 1e-12:
-            continue  # collapsed or broken placement: nothing to draw
-        try:
-            piece = _warp(img, m, ow, oh)
-        except (ArithmeticError, ValueError):  # a placement too extreme to sample (e.g. numerically singular)
-            continue
-        if piece is None:
-            continue
-        x, y, im = piece
+        (x, y, im), m, img = placed
         if candidates and layer["id"] in marks and given is None:
             outlines.append((m, img))
         if trace is not None and given is None:  # where each layer landed: the corners of its picture and its pixels

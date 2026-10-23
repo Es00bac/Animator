@@ -92,11 +92,25 @@ class EditMixin:
         self.bus.publish("job.feedback", f"Needs changes ({action}): {text[:120]}", by, job_id=job_id, shot_id=job.get("shot_id"))
         return job
 
+    def drawn_by(self, job_id: str | None) -> str | None:
+        """The job that asked for a drawing as it was before any edit of a part: an edit is made from the picture of an earlier job, and
+        what drawing it again means (after the pose it was drawn for changed) is that job, not the edit repeated."""
+        seen = set()
+        while job_id and job_id not in seen:
+            seen.add(job_id)
+            job = self.store.get("jobs", job_id)
+            base = ((job.get("request") or {}).get("base") or {}) if job and job.get("type") == "edit" else {}
+            up = base.get("made_by") or base.get("job_id")
+            if not up:
+                break
+            job_id = up
+        return job_id
+
     # ---- Marking a part ---------------------------------------------------------------------------------------------------------------
     def _edit_base(self, job_id: str) -> dict:
         """What an edit of the drawing behind a job starts from: the result of a job in review, or the approved drawing. {blob,
-        placement, job_id (the candidate it is the result of, if it is one), drawing_id, layer_id, shot_id, frame, review_class,
-        origin, title}."""
+        placement, job_id (the candidate it is the result of, if it is one), made_by (the job that made that picture), drawing_id,
+        layer_id, shot_id, frame, review_class, origin, title}."""
         job = self._get("jobs", job_id)
         if job["type"] not in EDITABLE or not job.get("drawing_id"):
             raise StudioError("only a drawing can be edited by region")
@@ -112,7 +126,8 @@ class EditMixin:
                 shot = self.shot(job["shot_id"])
                 placement = framing.cover_placement(shot["width"], shot["height"], im.width, im.height)
         origin = ((job.get("request") or {}).get("base") or {}).get("origin") if job["type"] == "edit" else d.get("origin")
-        return {"blob": blob, "placement": list(placement), "job_id": src, "drawing_id": d["id"], "layer_id": job["layer_id"],
+        return {"blob": blob, "placement": list(placement), "job_id": src, "made_by": src or d.get("approved_job") or job["id"],
+                "drawing_id": d["id"], "layer_id": job["layer_id"],
                 "shot_id": job["shot_id"], "frame": job.get("frame"), "review_class": job.get("review_class") or "key",
                 "origin": origin or "key", "title": job.get("title")}
 
@@ -150,7 +165,7 @@ class EditMixin:
             raise StudioError("only a character's drawing can be edited by region")
         member = self._cast(shot, layer["cast_id"])
         request = {"note": note, "mode": "model", "region": said, "mask": mask_blob,
-                   "base": {k: base[k] for k in ("blob", "placement", "job_id", "origin")}}
+                   "base": {k: base[k] for k in ("blob", "placement", "job_id", "made_by", "origin")}}
         job = self._new_job("edit", by, request=request, review_class=base["review_class"], priority=PRIORITY,
                             title=f"{member['name']} · edit f{base['frame']}: {note[:48]}", shot_id=base["shot_id"],
                             layer_id=base["layer_id"], drawing_id=base["drawing_id"], frame=base["frame"])
@@ -383,6 +398,8 @@ class EditMixin:
             d["history"].append({"blob": d["blob"], "job": d.get("approved_job"), "placement": d.get("placement")})
         placement = (job.get("result") or {}).get("placement") or base.get("placement") or d.get("placement")
         d.update({"blob": blob, "approved_job": job["id"], "status": "approved", "job_id": job["id"], "placement": placement})
+        if replaces:   # made from what the candidate was made from (an edit of an approved drawing keeps the drawing's own record)
+            d["made_from"] = (src.get("frozen") or {}).get("made_from")
         self.store.put("drawings", d)
         if replaces:   # the candidate this edit was made from is replaced by it
             src["review"] = {"by": by, "verdict": "rejected", "note": "Replaced by its edited version", "ts": now()}

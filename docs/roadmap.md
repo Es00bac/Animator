@@ -22,10 +22,16 @@ everything the person does; what it does never makes the person's work irrelevan
   from another frame), a drawing is moved or resized by hand, the director's `job_redraw` takes a `region` and `render_frame` can show candidates, and a live line says what is happening
   (with Follow along). Still to come: region edits of backgrounds and set pieces.
 - **Frame states on the timeline.** Each cel layer row shows per frame: approved drawing, held, in review, drawing now,
-  queued, waiting, missing; click a frame to see its drawing, guide and job.
+  queued, waiting, missing; click a frame to see its drawing, guide and job. *Built, with one more state: **out of date**, a
+  drawing made from something that has since changed (its pose, the camera, a key it was drawn between, the model sheet), with the
+  reason and a "Redraw outdated drawings" that goes through review; docs/design.md "Outdated drawings".*
+- **Progress, in plain words.** How fast drawings become accepted animation: drawings accepted, the share right the first time, extra
+  tries, time to draw one, wait for a decision, seconds of animation accepted and per hour, each with what to do when it is poor.
+  *Built: the Progress tab and `GET /api/metrics`; docs/design.md "Throughput".*
 - **Frame notes on ranges.** Select a range on the timeline and a primary frame; write what is wrong and pick an
   intent — *conform* (redraw the primary to fit its neighbours), *replace*, *add frames between*, *retime*, *other* —
   which becomes a note and a director request with the frames attached.
+- **Sequence review.** *Built* (docs/design.md "Sequence review"): a run of frames judged from the drawn pixels, which `shot_qa` never reads: flags for pops, colour flicker, sliding feet, size drift and off-model colours, each with a sentence and a redraw note, a contact sheet for the director's eyes (`review_sequence`) and a dialog for the person (play, flags, note or redraw from a flag, A/B of a drawing's versions). A drawing waiting for review is judged as a frame of its shot, placed as if approved among its neighbours with the guide over it: `job_get` carries its strip and its checks (pop, colour, feet, size, pose). Still to measure: its limits on real image-model drawings.
 
 ## Phase 2 — Direct manipulation
 - **Layers palette** with thumbnails, visibility, lock, order; **click on the canvas selects** the layer (or cast

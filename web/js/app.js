@@ -64,6 +64,11 @@ const ctx = {
     if (!jobId) return;
     try { await (await import('./model-sees.js')).openModelSees(this, jobId); } catch (e) { toast(e.message, 'error'); }
   },
+  // Sequence review (sequence.js, loaded when first needed): a run of drawn frames played together, with what the studio's numbers
+  // found in their pixels. opts: {layerId, range | frame | start, end}.
+  async showSequence(opts = {}) {
+    try { await (await import('./sequence.js')).openSequence(this, opts); } catch (e) { toast(e.message, 'error'); }
+  },
   async refresh(what) {
     const s = this.state;
     const shotId = s.shot?.id;
@@ -184,6 +189,7 @@ function onEvent(ev) {
     else if (ev.data.shot_id === shotId) { schedule('drawings'); schedule('frames'); }
   }
   if (t.startsWith('job.approved') || t === 'asset.view_approved') schedule('assets');
+  if (t === 'asset.view_approved' && shotId) schedule('frames');   // a model sheet view was replaced: drawings made from the old one are out of date
   if (t === 'voice.designed' || t === 'voice.assigned') { schedule('assets'); schedule('audio'); }
   if (t === 'shot.updated' && ev.data.shot_id === shotId) {   // a pose or camera edit can make a held drawing stale; a sound cue edit cannot
     schedule('shot');
@@ -321,6 +327,7 @@ const MODULES = [
   ['director.js', '#director-pane'],
   ['activity.js', '#activity-pane'],
   ['review.js', '#review-pane'],
+  ['progress.js', '#progress-pane'],
   ['notes.js', '#notes-pane'],
   ['agents.js', '#agents-pane'],
   ['timeline.js', '#timeline'],
@@ -357,6 +364,9 @@ async function boot() {
   const at = parseInt(hash.get('f'), 10);
   if (owner && Number.isFinite(at) && ctx.state.shot?.id === linked) ctx.setFrame(at);
   if (hash.get('job')) ctx.showModelSees(hash.get('job'));   // #job=job_… opens "What the model sees" for that job
+  if (hash.get('panel')) ctx.showTab('right', hash.get('panel'));   // #panel=progress opens that tab of the right-hand panel (dev hook for screenshots; `tab` is the design workspaces')
+  const seq = /^(\d+)-(\d+)$/.exec(hash.get('sequence') || '');
+  if (seq) ctx.showSequence({ start: +seq[1], end: +seq[2], candidates: hash.get('seqcand') || undefined });   // #sequence=0-23 opens the sequence review of those frames of the first character layer (&seqcand=job_… with that drawing waiting for review in place)
   if (hash.has('settings')) import('./settings.js').then((m) => m.open(ctx)).catch((e) => toast(e.message, 'error'));   // dev hook for screenshots: #settings opens the Settings dialog
   listen(onEvent);
   // Playback clock shared by all modules.

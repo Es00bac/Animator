@@ -5,6 +5,7 @@
 // [state, label, what it means]
 export const FRAME_STATES = [
   ['drawn', 'Drawn', 'an approved drawing was made for this frame'],
+  ['outdated', 'Out of date', 'the drawing for this frame was made from something that has since changed (its pose, the camera, a neighbouring key or the character’s model sheet)'],
   ['held', 'Held', 'an earlier approved drawing stays on screen, and it still fits the rig'],
   ['stale', 'Stale', 'an earlier drawing is held here, but the rig has moved away from it'],
   ['review', 'In review', 'a drawing for this frame waits for your approval'],
@@ -28,6 +29,8 @@ export function stripTip(row, frame, M, fps, hold) {
   const lines = [`State: ${label}`, `${hint[0].toUpperCase()}${hint.slice(1)}.`];
   if (hold && (st === 'held' || st === 'stale')) lines.push(`Shows the drawing from frame ${hold.src}`);
   if (st === 'stale') lines.push('Redraw a key here, or fill in-betweens, to bring it back in line.');
+  const odd = row.fs?.outdated?.[frame];   // the drawing for this frame is out of date, whatever the frame shows now (a redraw may be on its way)
+  if (odd) lines.push(`${st === 'outdated' ? 'Why' : 'The drawing this replaces is out of date'}: ${odd.text}`, odd.redrawing ? 'A new attempt is on its way.' : 'Nothing is redrawn until you ask: “Redraw outdated drawings” above the timeline.');
   if (st === 'previs') lines.push('Waiting for previs approval: press Approve in the previs banner above the timeline, after watching the animatic.');
   if (job) lines.push(`Job: ${job.title || job.type}${job.status === 'failed' && job.error ? ` — ${String(job.error).slice(0, 120)}` : ''}`);
   lines.push(jobId ? 'Click to select it · double-click to open it in Review · right-click for what the model sees' : 'Click to go to this frame');

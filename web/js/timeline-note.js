@@ -12,16 +12,17 @@ export function directorRequest(note, range, layerName) {
   return `Please handle my note ${note.id} on ${where} of this shot: ${intentPhrase(note.intent)}: ${note.text}${layerName ? ` (layer “${layerName}”)` : ''}`;
 }
 
-// Returns the saved note, or null when the person cancelled or saving failed.
-export async function noteOnRange(ctx, range) {
+// Returns the saved note, or null when the person cancelled or saving failed. preset {text, intent}: what the note starts with
+// (the sequence review starts it with what it found).
+export async function noteOnRange(ctx, range, preset = {}) {
   const shot = ctx.state.shot;
   if (!shot || !range) return null;
   const { start: a, end: b, primary: p } = range;
   const layers = [...shot.layers].reverse();   // top-most first, as in the timeline
   const field = (label, input, help) => el('label', { class: 'field' }, el('span', {}, label), input, help);
 
-  const text = el('textarea', { rows: 4, 'data-fk': 'range-note', placeholder: 'What is wrong, or what should change?  e.g. “the hand pops between these frames”' });
-  const intent = el('select', { 'aria-label': 'What the director should do' }, INTENTS.map(([k, label]) => el('option', { value: k, selected: k === (b - a >= 2 ? 'conform' : 'replace') }, label)));
+  const text = el('textarea', { rows: 4, 'data-fk': 'range-note', placeholder: 'What is wrong, or what should change?  e.g. “the hand pops between these frames”' }, preset.text || '');
+  const intent = el('select', { 'aria-label': 'What the director should do' }, INTENTS.map(([k, label]) => el('option', { value: k, selected: k === (preset.intent || (b - a >= 2 ? 'conform' : 'replace')) }, label)));
   const hint = el('small', {});
   const syncHint = () => { hint.textContent = INTENTS.find((i) => i[0] === intent.value)?.[3] || ''; };
   intent.addEventListener('change', syncHint); syncHint();

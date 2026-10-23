@@ -11,6 +11,7 @@ import { jobAt } from './timeline-frames.js';
 import { icon } from './timeline-icons.js';
 import { noteOnRange } from './timeline-note.js';
 import { previsBanner } from './previs.js';
+import { list as outdatedList, outdatedBar, redrawOutdated } from './outdated.js';
 import { createRange, createRangeAction } from './timeline-range.js';
 import { Geo, HEAD_W, KIND_LABEL, PAD, RULER_H, buildModel, cadenceHint, cadenceName, describe, hitTest, kindOf } from './timeline-model.js';
 import { retime } from './titles.js';
@@ -76,12 +77,14 @@ export function mount(container, ctx) {
   const empty = el('div', { class: 'tl-empty' }, 'Open a shot to see its timeline.');
   const main = el('div', { class: 'tl-main' }, side, scroller, empty);
   side.style.width = `${HEAD_W}px`;
-  container.replaceChildren(el('div', { class: 'tl-root' }, previsBanner(ctx, 'bar'), bar, main));   // the previs approval line sits above the transport
+  container.replaceChildren(el('div', { class: 'tl-root' }, previsBanner(ctx, 'bar'), outdatedBar(ctx), bar, main));   // the previs approval line sits above the transport, and below it the drawings that are out of date
   const g = canvas.getContext('2d');
   ctx.timeline = { geo, state: S, canvas, get model() { return M; } };   // handy for debugging in the console
 
   // The selected range of frames (shift-drag) and the floating "Note on frames A–B" action that belongs to it.
-  const rangeAct = createRangeAction(ctx, S, side, () => openRangeNote(), () => range.clear());
+  const rangeAct = createRangeAction(ctx, S, side, () => openRangeNote(), () => range.clear(),
+    () => { const r = S.range; if (r) redrawOutdated(ctx, { layerId: r.layerId, start: r.start, end: r.end }); },   // "Redraw outdated (N)" for the selected frames
+    () => openRangeReview());
   main.append(rangeAct.node);
   const range = createRange(ctx, S, () => { rangeAct.update(); draw(); });
   async function openRangeNote() {
@@ -89,6 +92,15 @@ export function mount(container, ctx) {
     if (ctx.state.playing) { ctx.state.playing = false; ctx.emit('playing', false); syncTransport(); }
     closeMenu(); hideTip();
     if (await noteOnRange(ctx, { ...S.range })) range.clear();   // a note that was not saved keeps its selection
+  }
+
+  // The selected frames, looked at together (sequence.js): the layer the range was made on, else the selected drawing layer.
+  function openRangeReview() {
+    if (!S.range) return;
+    if (ctx.state.playing) { ctx.state.playing = false; ctx.emit('playing', false); syncTransport(); }
+    closeMenu(); hideTip();
+    const cel = (id) => ctx.state.shot?.layers.find((l) => l.id === id && l.kind === 'cel');
+    ctx.showSequence({ layerId: cel(S.range.layerId)?.id || cel(ctx.state.selection.layerId)?.id, range: { ...S.range } });
   }
 
   // Model, sizes and painting -----------------------------------------------------------------------------
@@ -210,13 +222,16 @@ export function mount(container, ctx) {
       el('span', { class: 'tl-kind' }, icon('block', 15)), el('span', { class: 'tl-text' }, el('span', { class: 'tl-name' }, ob.name), el('em', { class: 'tl-sub' }, sub || 'moves')));
     }
     const l = row.layer, hidden = l.visible === false, cel = row.type === 'cel';
+    const odd = cel ? Object.keys(row.fs?.outdated || {}).length : 0;   // its drawings that were made from something that has since changed
     const sub = cel ? `${row.counts.approved} of ${row.counts.total} approved` : (KIND_LABEL[kindOf(l)] || l.kind);
-    return el('div', { class: `tl-head layer${S.isSelected(row) ? ' sel' : ''}${hidden ? ' off' : ''}`, style, role: 'button', tabindex: '0', title: `${l.name} — ${KIND_LABEL[kindOf(l)] || l.kind}`,
+    return el('div', { class: `tl-head layer${S.isSelected(row) ? ' sel' : ''}${hidden ? ' off' : ''}`, style, role: 'button', tabindex: '0',
+      title: `${l.name} — ${KIND_LABEL[kindOf(l)] || l.kind}${odd ? `. ${odd} of its drawings ${odd === 1 ? 'is' : 'are'} out of date: made from something that has since changed (see the line above the timeline)` : ''}`,
       onclick: () => selectRow(row), onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); selectRow(row); } },
       oncontextmenu: (e) => { e.preventDefault(); selectRow(row); showMenu(layerItems(row), e.clientX, e.clientY, l.name); } },
     el('button', { type: 'button', class: 'tl-eye', title: hidden ? 'Show this layer' : 'Hide this layer', 'aria-pressed': String(!hidden), onclick: (e) => { e.stopPropagation(); act.setVisible(l, hidden); } }, icon(hidden ? 'eyeoff' : 'eye', 15)),
     el('span', { class: 'tl-kind' }, icon(l.kind === 'cel' ? 'cel' : kindOf(l), 15)),
     el('span', { class: 'tl-text' }, el('span', { class: 'tl-name' }, l.name), el('em', { class: 'tl-sub' }, sub)),
+    odd ? el('span', { class: 'tl-odd', title: `${odd} of this layer’s drawings ${odd === 1 ? 'is' : 'are'} out of date: made from something that has since changed (see the line above the timeline)` }, String(odd)) : null,
     cel ? el('button', { type: 'button', class: 'tl-cad', title: `Cadence: ${cadenceHint(l.step)}. Click to change.`, onclick: (e) => { e.stopPropagation(); cadenceMenu(row, e.currentTarget); } }, cadenceName(l.step) || 'ones') : null);
   }
   function buildHeads() { heads.replaceChildren(...M.rows.map(rowHeader)); }
@@ -284,9 +299,12 @@ export function mount(container, ctx) {
     if (row.type === 'cel') {
       const span = act.fillSpan(row, f);
       items.push({ label: row.byFrame.has(f) ? `Redraw key at frame ${f}` : `Draw key at frame ${f}`, hint: 'a new key drawing of this pose', run: () => act.drawKey(row, f) },
+        { label: `Review a sequence around frame ${f}`, hint: 'play the frames around it together and see what the numbers find in the drawings', run: () => ctx.showSequence({ layerId: row.layer.id, frame: f }) },
         { label: span ? `Fill in-betweens, frames ${span.start} → ${span.end}` : 'Fill in-betweens', hint: span ? `${span.count} slot${span.count === 1 ? '' : 's'} on ${cadenceName(span.step)}, middle first` : 'put the playhead between two drawings', disabled: !span || span.count < 1, run: () => act.fillInbetweens(row, f) },
         { sep: true },
         ...[1, 2, 3].map((n) => ({ label: `Draw on ${cadenceName(n)}${row.layer.step === n ? '  ✓' : ''}`, hint: n === 1 ? 'every frame' : `every ${n === 2 ? '2nd' : '3rd'} frame`, run: () => act.setCadence(row.layer, n) })));
+      const odd = outdatedList(ctx.state.frames, { layerId: row.id }).filter((d) => !d.redrawing);   // drawings made from something that has since changed
+      if (odd.length) items.push({ sep: true }, { label: `Redraw outdated drawings (${odd.length})`, hint: 'new attempts of the drawings of this layer that are out of date', run: () => redrawOutdated(ctx, { layerId: row.id }) });
     }
     if (row.layer) {
       if (items.length) items.push({ sep: true });
@@ -301,18 +319,20 @@ export function mount(container, ctx) {
     const row = M.rows.find((r) => r.type === 'cel' && S.isSelected(r));
     const span = row ? act.fillSpan(row, f) : null;
     const jobId = row ? jobAt(row, f) : null;   // the job behind the frame under the playhead: the one drawing it now, or the one that drew it
-    const sig = JSON.stringify([row?.id, row?.layer.name, row?.layer.step, f, span, row?.byFrame.has(f), row?.layer.step, jobId]);
+    const odd = row ? outdatedList(ctx.state.frames, { layerId: row.id }).filter((d) => !d.redrawing).length : 0;   // its drawings that are out of date
+    const sig = JSON.stringify([row?.id, row?.layer.name, row?.layer.step, f, span, row?.byFrame.has(f), row?.layer.step, jobId, odd]);
     if (sig === selSig) return;
     selSig = sig;
     if (!row) { selBox.replaceChildren(); return; }
     const mk = (ico, label, title, onclick, disabled) => el('button', { type: 'button', class: 'tl-act', title, disabled: !!disabled, onclick, onmousedown: (e) => e.preventDefault() }, icon(ico, 14), el('span', {}, label));
     const step = row.layer.step || 2;
-    selBox.replaceChildren(
+    selBox.replaceChildren(...[   // (a button that is not there is left out: replaceChildren would write null as a word)
       el('span', { class: 'tl-sel-name', title: 'The selected drawing layer' }, row.layer.name),
       mk('pencil', row.byFrame.has(f) ? `Redraw key at f${f}` : `Draw key at f${f}`, 'Ask the image worker for a key drawing of the pose at the playhead', () => act.drawKey(row, f)),
       mk('fill', span ? `Fill in-betweens f${span.start} → f${span.end}` : 'Fill in-betweens', span ? `Plan ${span.count} in-betweens between the drawings before and after the playhead, middle first (${cadenceName(step)})` : 'Put the playhead between two drawings of this layer', () => act.fillInbetweens(row, f), !span || span.count < 1),
       mk('eye', 'What the model sees', jobId ? `Everything the image model is given for the drawing at frame ${f}: the pictures, in order, and the words, explained` : `Nothing was drawn for frame ${f}, so the image model was given nothing. Click a frame in the strip that has a drawing, or draw a key here first.`, () => ctx.showModelSees(jobId), !jobId),
-      el('div', { class: 'tl-seg', title: 'How often a new drawing is made' }, [1, 2, 3].map((n) => el('button', { type: 'button', class: step === n ? 'on' : '', title: `On ${cadenceName(n)}: ${cadenceHint(n)}`, onclick: () => act.setCadence(row.layer, n), onmousedown: (e) => e.preventDefault() }, cadenceName(n)))));
+      odd ? mk('redo', `Redraw outdated (${odd})`, `Ask for a new attempt of the ${odd} drawing${odd === 1 ? '' : 's'} of this layer that ${odd === 1 ? 'was' : 'were'} made from something that has since changed (the pose or the camera at ${odd === 1 ? 'its' : 'their'} frame, a neighbouring key that was redrawn, the model sheet). The old ones stay until a new one is approved.`, () => redrawOutdated(ctx, { layerId: row.id })) : null,
+      el('div', { class: 'tl-seg', title: 'How often a new drawing is made' }, [1, 2, 3].map((n) => el('button', { type: 'button', class: step === n ? 'on' : '', title: `On ${cadenceName(n)}: ${cadenceHint(n)}`, onclick: () => act.setCadence(row.layer, n), onmousedown: (e) => e.preventDefault() }, cadenceName(n))))].filter(Boolean));
   }
 
   // Transport ---------------------------------------------------------------------------------------------------
@@ -572,8 +592,15 @@ export function mount(container, ctx) {
   ctx.on('drawings', rebuild);
   ctx.on('jobs', rebuild);
   ctx.on('frames', () => {   // only the strips changed: no need to rebuild the row headers
-    for (const r of M.rows) if (r.type === 'cel') r.fs = ctx.state.frames?.[r.id] || null;
-    syncSelection(); keepAnimating(); draw();
+    let heads = false;   // a layer's header says how many of its drawings are out of date
+    for (const r of M.rows) {
+      if (r.type !== 'cel') continue;
+      const next = ctx.state.frames?.[r.id] || null;
+      if (Object.keys(r.fs?.outdated || {}).length !== Object.keys(next?.outdated || {}).length) heads = true;
+      r.fs = next;
+    }
+    if (heads) buildHeads();
+    syncSelection(); keepAnimating(); rangeAct.update(); draw();
   });
   ctx.on('notes', () => { S.notes = ctx.state.notes || []; draw(); });
   ctx.on('audio', () => { if (!cueDrag) rebuild(); });   // a cue, a take or a voice changed: the sound rows
@@ -598,6 +625,16 @@ export function mount(container, ctx) {
         const v = hp.get('sound');
         if (v.startsWith('add-')) sound.add(v.slice(4), ctx.state.frame); else if (a.cues[Number(v)]) sound.edit(a.cues[Number(v)].id);
       }, 400);
+    });
+  }
+  // Dev hook for screenshots: #range=4-9 selects those frames on the selected drawing layer, as a shift-drag would.
+  const sel = /^(\d+)-(\d+)$/.exec(hp.get('range') || '');
+  if (sel) {
+    ctx.on('shot', () => {
+      if (S.range || !ctx.state.shot || +sel[2] >= ctx.state.shot.duration) return;
+      const cel = ctx.state.shot.layers.find((l) => l.kind === 'cel');
+      S.range = { start: +sel[1], end: +sel[2], primary: Math.round((+sel[1] + +sel[2]) / 2), layerId: cel?.id || null };
+      ctx.state.range = S.range; ctx.emit('range', S.range); rangeAct.update(); draw();
     });
   }
   rebuild();
