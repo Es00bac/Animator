@@ -12,6 +12,7 @@ import os
 import re
 import shlex
 import signal
+import socket
 import subprocess
 import threading
 import time
@@ -225,6 +226,29 @@ class CodexStream(Stream):
             self.finished, self.error = True, str((ev.get("error") or {}).get("message") or "The turn failed.")
         elif t == "error" and not str(ev.get("message", "")).startswith("Reconnecting"):
             self.last_error = str(ev.get("message"))
+
+
+def director_host(settings: dict) -> str:
+    """Where director turns run: "local", or an ssh host. A host that names this machine is local."""
+    host = (settings.get("director_host") or "local").strip()
+    if host != "local" and host.split(".")[0].lower() == socket.gethostname().split(".")[0].lower():
+        return "local"
+    return host
+
+
+REMOTE_SET = {"claude": {"CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}, "codex": {}}
+
+
+def remote_argv(settings: dict, host: str, did: str, backend: str, argv: list) -> list:
+    """The ssh command that runs one director turn on `host`: in a working folder of its own there, with the API keys
+    that would bill the person's account removed (the host's subscription login is what is used) and the same
+    environment a local turn gets. stdin and stdout pass through ssh, so the turn streams as a local one does."""
+    unset = " ".join(f"-u {k}" for k in sorted(DROP[backend]))
+    sets = " ".join(f"{k}={shlex.quote(v)}" for k, v in REMOTE_SET[backend].items())
+    folder = f"$HOME/.cache/animator-director/{did}"
+    remote = (f'mkdir -p "{folder}" && cd "{folder}" && exec env {unset} {sets} ' + shlex.join(argv)).replace("  ", " ")
+    return [*shlex.split(settings.get("ssh_command") or "ssh"), "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15",
+            "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4", host, remote]
 
 
 class DirectorManager:
@@ -445,19 +469,32 @@ class DirectorManager:
         return None
 
     def command(self, d: dict) -> tuple:
-        """(argv, env, cwd) for one turn of this session."""
+        """(argv, env, cwd) for one turn of this session. With `director_host` set to another machine the turn runs there
+        over ssh (its Claude Code or Codex login is the one used), and its MCP server reaches this studio by URL."""
         s = self.studio.settings()
         agent = self.agent_id(d)
         work = self.store.work_dir(f"director-{d['id']}")
-        spec = server_spec(agent, self.url or config.server_url(), home=self.store.root, instructions=False)
+        host = director_host(s)
+        url = self.url or config.server_url()
+        if host == "local":
+            spec = server_spec(agent, url, home=self.store.root, instructions=False)
+        else:   # the Animator code on that host, talking to this studio over the network (no data of ours is there)
+            spec = {"command": "python3", "args": ["-m", "animator", "mcp"],
+                    "env": {"PYTHONPATH": s.get("director_root") or "/usr/share/animator", "ANIMATOR_AGENT": agent,
+                            "ANIMATOR_URL": url, "ANIMATOR_INSTRUCTIONS": "0"}}
         prompt, ref, mdl = self.system_prompt(agent, d), d.get("session_ref"), s.get("director_model")
         env = {k: v for k, v in os.environ.items() if k not in DROP[d["backend"]]}
         if d["backend"] == "claude":
-            cfg = work / "mcp.json"
-            cfg.write_text(json.dumps({"mcpServers": {"animator": {"type": "stdio", **spec}}}))
+            mcp = {"mcpServers": {"animator": {"type": "stdio", **spec}}}
+            if host == "local":
+                cfg = work / "mcp.json"
+                cfg.write_text(json.dumps(mcp))
+                cfg = str(cfg)
+            else:
+                cfg = json.dumps(mcp, separators=(",", ":"))   # --mcp-config takes a JSON string as well as a file
             argv = argv_of(s["claude_command"]) + [
                 "-p", "--output-format", "stream-json", "--verbose",
-                "--mcp-config", str(cfg), "--strict-mcp-config",
+                "--mcp-config", cfg, "--strict-mcp-config",
                 "--allowedTools", "mcp__animator", "--disallowedTools", CLAUDE_DENY,
                 "--permission-mode", "dontAsk", "--disable-slash-commands",
                 "--append-system-prompt", prompt,
@@ -479,6 +516,8 @@ class DirectorManager:
             if mdl:
                 argv += ["-m", mdl]
             argv += ([ref] if resume else []) + ["-"]
+        if host != "local":
+            argv = remote_argv(s, host, d["id"], d["backend"], argv)
         return argv, env, str(work)
 
     def _run(self, did: str, prompt: str, run: Run):

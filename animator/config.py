@@ -47,6 +47,11 @@ DEFAULT_SETTINGS = {
     "require_previs": True,
     # Director agents that operate the studio through MCP tools.
     "director_backend": "claude",  # "claude" or "codex"
+    # Where director turns run: "local" (this machine) or an ssh host whose Claude Code / Codex login is used (the studio
+    # and its data stay here; the director's MCP server there reaches this studio by its URL). director_root is the
+    # Animator checkout on that host ("" = /usr/share/animator, the Portage install).
+    "director_host": "local",
+    "director_root": "",
     "director_model": "",           # empty = the CLI's own default
     "claude_command": "claude",
     "max_directors": 2,

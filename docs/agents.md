@@ -60,7 +60,15 @@ resumes the same conversation next time. The studio stores sessions in the `dire
 
 Settings used: `director_backend` (`claude` | `codex`), `director_model` (empty = the CLI's default; a lighter model such
 as `sonnet` saves plan quota), `claude_command`, `codex_command` (a string split like a shell would, or a list),
-`max_directors`. Only the person can change them.
+`max_directors`, `director_host`, `director_root`. Only the person can change them.
+
+**Running the director on another machine** (`director_host`): `"local"` (the default) runs each turn here. An ssh host
+name runs it there instead, with that machine's Claude Code or Codex login: the studio and its data stay where they are,
+each turn is `ssh -T <host> 'mkdir -p ~/.cache/animator-director/<id> && cd … && exec env -u <API keys> … claude -p …'`
+(stdin and stdout pass through, so it streams like a local turn), and its MCP server is the Animator code on that host
+(`director_root`, default `/usr/share/animator`) talking to this studio by its URL. Use it when the studio runs on a
+server whose CLI is not signed in but the person's own machine is; the studio must listen on an address that machine can
+reach. A host that names this machine counts as local.
 
 ### What is run
 

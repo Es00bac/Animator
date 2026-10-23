@@ -146,6 +146,39 @@ class DirectorTest(DirectorBase):
         self.assertEqual(cfg["env"]["ANIMATOR_INSTRUCTIONS"], "0")
         self.assertEqual(cfg["env"]["PYTHONPATH"], str(ROOT))
 
+    def test_a_turn_can_run_on_another_host_over_ssh(self):
+        """director_host: the turn runs on that machine (its login is used) through ssh; the MCP config travels as a JSON
+        string, points at the remote Animator code and back at this studio's URL; API keys are unset there too."""
+        fake_ssh = self.tmp / "fake_ssh.py"
+        home = self.tmp / "remote-home"
+        fake_ssh.write_text(
+            "import os, sys\n"
+            f"os.environ['HOME'] = {str(home)!r}\n"
+            "os.execvp('sh', ['sh', '-c', sys.argv[-1]])\n")
+        self.studio.update_settings({"ssh_command": f"{shlex.quote(sys.executable)} {shlex.quote(str(fake_ssh))}",
+                                     "director_host": "elsewhere", "director_root": "/opt/animator"}, "user")
+        argv, _env, _cwd = self.mgr.command(self.mgr.create())
+        self.assertEqual(argv[-2], "elsewhere")
+        self.assertIn("BatchMode=yes", argv)
+        self.assertIn("exec env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN", argv[-1])
+        self.assertIn("CLAUDE_CODE_DISABLE_CLAUDE_MDS=1", argv[-1])
+        d = self.mgr.create()
+        self.mgr.send(d["id"], "Hello from far away", {})
+        done = self.wait(d["id"])
+        self.assertEqual(done["state"], "idle")
+        self.assertEqual(done["messages"][-1]["text"], "All set.")
+        call = self.calls()[-1]
+        self.assertEqual(call["env"], {k: False for k in SECRETS})
+        self.assertTrue(call["cwd"].endswith(f".cache/animator-director/{d['id']}"))
+        self.assertTrue(call["cwd"].startswith(str(home)))
+        cfg = json.loads(self.value(call["argv"], "--mcp-config"))["mcpServers"]["animator"]
+        self.assertEqual((cfg["command"], cfg["args"]), ("python3", ["-m", "animator", "mcp"]))
+        self.assertEqual(cfg["env"]["PYTHONPATH"], "/opt/animator")
+        self.assertEqual(cfg["env"]["ANIMATOR_AGENT"], done["agent"])
+        self.assertNotIn("ANIMATOR_HOME", cfg["env"])
+        # a host that names this machine is this machine
+        self.assertEqual(director.director_host({"director_host": __import__("socket").gethostname()}), "local")
+
     def test_next_message_resumes_the_session_and_uses_the_model_setting(self):
         self.studio.update_settings({"director_model": "opus"}, "user")
         d = self.mgr.create()

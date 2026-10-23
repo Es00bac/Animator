@@ -79,7 +79,7 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
                                            "worker_recycle_after", "remote_workers", "ssh_command", "audio_enabled",
                                            "audio_workers", "elevenlabs_host", "elevenlabs_keyfile", "elevenlabs_url",
                                            "elevenlabs_month_chars", "tts_model", "sfx_model", "music_model",
-                                           "audio_format"}:
+                                           "audio_format", "director_host", "director_root"}:
             raise Forbidden("Only the person running the studio can change limits, models and review policy.")
         if "require_previs" in changes:
             if by != "user":
