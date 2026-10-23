@@ -31,6 +31,7 @@ INSTRUCTIONS = (
     "cycles where they serve the shot, check poses with render_guide before draw_key, and say how many drawings you "
     "will queue. Approved references are the source of truth. "
     "If job_approve is refused, the review policy reserves approval for the person: leave a note instead. "
+    "Nothing is drawn for a shot until the person approves its previs (the 3D animatic): stage, then ask them. "
     "Ids (sht_, cst_, lyr_, ast_, job_) come from shot_get, library_list and jobs_list; frames count from 0.")
 
 
@@ -352,8 +353,8 @@ tool("settings_get", "Studio settings: review_policy (human | agent | auto for r
 
 # Tools: library -----------------------------------------------------------------------------------------------------
 tool("library_list", "List library assets (digest): kind, name, description, tags, parents and each view's approved version "
-     "(null = not approved); ready=true when every view is approved. Check here before creating anything and reuse "
-     "existing characters, outfits, props and places.", {"kind": STR(enum=model.KINDS), "q": STR("Search name/description/tags")},
+     "(null = not approved); ready=true when every view is approved. Check here before creating anything: reuse "
+     "existing items.", {"kind": STR(enum=model.KINDS), "q": STR("Search name/description/tags")},
      http=("GET", "/api/assets"), post=lambda r, a: [_asset(x) for x in r])
 tool("library_get", "One asset in full: description, body, parents, every view with its approved image (blob: look at it with "
      "view_image) and history.", {"asset_id": ASSET_DOC}, http=("GET", "/api/assets/{asset_id}"))
@@ -409,7 +410,7 @@ tool("shot_create", "One continuous setup. Give `duration` in frames or `seconds
       "environment_id": STR("Environment asset")}, ["name"],
      http=("POST", "/api/projects/{project_id}/shots"), post=lambda r, a: _shot(r))
 tool("shot_get", "Compact shot summary: cast with pose-key frames, layers with drawing status per frame, camera keys, layout "
-     "blocks, open notes. full=true returns the whole document (large; only for exact keys).",
+     "blocks, open notes, previs_state. full=true: the whole document (large).",
      {"shot_id": SHOT_DOC, "full": BOOL()}, ["shot_id"],
      fn=lambda api, a: api.get(f"/api/shots/{a['shot_id']}" + ("" if a.get("full") else "/summary")), ro=True)
 tool("shot_update", "Change name, action, duration (frames), fps, environment_id, or transition_in / transition_out "
@@ -484,9 +485,9 @@ tool("camera3d_key", "Key the STAGING camera (3D) the guides, drawings and rig u
      "joint plus offset; keys blend by ease. Omitted values keep current ones. Default pos [0,1.4,6], target [0,1,0], fov 35.",
      {"shot_id": SHOT, "frame": FRAME, "pos": VEC(), "target": VEC(), "fov": NUM(), "roll": NUM(), "look_at": REL,
       "follow": REL, "ease": EASE}, ["frame"], http=("PUT", "/api/shots/{shot_id}/camera3d/keys"), ren={"frame": "f"})
-tool("camera_key", "Key the 2D compositing camera: pan_x/pan_y in pixels (positive pan_x moves the view right, content slides "
-     "left), zoom (1 = none), rotation in degrees. Layers with parallax < 1 move less, which gives depth for free. Pans, "
-     "push-ins and shakes cost no images: prefer them to redrawing.",
+tool("camera_key", "Key the 2D compositing camera: pan_x/pan_y in pixels (+pan_x moves the view right, content left), zoom "
+     "(1 = none), rotation in degrees. Layers with parallax < 1 move less (free depth). Pans, push-ins and shakes cost no "
+     "images: prefer them to redrawing.",
      {"shot_id": SHOT, "frame": FRAME, "pan_x": NUM(), "pan_y": NUM(), "zoom": NUM(), "rotation": NUM(), "ease": EASE},
      ["frame"], http=("PUT", "/api/shots/{shot_id}/camera/keys"), ren={"frame": "f"})
 tool("camera_key_delete", "Delete a camera key (a camera keeps at least one). which: '2d' (default) or '3d' (staging).",
@@ -526,9 +527,8 @@ tool("layer_reregister", "Conform every approved drawing on a cast member's cel 
      http=("POST", "/api/shots/{shot_id}/layers/{layer_id}/reregister"))
 tool("layer_delete", "Delete a non-cel layer (remove the cast member to drop a cel layer).", {"shot_id": SHOT, "layer_id": LAYER},
      http=("DELETE", "/api/shots/{shot_id}/layers/{layer_id}"))
-tool("layer_key", "Key a layer transform property at a frame (pixels for x/y, factor for scale, degrees for rotation/skew, "
-     "0..1 opacity). Slides, zooms, squash-and-stretch, fades and held cuts need no new drawings; ease 'hold' keeps the "
-     "value until the next key.",
+tool("layer_key", "Key a layer transform property at a frame (x/y pixels, scale factor, rotation/skew degrees, opacity "
+     "0..1). Slides, zooms, squash-and-stretch and fades need no new drawings; ease 'hold' keeps the value until the next key.",
      {"shot_id": SHOT, "layer_id": LAYER_DOC, "prop": STR(enum=model.LAYER_PROPS), "frame": FRAME, "value": NUM(), "ease": EASE},
      ["prop", "frame", "value"],
      http=("PUT", "/api/shots/{shot_id}/layers/{layer_id}/keys"), ren={"frame": "f", "value": "v"}, post=_layer_keys)
@@ -544,8 +544,8 @@ tool("draw_key", "Queue ONE key drawing on a cast member's cel layer at `frame`.
       "after": ARR("Frames of drawings on this layer to wait for and draw from", INT())}, ["frame"],
      http=("POST", "/api/shots/{shot_id}/layers/{layer_id}/key-drawing"), ren={"frame": "f"}, post=lambda r, a: _job(r))
 tool("plan_inbetweens", "In-betweens between two requested key drawings (`start`, `end`), midpoint first on the layer's cadence "
-     "(step 1 ones, 2 twos, 3 threes): each slot is drawn from both neighbours once they are approved. One image per "
-     "slot: read the count, and prefer twos, holds and cycles over ones.",
+     "(step 1 ones, 2 twos, 3 threes): each slot is drawn from both neighbours once approved. One image per slot: "
+     "read the count; prefer twos, holds and cycles.",
      {"shot_id": SHOT, "layer_id": LAYER, "start": FRAME, "end": FRAME, "step": INT(minimum=1, maximum=4),
       "direction": DIRECTION, "frames": ARR("Explicit frames to draw instead of a cadence", INT())}, ["start", "end"],
      http=("POST", "/api/shots/{shot_id}/layers/{layer_id}/inbetweens"))
@@ -658,8 +658,7 @@ tool("job_approve", "Approve an image in review so it becomes a source of truth 
      "and let the person decide. Approve only what matches the references and the pose guide.", {**JOBID, "note": NOTE},
      ["job_id"], http=("POST", "/api/jobs/{job_id}/approve"), post=lambda r, a: _job(r))
 tool("job_reject", "Reject an image in review (rejected images never become references or endpoints). regenerate=true queues "
-     "a fresh attempt with your note as corrections: say precisely what to fix (proportions, hands, outfit detail, pose "
-     "mismatch) and which reference to follow.", {**JOBID, "note": NOTE_DOC, "regenerate": BOOL()},
+     "a fresh attempt with your note as corrections: say precisely what to fix and which reference to follow.", {**JOBID, "note": NOTE_DOC, "regenerate": BOOL()},
      http=("POST", "/api/jobs/{job_id}/reject"))
 tool("job_redraw", "Queue another attempt of a job with correction notes (the earlier result stays in review until you "
      "reject it). One image.", {**JOBID, "note": NOTE}, ["note"], http=("POST", "/api/jobs/{job_id}/redraw"),

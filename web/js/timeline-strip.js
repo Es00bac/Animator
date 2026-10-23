@@ -40,6 +40,9 @@ export function drawStrip(g, S, T, row, top, h, t) {
       if (!hatch) { hatch = hatchPattern(g, T, dpr); hatch.setTransform?.(new DOMMatrix().translate(-geo.scrollX, top).scale(1 / dpr)); }
       g.fillStyle = hatch; rr(g, x, top, cw, h, r); g.fill();
       g.strokeStyle = T.st.stale; g.lineWidth = 1; rr(g, x + 0.5, top + 0.5, cw - 1, h - 1, r); g.stroke();
+    } else if (st === 'previs') {   // held until the person approves the previs: a dashed outline in the colour of "needs your approval"
+      g.globalAlpha = 0.16; g.fillStyle = T.st.previs; rr(g, x, top, cw, h, r); g.fill();
+      g.globalAlpha = 0.95; g.strokeStyle = T.st.previs; g.lineWidth = 1.2; if (cw > 4) g.setLineDash([2.5, 2]); rr(g, x + 0.6, top + 0.6, cw - 1.2, h - 1.2, r); g.stroke(); g.setLineDash([]); g.globalAlpha = 1;
     } else if (st === 'waiting') {
       g.globalAlpha = 0.14; g.fillStyle = T.faint; rr(g, x, top, cw, h, r); g.fill(); g.globalAlpha = 1;
       g.strokeStyle = T.faint; g.lineWidth = 1.2; rr(g, x + 0.6, top + 0.6, cw - 1.2, h - 1.2, r); g.stroke();

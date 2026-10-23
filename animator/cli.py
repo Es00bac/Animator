@@ -63,7 +63,9 @@ def cmd_status(api, a):
     words = [f"{jobs[k]} {label}" for k, label in (("running", "drawing"), ("queued", "queued"), ("waiting", "waiting"),
                                                    ("review", "to review"), ("failed", "failed")) if jobs.get(k)]
     print(f"Animator studio at {api.base}")
-    print(f"Queue: {'PAUSED' if s['queue_paused'] else 'running'}; {', '.join(words) or 'nothing queued'}")
+    held = (o.get("previs") or {}).get("held", 0)   # drawings the person has not approved the previs of yet
+    print(f"Queue: {'PAUSED' if s['queue_paused'] else 'running'}; {', '.join(words) or 'nothing queued'}"
+          + (f" ({held} of the waiting ones wait for previs approval)" if held else ""))
     print("Review policy: " + " ".join(f"{k}={v}" for k, v in s["review_policy"].items()))
     a = o.get("audio")
     if a:

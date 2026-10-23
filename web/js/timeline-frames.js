@@ -11,6 +11,7 @@ export const FRAME_STATES = [
   ['running', 'Drawing now', 'the image worker is drawing this frame'],
   ['queued', 'Queued', 'a drawing for this frame is ready and waits its turn'],
   ['waiting', 'Waiting', 'a drawing for this frame waits for a reference or a neighbouring drawing'],
+  ['previs', 'Waiting for previs', 'a drawing for this frame is on hold until you have watched the shot’s 3D animatic and approved it'],
   ['failed', 'Failed', 'the drawing for this frame failed; it can be retried'],
   ['empty', 'Empty', 'nothing is drawn or held here yet'],
 ];
@@ -27,6 +28,7 @@ export function stripTip(row, frame, M, fps, hold) {
   const lines = [`State: ${label}`, `${hint[0].toUpperCase()}${hint.slice(1)}.`];
   if (hold && (st === 'held' || st === 'stale')) lines.push(`Shows the drawing from frame ${hold.src}`);
   if (st === 'stale') lines.push('Redraw a key here, or fill in-betweens, to bring it back in line.');
+  if (st === 'previs') lines.push('Waiting for previs approval: press Approve in the previs banner above the timeline, after watching the animatic.');
   if (job) lines.push(`Job: ${job.title || job.type}${job.status === 'failed' && job.error ? ` — ${String(job.error).slice(0, 120)}` : ''}`);
   lines.push(jobId ? 'Click to select it · double-click to open it in Review · right-click for what the model sees' : 'Click to go to this frame');
   return { title: `${row.cast?.name || row.layer.name} · frame ${frame} · ${(frame / fps).toFixed(2)} s`, lines };

@@ -40,6 +40,11 @@ DEFAULT_SETTINGS = {
     "remote_workers": [],
     "ssh_command": "ssh",
     "queue_paused": False,
+    # Previs gate (docs/design.md "Previs"): no drawing of a shot (key, in-between, background, plate, set-piece cut-out) is
+    # prepared for the image workers until the person has watched the shot's 3D animatic and approved it; staging changes after
+    # the approval ask again, and work already prepared or running carries on. Reference sheets and sound are never held. Only
+    # the person can change it.
+    "require_previs": True,
     # Director agents that operate the studio through MCP tools.
     "director_backend": "claude",  # "claude" or "codex"
     "director_model": "",           # empty = the CLI's own default

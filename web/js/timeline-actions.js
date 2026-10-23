@@ -4,6 +4,7 @@
 import { STATUS_LABEL, el } from './ui.js';
 import { cadenceName } from './timeline-model.js';
 import { FRAME_STATES } from './timeline-frames.js';
+import { heldNote } from './previs.js';
 
 export function createTimelineActions(ctx) {
   const shot = () => ctx.state.shot;
@@ -39,7 +40,8 @@ export function createTimelineActions(ctx) {
       const d = row.byFrame?.get(f);
       const job = await guard('Could not queue the key drawing', () => ctx.api.post(`${base()}/layers/${row.layer.id}/key-drawing`, { f }));
       if (!job) return;
-      ctx.toast(d ? `Redrawing the key at frame ${f}. The old one stays until the new one is approved.` : `Key drawing queued at frame ${f}. It shows up in Review when it is ready.`, 'ok', 4500);
+      const held = heldNote(shot());   // the previs of this shot may not be approved yet: say that the drawing waits
+      ctx.toast((d ? `Redrawing the key at frame ${f}. The old one stays until the new one is approved.` : `Key drawing queued at frame ${f}. It shows up in Review when it is ready.`) + held, held ? 'warn' : 'ok', held ? 9000 : 4500);
       ctx.refresh('drawings'); ctx.refresh('jobs');
     },
 
@@ -57,7 +59,7 @@ export function createTimelineActions(ctx) {
       }
       const order = [...rounds].map(([, fs], i) => `Round ${i + 1}${i === 0 ? ' (the middle)' : ''}: ${fs.join(', ')}`).join('\n');
       ctx.toast(res.frames?.length
-        ? `Planned ${res.frames.length} in-betweens from frame ${span.start} to ${span.end} on ${cadenceName(res.step)}, middle first:\n${order}\nEach waits until its two neighbours are approved.`
+        ? `Planned ${res.frames.length} in-betweens from frame ${span.start} to ${span.end} on ${cadenceName(res.step)}, middle first:\n${order}\nEach waits until its two neighbours are approved.${heldNote(shot())}`
         : 'Nothing new to plan: every slot already has a drawing.', 'ok tl-order', 11000);
       ctx.refresh('drawings'); ctx.refresh('jobs');
     },
@@ -116,7 +118,7 @@ export function legendNode() {
   const frameState = ([k, label, hint]) => el('div', { class: 'tl-leg-row', title: `${label}: ${hint}` }, el('i', { class: `tl-fs fs-${k}` }), el('span', {}, label));
   return el('div', { class: 'tl-legend' },
     el('h4', {}, 'Frame strip'),
-    el('p', { class: 'tl-leg-note' }, 'Under each drawing layer’s drawings: one small cell for every frame, colored by what that frame shows right now. Hover a cell for its job.'),
+    el('p', { class: 'tl-leg-note' }, 'Under each drawing layer’s drawings: one small cell for every frame, colored by what that frame shows right now. A dashed amber cell is a drawing on hold until you approve the shot’s previs (the banner above the timeline). Hover a cell for its job.'),
     el('div', { class: 'tl-leg-grid cols3' }, FRAME_STATES.map(frameState)),
     el('h4', {}, 'Drawing status'),
     el('div', { class: 'tl-leg-grid' },

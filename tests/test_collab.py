@@ -118,6 +118,7 @@ class CollabTest(unittest.TestCase):
         self.assertTrue(self.studio.focus_allows({"shot_id": other["id"]}))
 
     def test_frame_states(self):
+        self.studio.update_settings({"require_previs": False})   # with the gate on a held drawing shows as "previs" (tests/test_previs.py)
         layer = next(l for l in self.studio.shot(self.shot["id"])["layers"] if l["kind"] == "cel")
         self.studio.request_key(self.shot["id"], layer["id"], 4)
         st = self.studio.frame_states(self.shot["id"])[layer["id"]]

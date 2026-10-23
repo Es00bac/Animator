@@ -1,5 +1,5 @@
-"""Generation queue: promotes jobs whose dependencies are approved, freezes their inputs,
-and runs them on a small pool of Codex image workers. Jobs of type "audio" (takes of a sound cue) go to a separate pool
+"""Generation queue: promotes jobs whose dependencies are approved (and, for a drawing of a shot, whose previs the person has
+approved: Studio.previs_gate), freezes their inputs, and runs them on a small pool of Codex image workers. Jobs of type "audio" (takes of a sound cue) go to a separate pool
 of audio workers that call ElevenLabs (setting audio_workers) and never wait for, or hold up, the image queue."""
 
 import subprocess
@@ -203,7 +203,8 @@ class JobEngine:
                              key=lambda j: (j.get("priority", 0), j["created"]))
             cache = {"drawings": {d["id"]: d for d in self.store.list("drawings")}}  # one read for every check
             focus = {p["id"]: p.get("focus_shot_id") for p in self.store.list("projects")}
-            waiting = [j for j in waiting if st.focus_allows(j, focus)]
+            previs_ok = st.previs_gate()   # a drawing of a shot whose previs the person has not approved is not prepared yet
+            waiting = [j for j in waiting if st.focus_allows(j, focus) and previs_ok(j)]
             ready = []
             for job in waiting:
                 state = st.deps_state(job, cache)

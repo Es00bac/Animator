@@ -67,7 +67,7 @@ class EngineTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         os.environ.pop("FAKE_CODEX_MODE", None)
         self.studio = server.build(self.tmp.name, start_engine=False)
-        self.studio.update_settings({"codex_command": FAKE})
+        self.studio.update_settings({"codex_command": FAKE, "require_previs": False})   # the previs gate: tests/test_previs.py
         self.engine = self.studio.engine
 
     def tearDown(self):
