@@ -7,7 +7,7 @@
 
 export const SEVERITY_ORDER = ['high', 'medium', 'low'];
 export const SEVERITY_WORD = { high: 'Needs a look', medium: 'Worth a look', low: 'Small' };
-export const KIND_LABEL = { silhouette: 'Pop', palette: 'Colour flicker', contact: 'Foot slip', scale: 'Size drift', design: 'Off-model colours', pose: 'Pose off the guide', missing: 'No drawing' };
+export const KIND_LABEL = { silhouette: 'Pop', palette: 'Colour flicker', contact: 'Foot slip', scale: 'Size drift', design: 'Off-model colours', pose: 'Pose off the guide', hold: 'Held while the pose moves on', missing: 'No drawing' };
 export const KIND_HINT = {
   silhouette: 'The figure jumps, or changes size or shape, between two drawings by more than its guide (the mannequin) does.',
   palette: 'The colours of the figure change from one drawing to the next: a jacket that turns blue and back.',
@@ -15,6 +15,7 @@ export const KIND_HINT = {
   scale: 'The figure is drawn bigger or smaller than its guide, or grows or shrinks over the run.',
   design: 'A colour the approved front sheet does not have, or a main colour of the sheet that is gone.',
   pose: 'The drawing’s outline follows its guide (the mannequin) much less than the drawings around it follow theirs: a limb where the guide does not have it.',
+  hold: 'A drawing is held over frames while the guide (the mannequin) moves on from the pose it was made for: the figure slides, then jumps to the next drawing.',
   missing: 'The layer shows no drawing at these frames.',
 };
 export const SPEEDS = [[0.25, '¼×'], [0.5, '½×'], [1, '1×']];
@@ -87,8 +88,19 @@ export function headline(result) {
   const c = result.counts || {};
   const n = (result.flags || []).length;
   const under = (result.candidates || []).length ? `${plural(result.candidates.length, 'drawing')} waiting for review shown in place, as if approved. ` : '';
-  if (!n) return `${under}Nothing flagged in ${framesWord(result.start, result.end)}. The numbers found nothing wrong: look at it anyway.`;
-  return `${under}${plural(n, 'flag')} in ${framesWord(result.start, result.end)}: ${SEVERITY_ORDER.filter((s) => c[s]).map((s) => `${c[s]} ${s}`).join(', ')}.`;
+  const skipped = notChecked(result.unchecked);
+  if (!n) {
+    return skipped ? `${under}Nothing flagged in ${framesWord(result.start, result.end)}, though not everything could be checked: ${skipped}. Look at it anyway.`
+      : `${under}Nothing flagged in ${framesWord(result.start, result.end)}. The numbers found nothing wrong: look at it anyway.`;
+  }
+  return `${under}${plural(n, 'flag')} in ${framesWord(result.start, result.end)}: ${SEVERITY_ORDER.filter((s) => c[s]).map((s) => `${c[s]} ${s}`).join(', ')}.${skipped ? ` Not checked, and why: ${skipped}.` : ''}`;
+}
+// What the studio could not check, in a sentence ('' when it checked everything): each check once, with the first reason it was not.
+export function notChecked(unchecked) {
+  const seen = new Map();
+  for (const u of unchecked || []) if (!seen.has(u.check)) seen.set(u.check, u.reason);
+  const names = { pop: 'pops', size: 'size', pose: 'pose', feet: 'feet' };
+  return [...seen].map(([c, why]) => `${names[c] || c}: ${why}`).join('; ');
 }
 
 // Pictures -----------------------------------------------------------------------------------------------------------------
@@ -131,6 +143,7 @@ export function swapFor(result, layerId, f, choice) {
 // The words on the button: redraw the drawing, or draw a new one there.
 export function redrawLabel(flag) {
   const a = flag.action;
+  if (a.do === 'inbetween' && a.between) return `Plan in-betweens between ${a.between[0]} and ${a.between[1]}`;
   if (a.do === 'redraw' && a.under_review && a.job_id) return `Reject it, redraw frame ${a.frame} with this note`;
   return a.do === 'draw' ? `Draw a key at frame ${a.frame} with this note` : `Redraw frame ${a.frame} with this note`;
 }
@@ -138,6 +151,7 @@ export function redrawLabel(flag) {
 // attachments), a drawing made without a job (an import) or a new one asks for a key drawing with the note as direction.
 export function redrawRequest(shotId, flag, note) {
   const a = flag.action;
+  if (a.do === 'inbetween' && a.between) return { path: `/api/shots/${shotId}/layers/${a.layer_id || flag.layer_id}/inbetweens`, body: { start: a.between[0], end: a.between[1], direction: note } };
   if (a.do === 'redraw' && a.under_review && a.job_id) return { path: `/api/jobs/${a.job_id}/reject`, body: { note, regenerate: true } };   // it is still in review: reject it
   if (a.do === 'redraw' && a.job_id) return { path: `/api/jobs/${a.job_id}/redraw`, body: { note } };
   return { path: `/api/shots/${shotId}/layers/${a.layer_id || flag.layer_id}/key-drawing`, body: { f: a.frame, direction: note } };
@@ -148,6 +162,6 @@ export function redrawRequest(shotId, flag, note) {
 export function noteOf(flag, duration) {
   const last = Math.max(0, duration - 1);
   const start = clamp(flag.frames[0], 0, last), end = clamp(flag.frames[1], 0, last);
-  const intent = flag.action.do === 'draw' ? 'add' : flag.kind === 'silhouette' ? 'conform' : 'replace';
+  const intent = flag.action.do === 'draw' || flag.action.do === 'inbetween' ? 'add' : flag.kind === 'silhouette' ? 'conform' : 'replace';
   return { range: { start, end, primary: clamp(flag.frame, start, end), layerId: flag.layer_id }, text: flag.text, intent };
 }

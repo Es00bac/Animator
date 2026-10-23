@@ -177,9 +177,12 @@ Reviewing a run of drawings: `shot_qa` compares the rig's poses and never reads 
 blue between frames passes it. `review_sequence` (`shot_id`, `layer_id`, `start`, `end` of at most 48 frames, `overlay`) reads the
 pixels of the drawings the layer actually shows over those frames, placed as the compositor places them, against the rig's own
 silhouette and planted feet, and answers with a contact sheet (consecutive frames, each numbered, flagged ones outlined and tagged)
-and a list of flags: where (frames), what (pop, colour flicker, foot slip, size drift, off-model colours, a pose off the guide, no drawing), how bad (high,
+and a list of flags: where (frames), what (pop, colour flicker, foot slip, size drift, off-model colours, a pose off the guide, a drawing held while the pose moves on, no drawing), how bad (high,
 medium, low), a sentence, and a suggested redraw: the drawing's own frame number, the `job_id` for `job_redraw` when it has one (else
-`draw_key` with the note as `direction`), and a note to send. Look at the sheet first; the numbers cannot judge acting, appeal or timing,
+`draw_key` with the note as `direction`; a held drawing is answered with `plan_inbetweens` between it and the next one), and a note to
+send. A figure the frame cuts off or that something stands in front of is judged by what shows of it, and what could not be checked, with
+why (a figure out of the picture, too few drawings to tell a typical one by, no foot on the floor), is in the summary: read it before
+trusting "nothing flagged". Look at the sheet first; the numbers cannot judge acting, appeal or timing,
 a flag is a place to look, and the person decides. The studio's own thresholds are in docs/design.md "Sequence review". Run it after
 a stretch is approved and before `export_shot`, not on single frames. The person sees the same in the interface (Sequence review).
 

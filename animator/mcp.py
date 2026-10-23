@@ -318,8 +318,11 @@ def _view_image(api, a):
 
 
 def _redo(act, layer) -> str:
-    """The call that fixes what a flag found: redraw through the job that made the drawing, reject one still in review, or draw."""
+    """The call that fixes what a flag found: redraw through the job that made the drawing, reject one still in review, plan the
+    in-betweens of a hold, or draw."""
     note = act["note"].rstrip(".")
+    if act["do"] == "inbetween" and act.get("between"):
+        return f"plan_inbetweens {layer} start {act['between'][0]} end {act['between'][1]}, direction: {note}"
     if act["do"] == "redraw" and act["job_id"] and act.get("under_review"):
         return f"job_reject {act['job_id']} regenerate=true (it is waiting for review), note: {note}"
     if act["do"] == "redraw" and act["job_id"]:
