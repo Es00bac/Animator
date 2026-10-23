@@ -20,7 +20,7 @@ import math
 import numpy as np
 from PIL import Image
 
-from . import compose, rig, timing
+from . import audio, compose, rig, timing
 
 JOINTS = ("head", "face", "l_wrist", "r_wrist", "l_elbow", "r_elbow", "l_ankle", "r_ankle", "l_knee", "r_knee")
 # Which points time a split cel (rig.PARTS): the head layer follows the head and where the face points; the body all
@@ -197,13 +197,23 @@ def needed_frames(store, shot: dict, layer: dict, member: dict, bound=0.04, extr
     fraction of the figure height) from the rig, given the approved drawings plus `extra` planned frames. Greedy:
     walking forward from each drawing, the next one goes at the first frame whose error would exceed the bound.
     every: also no drawing is held longer than this many frames while the rig moves at all (pose error above
-    `still`): every=2 animates all motion at least on twos. Frames re-exposed by a cycle are left to the cycle."""
+    `still`): every=2 animates all motion at least on twos. Frames re-exposed by a cycle are left to the cycle.
+    Faces count too: where the expression changes (pose keys) or, while the character speaks, the lip-sync mouth
+    changes, a drawing goes there even if the body holds still (except on a split body layer, which has no face: split
+    the head off with part_layer so a talking shot redraws only heads)."""
     _f, by = compose._drawings(store, shot["id"], layer["id"], None)
     have = set(by) | set(int(x) for x in extra)
     r = _Rig(shot, member)
     W, H = int(shot.get("width", 1920)), int(shot.get("height", 1080))
     need = []
     cur = None  # the drawing shown at the frame being examined (walking forward)
+    face = layer.get("part") != "body"
+    keys = member.get("keys") or []
+
+    def face_at(f):
+        if not face:
+            return None
+        return (rig.evaluate(keys, f).get("expression") or "", audio.mouth_at(shot, member["id"], f))
     all_frames = list(range(int(shot["duration"]) + 1))
     for f in range(int(shot["duration"])):
         if f in have:
@@ -215,6 +225,10 @@ def needed_frames(store, shot: dict, layer: dict, member: dict, bound=0.04, extr
         if not _on_screen(box, W, H):
             continue
         if cur is None:
+            need.append(f)
+            cur = f
+            continue
+        if face and face_at(f) != face_at(cur):   # a new expression or mouth: the face must be drawn again
             need.append(f)
             cur = f
             continue
