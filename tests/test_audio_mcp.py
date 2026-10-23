@@ -52,6 +52,9 @@ class SoundToolsTest(StudioCase):
             self.assertLess(len(tools[name]["description"]), 520, name)  # the manual is paid for on every turn
         self.assertTrue(tools["audio_list"]["annotations"]["readOnlyHint"])
         self.assertTrue(tools["voices_list"]["annotations"]["readOnlyHint"])
+        listed = tools["voices_list"]["inputSchema"]["properties"]   # the library through the tools that were there, not new ones
+        self.assertLessEqual({"library", "search", "gender", "age", "accent", "language", "use_case", "category"}, set(listed))
+        self.assertIn("public_owner_id", tools["voice_save"]["inputSchema"]["properties"])
         self.assertEqual(set(tools["audio_cue_add"]["inputSchema"]["required"]), {"shot_id", "kind", "text"})
         self.assertEqual(tools["audio_cue_add"]["inputSchema"]["properties"]["kind"]["enum"], ["dialog", "sfx", "music", "ambience"])
 
@@ -105,6 +108,44 @@ class SoundToolsTest(StudioCase):
         # everything above was done as the calling agent
         agents = {e["agent"] for e in self.studio.bus.since(0, 10000) if e["type"] in ("job.created", "voice.assigned")}
         self.assertEqual(agents, {"claude-test"})
+
+    def test_a_director_casts_from_the_voice_library(self):
+        c = self.mcp
+        held = list(self.fake.voices)
+        self.addCleanup(lambda: setattr(self.fake, "voices", held))   # (the account the other tests share)
+        # the account's list is what it was; the library's filters belong to the library
+        refused = c.call("voices_list", gender="female")
+        self.assertTrue(refused["isError"])
+        self.assertIn("gender: these filters are for the Voice Library, set library=true", refused["content"][0]["text"])
+        self.assertEqual([v["name"].split()[0] for v in c.data("voices_list", search="harry")["voices"]], ["Harry"])
+        # search the library by role: young woman, for a cartoon, a voice actor's
+        found = c.data("voices_list", library=True, use_case="characters_animation", age="young", gender="female",
+                       category="professional", language="en", limit=2)
+        self.assertEqual([v["name"].split()[0] for v in found["voices"]], ["Lyra", "Ruby"])
+        self.assertEqual((found["total"], found["has_more"], found["next_page_token"]), (3, True, "1"))
+        pick = found["voices"][0]
+        self.assertEqual(set(pick), {"voice_id", "public_owner_id", "name", "description", "gender", "age", "accent", "language",
+                                      "use_case", "category", "preview_url", "cloned_by_count", "descriptive", "in_account"})
+        more = c.data("voices_list", library=True, use_case="characters_animation", age="young", gender="female",
+                      category="professional", language="en", limit=2, page_token=found["next_page_token"])
+        self.assertEqual(([v["name"].split()[0] for v in more["voices"]], more["has_more"]), (["Mina"], False))
+        # words in the director's own way, and a word the library does not have, explained
+        said = c.data("voices_list", library=True, gender="man", age="older", use_case="characters", language="English")
+        self.assertEqual([v["name"].split()[0] for v in said["voices"]], ["Gerald"])
+        wrong = c.call("voices_list", library=True, age="ancient")
+        self.assertTrue(wrong["isError"])
+        self.assertIn("age is young, middle_aged or old", wrong["content"][0]["text"])
+        # cast it: the voice joins the account and becomes the character's, in one call
+        bob = c.data("library_create", kind="character", name="Bella Rose", description="a young cartoon heroine")["id"]
+        voice = c.data("voice_save", asset_id=bob, voice_id=pick["voice_id"], public_owner_id=pick["public_owner_id"], name=pick["name"])
+        self.assertEqual((voice["voice_id"], voice["name"]), (pick["voice_id"], "Lyra - Character"))
+        self.assertEqual(c.data("library_get", asset_id=bob)["voice"]["voice_id"], pick["voice_id"])
+        self.assertEqual([v["voice_id"] for v in c.data("voices_list", search="Lyra")["voices"]], [pick["voice_id"]])
+        self.assertTrue(c.data("voices_list", library=True, search="Lyra")["voices"][0]["in_account"])
+        # a library voice without its owner is not guessed at
+        lost = c.call("voice_save", asset_id=bob, voice_id=found["voices"][1]["voice_id"])
+        self.assertTrue(lost["isError"])
+        self.assertIn("public_owner_id", lost["content"][0]["text"])
 
     def test_voice_design_gives_previews_for_the_person_to_audition(self):
         c = self.mcp

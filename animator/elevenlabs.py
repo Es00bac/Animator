@@ -11,12 +11,14 @@ text it returns). `elevenlabs_url` points the proxy at tests/fake_elevenlabs.py.
 
 Endpoints (confirmed against the API reference, 2026-10): text-to-speech with timestamps
 `POST /v1/text-to-speech/{voice_id}/with-timestamps` (audio_base64 + character alignment), voices `GET /v2/voices`,
-voice design `POST /v1/text-to-voice/design` and `POST /v1/text-to-voice`, sound effects `POST /v1/sound-generation`,
+voice design `POST /v1/text-to-voice/design` and `POST /v1/text-to-voice`, the public Voice Library
+`GET /v1/shared-voices` and `POST /v1/voices/add/{public_owner_id}/{voice_id}`, sound effects `POST /v1/sound-generation`,
 music `POST /v1/music` and the subscription `GET /v1/user/subscription`.
 """
 
 import base64
 import json
+import re
 import shlex
 import socket
 import subprocess
@@ -165,6 +167,81 @@ def _detail(r: Response) -> tuple:
     if isinstance(detail, list):
         return "validation", "; ".join(str(d.get("msg") or d) if isinstance(d, dict) else str(d) for d in detail)
     return "", str(detail)[:400]
+
+
+# The Voice Library: the words its filters use ------------------------------------------------------------------------------
+# The library tags every voice with these (read 2026-10-23 from its 20,189 professional voices). A word it does not know is no
+# error there, it just matches nothing, so the studio checks the words first and says which ones there are.
+LIBRARY_GENDERS = ("male", "female", "neutral")
+LIBRARY_AGES = ("young", "middle_aged", "old")
+LIBRARY_USES = ("characters_animation", "narrative_story", "conversational", "advertisement", "entertainment_tv",
+                "informative_educational", "social_media")
+LIBRARY_CATEGORIES = ("professional", "high_quality", "famous")
+_SAID = {   # what people say, for the library's own word (after folding: "Middle-aged" is middle_aged already)
+    "gender": {"man": "male", "men": "male", "boy": "male", "woman": "female", "women": "female", "girl": "female",
+               "nonbinary": "neutral", "non_binary": "neutral"},
+    "age": {"older": "old", "elderly": "old", "senior": "old", "middleaged": "middle_aged", "middle": "middle_aged"},
+    "use_case": {"character": "characters_animation", "characters": "characters_animation", "animation": "characters_animation",
+                 "narrative": "narrative_story", "narration": "narrative_story", "story": "narrative_story",
+                 "audiobook": "narrative_story", "ads": "advertisement", "advertising": "advertisement",
+                 "tv": "entertainment_tv", "entertainment": "entertainment_tv", "educational": "informative_educational",
+                 "informative": "informative_educational", "social": "social_media", "chat": "conversational"},
+    "category": {"pro": "professional", "highquality": "high_quality"},
+}
+LANGUAGE_CODES = {"english": "en", "spanish": "es", "french": "fr", "german": "de", "italian": "it", "portuguese": "pt",
+                  "dutch": "nl", "polish": "pl", "russian": "ru", "ukrainian": "uk", "turkish": "tr", "arabic": "ar",
+                  "hindi": "hi", "japanese": "ja", "korean": "ko", "chinese": "zh", "mandarin": "zh", "swedish": "sv",
+                  "norwegian": "no", "danish": "da", "finnish": "fi", "greek": "el", "hebrew": "he", "czech": "cs",
+                  "romanian": "ro", "indonesian": "id", "vietnamese": "vi", "thai": "th", "filipino": "fil"}
+
+
+def _fold(value) -> str:
+    """Words as the library spells them: lower case, one underscore between words ("Characters & Animation" ->
+    characters_animation)."""
+    return re.sub(r"[^a-z0-9]+", "_", str(value).lower()).strip("_")
+
+
+def library_query(search=None, gender=None, age=None, accent=None, language=None, use_case=None, category=None,
+                  limit=25, page_token=None) -> dict:
+    """The arguments of `Client.shared_voices` from what a person or an agent asked for: the words folded to the library's
+    own (woman -> female, Middle-aged -> middle_aged, English -> en, a limit kept to 1-100), and a ValueError, in plain words
+    saying what the choices are, for a word the library does not have."""
+    out = {}
+    for key, value, allowed in (("gender", gender, LIBRARY_GENDERS), ("age", age, LIBRARY_AGES),
+                                ("use_case", use_case, LIBRARY_USES), ("category", category, LIBRARY_CATEGORIES)):
+        word = _fold(value) if value not in (None, "") else ""
+        word = _SAID.get(key, {}).get(word, word)
+        if word and word not in allowed:
+            raise ValueError(f"{key} is {', '.join(allowed[:-1])} or {allowed[-1]} (not {str(value).strip()[:40]!r})")
+        out[key] = word or None
+    lang = _fold(language) if language not in (None, "") else ""
+    lang = LANGUAGE_CODES.get(lang.split("_")[0], lang.split("_")[0])   # (en_us and English are both en)
+    if lang and not re.fullmatch(r"[a-z]{2,3}", lang):
+        raise ValueError(f"language is a code such as en, es, fr, de or ja, or a language's name such as English "
+                         f"(not {str(language).strip()[:40]!r})")
+    out["language"] = lang or None
+    out["accent"] = " ".join(re.sub(r"[^a-z]+", " ", str(accent or "").lower()).split())[:40] or None
+    out["search"] = " ".join(str(search or "").split())[:100] or None
+    try:
+        out["page_size"] = max(1, min(100, int(float(limit)) if limit not in (None, "") else 25))
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError("limit is a number of voices, 1 to 100") from None
+    token = str(page_token).strip() if page_token not in (None, "") else "0"
+    if not re.fullmatch(r"[0-9]{1,5}", token):
+        raise ValueError("page_token is the next_page_token of an earlier library search")
+    out["page"] = int(token)
+    return out
+
+
+def _library_voice(v: dict) -> dict:
+    """What the studio keeps of a Voice Library entry (which has some forty fields, among them a list of the languages it is
+    verified in): what to pick it by, how to hear it, and the two ids that add it to the account."""
+    desc = " ".join(str(v.get("description") or "").split())
+    return {"voice_id": v.get("voice_id"), "public_owner_id": v.get("public_owner_id"), "name": v.get("name"),
+            "description": desc if len(desc) < 200 else desc[:199] + "…", "gender": v.get("gender"), "age": v.get("age"),
+            "accent": v.get("accent"), "language": v.get("language"), "use_case": v.get("use_case"),
+            "category": v.get("category"), "preview_url": v.get("preview_url"), "cloned_by_count": v.get("cloned_by_count") or 0,
+            "descriptive": v.get("descriptive"), "in_account": bool(v.get("is_added_by_user"))}
 
 
 class Client:
@@ -350,6 +427,33 @@ class Client:
         if labels:
             body["labels"] = labels
         return self.ok("POST", "/v1/text-to-voice", body=body, timeout=60).json()
+
+    # Voice Library -----------------------------------------------------------------------------------------------
+    def shared_voices(self, search: str | None = None, gender: str | None = None, age: str | None = None,
+                      accent: str | None = None, language: str | None = None, use_case: str | None = None,
+                      category: str | None = None, page_size: int = 25, page: int = 0) -> dict:
+        """One page of ElevenLabs' public Voice Library, thousands of voices made by real voice actors (GET
+        /v1/shared-voices): {voices, has_more, total}; a voice is {voice_id, public_owner_id, name, description, gender, age,
+        accent, language, use_case, category, preview_url, cloned_by_count, descriptive, in_account}. The filters are the
+        library's own words (`library_query` folds what people say into them; a word it does not know matches nothing). The
+        use case goes out as `use_cases`: the library ignores a `use_case` without a word (measured 2026-10-23 on young
+        female professional voices: 3,344 with `use_case`, as with no use case, and 200 with `use_cases`)."""
+        query = {"page_size": max(1, min(100, int(page_size))), "page": max(0, int(page)), "search": search or None,
+                 "gender": gender or None, "age": age or None, "accent": accent or None, "language": language or None,
+                 "use_cases": use_case or None, "category": category or None}
+        j = self.ok("GET", "/v1/shared-voices", query, timeout=60).json() or {}
+        voices = [_library_voice(v) for v in j.get("voices") or [] if v.get("voice_id") and v.get("public_owner_id")]
+        return {"voices": voices, "has_more": bool(j.get("has_more")), "total": j.get("total_count")}
+
+    def add_shared_voice(self, public_owner_id: str, voice_id: str, name: str) -> str:
+        """Add a Voice Library voice to the account under `name` (POST /v1/voices/add/{public_owner_id}/{voice_id}) and
+        return the account's voice_id for it (the library's own id: the account's copies of library voices all have the id
+        of the voice they were copied from)."""
+        path = f"/v1/voices/add/{urllib.parse.quote(public_owner_id, safe='')}/{urllib.parse.quote(voice_id, safe='')}"
+        made = self.ok("POST", path, body={"new_name": name}, timeout=60).json() or {}
+        if not made.get("voice_id"):
+            raise ElevenLabsError("ElevenLabs added the voice but did not say which voice it is")
+        return str(made["voice_id"])
 
 
 def _cost(r: Response):

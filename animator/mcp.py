@@ -155,7 +155,7 @@ NOTE = STR()
 NOTE_DOC = STR("Corrections in plain words; shown to the person and fed to any redraw")
 WIDTH = INT(minimum=128, maximum=1536)
 WIDTH_DOC = INT("Max pixel width of the picture (default 1024; smaller saves tokens)", minimum=128, maximum=1536)
-SRC = STR("Script line id")
+SRC, SRC_DOC = STR(), STR("Script line id")
 VIEWS = "; ".join(f"{k}: {', '.join(model.view_keys(k))}" for k in model.KINDS)
 PRESETS = "; ".join(f"{k} ({v.get('note', '')})" for k, v in rig.PRESETS.items())
 RIG = ("Angles: degrees [x, y, z], mirrored for the right side. x flex: shoulder/hip + swings the limb FORWARD, "
@@ -416,9 +416,8 @@ def _export(api, a):
 
 
 # Tools: studio ------------------------------------------------------------------------------------------------------
-tool("studio_overview", "Start here, and whenever you lose track: settings (review policy, workers, paused), projects "
-     "(shot ids, script version), library and job counts, open notes, agents, `throughput` (a line: drawings approved, "
-     "first-try rate, accepted seconds).",
+tool("studio_overview", "Start here, and whenever you lose track: settings, projects (shot ids, script version), library and "
+     "job counts, open notes, agents, `throughput` (drawings approved, first-try rate, accepted seconds).",
      fn=lambda api, a: {**api.get("/api/state"), "you": api.agent}, ro=True)
 tool("studio_guide", "The director's guide: workflow, cheap-motion rules, consistency, resources, review manners. "
      "Read it once if not briefed.", fn=lambda api, a: GUIDE.read_text("utf-8"), ro=True)
@@ -445,9 +444,10 @@ tool("library_create", "Add a library item. character = the BASE body in plain g
      "style = an art sample. `description` is the brief in every prompt: be concrete. 'Bob in uniform A' is create_composite. "
      "request_sheet=true queues the views now.",
      {"kind": STR(enum=[k for k in model.KINDS if k != "composite"]), "name": STR(), "description": STR("The design brief"),
-      "body": OBJ(BODY_DOC), "tags": ARR(items=STR()),
+      "body": OBJ("Stylized or non-human mannequin {height_m, head_scale, build, ears, preset chibi|penguin|duck, proportions, "
+                  "girth}: multipliers of the human (1); rig_info lists the keys"), "tags": ARR(items=STR()),
       "style_id": STR("Style asset whose sample is a style reference"), "request_sheet": BOOL(),
-      "base": STR("Characters: 'skivvies' (default) or 'dressed'", enum=["skivvies", "dressed"]), "source": SRC}, ["kind", "name"],
+      "base": STR("Characters: 'skivvies' (default) or 'dressed'", enum=["skivvies", "dressed"]), "source": SRC_DOC}, ["kind", "name"],
      http=("POST", "/api/assets"))
 tool("library_model", "Build a cheap 3D reference model of an item from its approved views (Hi3D); linked layout "
      "blocks then show its shape in the guides.", {"asset_id": ASSET, "yaw": NUM("Degrees")}, ["asset_id"],
@@ -812,22 +812,36 @@ CUE_FIELDS = {"start": INT("Frame (negative: before this shot, in a scene)"),
               "length": INT("Frames; sfx/music: the length asked for; a loop's end"), "volume_db": NUM("-60..12"),
               "fade_in": INT("Frames"), "fade_out": INT("Frames"), "loop": BOOL("Repeat to fill `length`")}
 CUE_BARE = {k: {a: b for a, b in v.items() if a != "description"} for k, v in CUE_FIELDS.items()}
-tool("voices_list", "Voices of the ElevenLabs account to cast with: id, name, category, description, labels (gender, age, "
-     "accent, use case), preview_url. `search` matches name, description and labels.",
-     {"search": STR(), "category": STR(enum=["premade", "cloned", "generated", "professional"]), "limit": INT("Default 25"),
-      "page_token": STR()}, http=("GET", "/api/voices"))
+LIBRARY_ONLY = ("gender", "age", "accent", "language", "use_case")
+
+
+def _voices_list(api, a):
+    """The account's voices, or with library=true ElevenLabs' public Voice Library (GET /api/voices/library)."""
+    library = a.pop("library", False)
+    wrong = [k for k in LIBRARY_ONLY if a.get(k)]
+    if wrong and not library:
+        raise ToolError(f"{', '.join(wrong)}: these filters are for the Voice Library, set library=true to use them")
+    return api.get("/api/voices/library" if library else "/api/voices", **a)
+
+
+tool("voices_list", "Voices to cast with: the account's, or with library=true ElevenLabs' public Voice Library of voice actors, "
+     "filtered by gender, age (young|middle_aged|old), accent, language (en), use_case (characters_animation, "
+     "narrative_story...), category; a library voice has the public_owner_id voice_save needs. `search` matches name, "
+     "description, labels.",
+     {"library": BOOL(), "search": STR(), "gender": STR(), "age": STR(), "accent": STR(), "language": STR(), "use_case": STR(),
+      "category": STR(enum=["premade", "cloned", "generated", "professional", "high_quality", "famous"]),
+      "limit": INT("Default 25"), "page_token": STR()}, fn=_voices_list, ro=True)
 tool("voice_design", "Design a voice from a description (20-1000 characters: age, gender, accent, tone, pace, character): "
-     "three previews cost credits and the PERSON auditions them in the interface (you cannot hear). Ask which they like, "
-     "then voice_save with design_id and index.",
+     "three paid previews the PERSON auditions (you cannot hear); ask which they like, then voice_save with design_id + index.",
      {"description": STR(), "text": STR("Sample line, 100-1000 characters (default: ElevenLabs writes one)"),
       "asset_id": ASSET}, ["description"], http=("POST", "/api/voices/design"),
      post=lambda r, a: {"design_id": r["id"], "previews": [{"index": p["index"], "seconds": p["seconds"]} for p in r["previews"]],
                         "text": r["text"]})
-tool("voice_save", "Give a character its voice: voice_id (voices_list), or design_id + index (a voice_design preview). "
-     "Composites and variants speak with their character's voice. settings: stability "
+tool("voice_save", "Give a character its voice: voice_id (voices_list), with public_owner_id and the voice's name for a Voice "
+     "Library voice (it is added to the account), or design_id + index (a voice_design preview). settings: stability "
      "(eleven_v3: 0 creative, 0.5 natural, 1 robust), similarity_boost, style, speed 0.7-1.2.",
-     {"asset_id": ASSET, "voice_id": STR(), "design_id": STR(), "index": INT(), "name": STR(), "description": STR(),
-      "settings": OBJ(), "model": STR("Overrides the studio's tts_model for this voice")}, ["asset_id"],
+     {"asset_id": ASSET, "voice_id": STR(), "public_owner_id": STR(), "design_id": STR(), "index": INT(), "name": STR(),
+      "description": STR(), "settings": OBJ(), "model": STR("Overrides the studio's tts_model for this voice")}, ["asset_id"],
      http=("POST", "/api/assets/{asset_id}/voice"), post=lambda r, a: r["voice"])
 tool("audio_cue_add", "A sound on the shot's timeline (a scene's shots share it). dialog: text = the words ([laughs], "
      "[whispers] work), cast_id = speaker; sfx: text = the effect, length frames; music: text = prompt; ambience: a "
@@ -883,9 +897,8 @@ tool("script_get", "The screenplay (Fountain): summary (speaking roles with libr
      "text=true adds the Fountain text; version=N an earlier one.",
      {"project_id": STR("Default: this conversation's"), "scene": STR("Scene number as listed, e.g. 2 or 7A"), "text": BOOL(),
       "version": INT()}, fn=_script_get, ro=True)
-tool("script_update", "Write the screenplay in Fountain (INT./EXT. headings, action, CHARACTER then (parenthetical) and dialogue, "
-     "> transitions, [[notes]]). text replaces all, append adds at the end, find+replace changes one passage (must stand once). "
-     "Keep the person's words unless asked: things made from changed lines go stale.",
+tool("script_update", "Write the screenplay in plain Fountain. text replaces all, append adds at the end, find+replace changes "
+     "one passage (must stand once). Keep the person's words unless asked: things made from changed lines go stale.",
      {"project_id": STR(), "text": STR(), "append": STR(), "find": STR(), "replace": STR()}, http=("PUT", "/api/script"),
      post=lambda r, a: {"version": r["version"], "scenes": r["summary"]["scenes"], "stale_lines": len(r["stale"]), "changes": r.get("changes")})
 tool("script_link", "Record what a script line made, so it goes stale when the line changes. items: {asset_id} | {scene_id} | "
