@@ -252,38 +252,53 @@ def _painter(scene, blocks, faces, ss=SS, box=None):
 
 
 def _block_tris(b, bi, key):
-    """The triangles (world positions (3, 3)) of the faces of block b that were painted, each with its face id: what a z-buffer needs
+    """The triangles (world positions, (T, 3, 3)) of the faces of block b that were painted, each with its face id ((T,)): what a z-buffer needs
     to say which of two blocks that cut through each other is in front at a sample."""
     hx, hy, hz = b.half()
-    out = []
+    R, pos = np.asarray(b.rot, float), np.asarray(b.pos, float)
+    world = lambda local: np.asarray(local, float) @ R.T + pos   # noqa: E731
+    tris, fids = [], []
     if b.shape == "box":
-        c = [b.world((sx * hx, y, sz * hz)) for y in (0, 2 * hy) for sx, sz in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+        c = world([(sx * hx, y, sz * hz) for y in (0, 2 * hy) for sx, sz in ((-1, -1), (1, -1), (1, 1), (-1, 1))])
         for k, idx in enumerate(((0, 3, 2, 1), (3, 2, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (0, 3, 7, 4), (4, 5, 6, 7))):
             if (bi, k) in key:
-                out += [([c[idx[0]], c[idx[1]], c[idx[2]]], key[(bi, k)]), ([c[idx[0]], c[idx[2]], c[idx[3]]], key[(bi, k)])]
+                tris += [c[[idx[0], idx[1], idx[2]]], c[[idx[0], idx[2], idx[3]]]]
+                fids += [key[(bi, k)]] * 2
     elif b.shape == "cylinder":
-        ang = [2 * math.pi * i / 40 for i in range(40)]
-        lo = [b.world((hx * math.cos(a), 0, hz * math.sin(a))) for a in ang]
-        hi = [b.world((hx * math.cos(a), 2 * hy, hz * math.sin(a))) for a in ang]
-        for i in range(40):
-            j = (i + 1) % 40
-            out += [([lo[i], lo[j], hi[j]], key[(bi, "side")]), ([lo[i], hi[j], hi[i]], key[(bi, "side")])] if (bi, "side") in key else []
-            if (bi, "top") in key:
-                out.append(([b.world((0, 2 * hy, 0)), hi[i], hi[j]], key[(bi, "top")]))
-            if (bi, "bottom") in key:
-                out.append(([b.world((0, 0, 0)), lo[i], lo[j]], key[(bi, "bottom")]))
+        ang = np.arange(40) * (2 * math.pi / 40)
+        zero = np.zeros(40)
+        lo, hi = world(np.stack([hx * np.cos(ang), zero, hz * np.sin(ang)], axis=1)), world(np.stack([hx * np.cos(ang), zero + 2 * hy, hz * np.sin(ang)], axis=1))
+        nxt = (np.arange(40) + 1) % 40
+        per, ids = [], []   # for each ring segment i, in this order: the two triangles of its side, one of the top, one of the bottom
+        if (bi, "side") in key:
+            per += [np.stack([lo, lo[nxt], hi[nxt]], axis=1), np.stack([lo, hi[nxt], hi], axis=1)]
+            ids += [key[(bi, "side")]] * 2
+        if (bi, "top") in key:
+            per.append(np.stack([np.broadcast_to(world([(0, 2 * hy, 0)])[0], hi.shape), hi, hi[nxt]], axis=1))
+            ids.append(key[(bi, "top")])
+        if (bi, "bottom") in key:
+            per.append(np.stack([np.broadcast_to(world([(0, 0, 0)])[0], lo.shape), lo, lo[nxt]], axis=1))
+            ids.append(key[(bi, "bottom")])
+        if per:
+            tris.append(np.stack(per, axis=1).reshape(-1, 3, 3))
+            fids.append(np.tile(np.array(ids, np.int64), 40))
     elif (bi, "sphere") in key:
         n_lat, n_lon = 16, 32
-        for i in range(n_lat):
-            for j in range(n_lon):
-                k = (j + 1) % n_lon
-                p = lambda a, c: b.world((hx * math.sin(math.pi * a / n_lat) * math.cos(2 * math.pi * c / n_lon),   # noqa: E731
-                                          hy + hy * math.cos(math.pi * a / n_lat), hz * math.sin(math.pi * a / n_lat) * math.sin(2 * math.pi * c / n_lon)))
-                if i > 0:
-                    out.append(([p(i, j), p(i + 1, j), p(i, k)], key[(bi, "sphere")]))
-                if i < n_lat - 1:
-                    out.append(([p(i, k), p(i + 1, j), p(i + 1, k)], key[(bi, "sphere")]))
-    return out
+        phi = (math.pi * np.arange(n_lat + 1) / n_lat)[:, None]
+        th = (2 * math.pi * np.arange(n_lon) / n_lon)[None, :]
+        P = world(np.stack([hx * np.sin(phi) * np.cos(th), hy + hy * np.cos(phi) + 0 * th, hz * np.sin(phi) * np.sin(th)], axis=-1).reshape(-1, 3)).reshape(n_lat + 1, n_lon, 3)
+        nxt = (np.arange(n_lon) + 1) % n_lon
+        for i in range(n_lat):   # (per ring of cells: for each cell the triangle on its upper left, then the one on its lower right)
+            up = np.stack([P[i], P[i + 1], P[i][nxt]], axis=1)
+            down = np.stack([P[i][nxt], P[i + 1], P[i + 1][nxt]], axis=1)
+            both = np.stack([up, down], axis=1)
+            tris.append(both[:, 1:] if i == 0 else both[:, :1] if i == n_lat - 1 else both)
+            tris[-1] = tris[-1].reshape(-1, 3, 3)
+            fids.append(np.full(len(tris[-1]), key[(bi, "sphere")], np.int64))
+    if not tris:
+        return np.zeros((0, 3, 3)), np.zeros(0, np.int64)
+    flat = [t if t.ndim == 3 else t[None] for t in tris]
+    return np.concatenate(flat), np.concatenate([np.atleast_1d(np.asarray(f, np.int64)) for f in fids])
 
 
 def _resolve_pairs(sc, blocks, faces, ids2, pairs, ss):
@@ -299,14 +314,10 @@ def _resolve_pairs(sc, blocks, faces, ids2, pairs, ss):
         x1, y1 = min(sc.w, math.ceil(min(bi.rect[2], bj.rect[2])) + 1), min(sc.h, math.ceil(min(bi.rect[3], bj.rect[3])) + 1)
         if x1 <= x0 or y1 <= y0:
             continue
-        tris, fids = [], []
-        for b, k in ((bi, i), (bj, j)):
-            for t, fid in _block_tris(b, k, faces.key):
-                tris.append(t)
-                fids.append(fid)
-        if not tris:
+        parts = [_block_tris(b, k, faces.key) for b, k in ((bi, i), (bj, j))]
+        tri, fids = np.concatenate([t for t, _ in parts]), np.concatenate([f for _, f in parts])
+        if not len(tri):
             continue
-        tri = np.array(tris, float)
         rel = tri - np.array(cam.pos)
         cs = rel @ np.array([cam.right, cam.up, cam.fwd]).T
         keep = np.flatnonzero((cs[..., 2] > NEAR).all(axis=1))
