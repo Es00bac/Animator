@@ -119,6 +119,7 @@ PROMPT_PARTS = [
     (r"Body check from the 3D rig", "The pose in words (from the 3D rig)"),
     (r"HELD:", "What the character holds"),
     (r"These things move in this shot", "Things that move (left out of the background)"),
+    (r"These set pieces are drawn separately", "Set pieces on their own layers (left out of the background)"),
     (r"LIGHTING", "Lighting"),
     (r"Facial expression:", "Expression"),
     (r"Mouth \(lip sync", "Mouth shape (lip sync)"),

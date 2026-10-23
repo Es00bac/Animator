@@ -3191,8 +3191,14 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
             # A block that moves or is held is not part of a plate (the plate is one still picture): it is left out of the
             # layout guide and the prompt says so; it is drawn with the character that holds it, or as its own layer (draw_prop).
             moving = [o for o in shot.get("objects") or [] if rig.is_animated(o)]
+            # A still set piece drawn as its own cut-out layer (draw_prop: a layer of it, or a prop job on its way) is left out
+            # too: the plate under it must not have it painted in as well, which the shot's action words would invite.
+            cut = {l.get("object_id") for l in shot.get("layers") or [] if l.get("object_id")} | {
+                j.get("object_id") for j in self.store.list("jobs", shot_id=shot["id"])
+                if j["type"] == "prop" and j["status"] in ("waiting", "queued", "running", "review", "approved")}
+            separate = [o for o in shot.get("objects") or [] if not rig.is_animated(o) and o["id"] in cut]
             seen_shot = {**shot, "objects": [o for o in shot.get("objects") or []
-                                             if not rig.is_animated(o) and (shown is None or o["id"] in shown)]}
+                                             if not rig.is_animated(o) and o["id"] not in cut and (shown is None or o["id"] in shown)]}
             left_out = [self._moving_words(shot, o) for o in moving]
             # Scale figures: the cast as gray mannequins where they stand during the frames this plate serves.
             figures = []
@@ -3237,7 +3243,8 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
                                         project, style, req.get("direction", ""),
                                         req.get("note", ""), size, furnished,
                                         camera=prompts.camera_words(cam, window, (W, H)), people=heights,
-                                        lighting=lights.describe_set(shot, f), moving=[o["name"] for o in moving])
+                                        lighting=lights.describe_set(shot, f), moving=[o["name"] for o in moving],
+                                        separate=[o["name"] for o in separate])
             frozen = {"prompt": prompt, "images": images, "size": list(size), "cutout": False,
                       "key_color": "#00ff00", "fit": "cover", "guide": lblob, "placement": window,
                       "projection": {"camera": cam, "depth": req.get("depth"), "feather": self.PLATE_FEATHER,

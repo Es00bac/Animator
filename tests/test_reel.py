@@ -444,6 +444,9 @@ class BundleTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = Path(tempfile.mkdtemp())
+        free = mock.patch.object(reel, "free_gb", return_value=100.0)   # the disk guard has its own tests: these runs are tiny
+        free.start()
+        cls.addClassCleanup(free.stop)
         cls.fakes = Fakes(cls.tmp)
         cls.got = reel.run(cls.tmp / "first", "full", workers=2, shots="dialogue,walk", sheets_only=True, settings=cls.fakes.settings,
                            allow_tmpfs=True, poll=0.2, log=QUIET)
@@ -937,8 +940,9 @@ class RunFailureTest(unittest.TestCase):
         tmp = Path(tempfile.mkdtemp())
         try:
             os.environ["FAKE_CODEX_MODE"] = "fail"
-            r = reel.run(tmp / "d", "lean", shots="turn", workers=2, fill={"bound": 0.5, "every": 40}, retries=1, export=False,
-                         settings={"codex_command": FAKE, "min_free_memory_mb": 0}, allow_tmpfs=True, poll=0.1, log=QUIET)
+            with mock.patch.object(reel, "free_gb", return_value=100.0):   # (the disk guard is tested on its own)
+                r = reel.run(tmp / "d", "lean", shots="turn", workers=2, fill={"bound": 0.5, "every": 40}, retries=1, export=False,
+                             settings={"codex_command": FAKE, "min_free_memory_mb": 0}, allow_tmpfs=True, poll=0.1, log=QUIET)
         finally:
             os.environ.pop("FAKE_CODEX_MODE", None)
             shutil.rmtree(tmp, ignore_errors=True)

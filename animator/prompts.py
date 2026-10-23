@@ -319,7 +319,7 @@ def camera_words(cam: dict, window, frame) -> str:
 
 def background(shot: dict, images: list, env: dict | None, project=None, style=None, direction: str = "",
                note: str = "", size=(1536, 1024), furnished=(), camera: str = "", people=(), lighting: str = "",
-               moving=()) -> str:
+               moving=(), separate=()) -> str:
     lines = [f"Paint the background plate for the shot \"{shot['name']}\"."]
     if env:
         lines.append(f"Location: {env['name']}. {env.get('description', '')}")
@@ -336,6 +336,11 @@ def background(shot: dict, images: list, env: dict | None, project=None, style=N
             "These things move in this shot, so they are not part of this still background and are not in the layout "
             f"guide: {', '.join(moving)}. Do not paint them anywhere, not on a counter, a table or the floor, even if the "
             "shot context mentions them: the characters carry them or they are drawn separately.")
+    if separate:
+        lines.append(
+            "These set pieces are drawn separately, each on its own layer in front of or behind the characters, so they "
+            f"are not part of this background and are not in the layout guide: {', '.join(separate)}. Do not paint them "
+            "or anything standing in their place (no pillar, plinth or block there), even if the shot context mentions them.")
     if camera:
         lines.append(camera)
     if lighting:

@@ -24,7 +24,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from test_mcp import StudioCase  # noqa: E402
 
-from animator import compose, guide, prompts, rig, scenes, sees, server  # noqa: E402
+from animator import compose, guide, model, prompts, rig, scenes, sees, server  # noqa: E402
 from animator.studio import StudioError  # noqa: E402
 
 NODE = shutil.which("node")
@@ -648,6 +648,27 @@ class BackgroundTest(CarryCase):
             self.assertGreater(int((self.layout_of(other).astype(int) != with_cup_left_out.astype(int)).any(axis=2).sum()), 20)   # the cup shows
         finally:
             s.store.put("shots", {**s.store.get("shots", self.sid), "objects": s2["objects"]})
+
+    def test_a_set_piece_drawn_on_its_own_layer_is_left_out_too(self):
+        """A still block drawn as its own cut-out (draw_prop) must not be painted into the plate as well, whatever the shot's
+        action words say about it (the quality reel's pillar came back painted in, under its own cut-out)."""
+        s = self.s
+        shot = s.store.get("shots", self.sid)
+        table = next(o for o in shot["objects"] if o["name"] == "Table")
+        layers = list(shot["layers"])
+        shot["layers"] = layers + [model.new_layer("image", "Table", fit="none", step=0, object_id=table["id"])]
+        s.store.put("shots", shot)
+        try:
+            got = s.job_inputs(s.request_background(self.sid, frame=0)["id"])
+            part = got["prompt"].split("These set pieces are drawn separately")[1].split("\n\n")[0]
+            self.assertIn("Table", part)
+            self.assertNotIn("Counter", part)
+            self.assertIn("Set pieces on their own layers (left out of the background)", [p["title"] for p in got["parts"]])
+        finally:
+            shot = s.store.get("shots", self.sid)
+            shot["layers"] = layers
+            s.store.put("shots", shot)
+        self.assertNotIn("These set pieces are drawn separately", s.job_inputs(s.request_background(self.sid, frame=0)["id"])["prompt"])
 
     def test_blocks_that_stand_still_are_still_in_it(self):
         s = self.s
