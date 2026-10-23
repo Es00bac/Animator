@@ -135,14 +135,32 @@ def _project_new(s, a, q, b, by):
     return s.create_project(b.pop("name", ""), b.pop("description", ""), by, **b)
 
 
+SHOT_SUMMARY = ("id", "name", "duration", "project_id", "scene", "environment_id", "action", "source")
+
+
 @route("GET", "/api/projects/{id}")
 def _project(s, a, q, b, by):
+    """The project with `shot_docs`: a short summary of each shot in edit order (what the shot list, the focus chip and
+    the watch window read; an episode has hundreds of shots and their staging is megabytes, so it is not sent here:
+    GET /api/shots/{id} has the whole shot). docs=full sends each shot resolved as before; previs=1 adds each shot's
+    previs_state (docs/design.md "Previs")."""
     p = s.project(a["id"])
-    p["shot_docs"] = [scenes.resolve(s.store, s.store.get("shots", i)) for i in p["shots"]]
-    required = s.previs_required()
-    for doc in p["shot_docs"]:   # the previs the person has decided on, with the shot (docs/design.md "Previs")
-        if doc:
-            doc["previs_state"] = s.previs_state(doc["id"], required=required)
+    full = q.get("docs") == "full"
+    docs = []
+    for i in p["shots"]:
+        doc = s.store.get("shots", i)
+        if doc is None:
+            docs.append(None)
+        elif full:
+            docs.append(scenes.resolve(s.store, doc))
+        else:
+            docs.append({k: doc[k] for k in SHOT_SUMMARY if k in doc})
+    p["shot_docs"] = docs
+    if full or q.get("previs") in ("1", "true"):
+        required = s.previs_required()
+        for doc in docs:
+            if doc:
+                doc["previs_state"] = s.previs_state(doc["id"], required=required)
     return p
 
 

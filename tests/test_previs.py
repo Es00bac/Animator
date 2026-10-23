@@ -385,8 +385,11 @@ class PersonOnlyTest(HttpCase):
         s = self.s
         code, shot = self.call("GET", f"/api/shots/{self.sid}")
         self.assertEqual((code, shot["previs_state"]["status"], shot["previs_state"]["required"]), (200, "none", True))
-        code, proj = self.call("GET", f"/api/projects/{self.project['id']}")
+        code, proj = self.call("GET", f"/api/projects/{self.project['id']}?previs=1")
         self.assertEqual(proj["shot_docs"][0]["previs_state"]["status"], "none")
+        code, light = self.call("GET", f"/api/projects/{self.project['id']}")   # the shot list's summary: no staging, no previs
+        self.assertEqual((light["shot_docs"][0]["id"], "cast" in light["shot_docs"][0], "previs_state" in light["shot_docs"][0]),
+                         (self.sid, False, False))
         code, summary = self.call("GET", f"/api/shots/{self.sid}/summary", agent="claude")   # what shot_get returns
         self.assertEqual((summary["previs_state"]["ok"], summary["previs_state"]["status"]), (False, "none"))
         self.assertIn("ask the person to press Play and Approve", summary["previs_state"]["text"])
