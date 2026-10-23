@@ -73,12 +73,34 @@ ID_PREFIX = {"assets": "ast", "projects": "prj", "shots": "sht", "drawings": "dr
              "notes": "note", "agents": "agt"}
 
 
+# Detail sheets a character may also have (asked for on their own, drawn from the approved front view): what the face does
+# in each expression, the mouth shapes lip sync uses (lipsync.SHAPES, by their names) and the hands in common poses. A drawing
+# job shows one only when its frame needs it (an expression, a spoken line, a hand shape).
+_DETAILS = [
+    ("expressions", "Expressions", "one sheet: six head-and-shoulders drawings of the character in a 3 x 2 grid, all the same "
+     "size and the same three-quarter angle, each with a small plain label under it: neutral, happy, sad, angry, surprised, "
+     "worried; the same face, hair and colors as the approved views, clean cel lines and flat colors on a plain light background"),
+    ("mouths", "Mouth shapes", "one sheet: seven close-ups of the character's lower face from the front in a 4 x 2 grid, the "
+     "same size and angle, each with a small plain label under it: rest (lips together, relaxed), closed (M B P, lips pressed), "
+     "small (slightly open), wide (A, open wide), round (O U W, lips rounded), teeth (F V, upper teeth on the lower lip), ee "
+     "(E I, wide with teeth showing); the same face and colors as the approved views, clean cel lines, plain light background"),
+    ("hands", "Hands", "one sheet: the character's hands in a grid, each with a small plain label: left and right hand relaxed, "
+     "open with fingers spread, fist, pointing, gripping, seen from the back of the hand; five fingers on every hand (four "
+     "fingers and a thumb), the same skin, gloves, rings or sleeves as the approved views, clean cel lines, plain light background"),
+]
+DETAIL_SPECS = {"character": _DETAILS, "composite": _DETAILS}
+
+
 def view_keys(kind: str) -> list:
     return [v[0] for v in VIEW_SPECS.get(kind, [])]
 
 
+def detail_keys(kind: str) -> list:
+    return [v[0] for v in DETAIL_SPECS.get(kind, [])]
+
+
 def view_spec(kind: str, key: str):
-    for v in VIEW_SPECS.get(kind, []):
+    for v in VIEW_SPECS.get(kind, []) + DETAIL_SPECS.get(kind, []):
         if v[0] == key:
             return v
     return None

@@ -31,6 +31,9 @@ const VIEWS = {
   three_quarter: ['3/4', 'Turned about 45 degrees, slightly from above'], exterior: ['Exterior', 'The building seen from outside'],
   detail: ['Details', 'Close-ups of windows, doors, trim and materials'], establishing: ['Establishing', 'A wide "establishing shot" of the place'],
   reverse: ['Reverse angle', 'The same place from the opposite direction'], sample: ['Style sample', 'A small scene showing line, color and shading'],
+  expressions: ['Expressions', 'The face in six expressions; shown to the image model when a frame has an expression'],
+  mouths: ['Mouth shapes', 'The mouth shapes lip sync uses; shown to the image model while the character speaks'],
+  hands: ['Hands', 'The hands in common poses; shown to the image model when a frame sets a hand shape'],
 };
 export const viewLabel = (k) => (VIEWS[k] || [String(k).replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase())])[0];
 export const viewHint = (k) => (VIEWS[k] || [])[1] || '';

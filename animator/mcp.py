@@ -381,7 +381,8 @@ tool("library_update", "Change name, description, tags, style_id, key_color (chr
 tool("request_sheet", "Queue reference-sheet views for an asset (all by default). The hero (first) view is drawn first; the "
      "others wait for its approval and are drawn FROM it. Parents of composites/variants must be approved first. One image "
      "per view.",
-     {"asset_id": ASSET, "views": ARR("Subset of view keys; default all", STR()), "direction": DIRECTION},
+     {"asset_id": ASSET, "views": ARR("Subset of views (default all); characters also: expressions, mouths, hands", STR()),
+      "direction": DIRECTION},
      http=("POST", "/api/assets/{asset_id}/sheet"), post=lambda r, a: [_job(j) for j in r])
 tool("create_composite", "'Bob wearing uniform A': a character plus outfits/accessories (wear_ids), drawn from the parts' "
      "approved views (approve them first) and then itself a reference. Cast it instead of redrawing clothes per frame.",

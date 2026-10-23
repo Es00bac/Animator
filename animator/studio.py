@@ -768,6 +768,8 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin):
         """Use an existing picture as an approved reference view."""
         with self.lock:
             asset = self.asset(asset_id)
+            if view not in asset["views"] and view in model.detail_keys(asset["kind"]):
+                asset["views"][view] = {"approved": None, "history": []}   # a detail sheet joins on first use
             if view not in asset["views"]:
                 raise StudioError(f"{asset['kind']} sheets have views: {', '.join(asset['views'])}")
             blob = self.store.put_blob(png)
@@ -788,10 +790,15 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin):
         """Queue reference-sheet views. The hero view goes first; other views wait for it to be approved."""
         asset = self.asset(asset_id)
         keys = model.view_keys(asset["kind"])
+        details = model.detail_keys(asset["kind"])
         views = views or keys
         for v in views:
-            if v not in keys:
-                raise StudioError(f"{asset['kind']} sheets have views: {', '.join(keys)}")
+            if v not in keys and v not in details:
+                raise StudioError(f"{asset['kind']} sheets have views: {', '.join(keys + details)}")
+        if any(v in details and v not in asset["views"] for v in views):  # detail sheets join the asset when first asked for
+            for v in views:
+                asset["views"].setdefault(v, {"approved": None, "history": []})
+            self.store.put("assets", asset)
         hero = keys[0]
         deps_parts = []
         for pid in asset.get("parents", []):
@@ -2831,6 +2838,8 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin):
             for v in self._views_for_angle(subject, shot, member, f)[:3 if anchored else None]:
                 add((subject["views"][v].get("approved") or {}).get("blob"),
                     f"Model sheet of {subject['name']}, {v.replace('_', ' ')} view — exact design to follow")
+            for v, label in self._detail_sheets(subject, shot, member, f):   # only the details this frame needs
+                add(subject["views"][v]["approved"]["blob"], label)
             guide_img = guide.render_pose_guide(shot, f, size=size, cast_ids=[member["id"]], onion=onion, window=window,
                                                 occlude=False)  # drawn whole; holdouts put set pieces in front
             gblob = self.store.put_blob_image(guide_img)
@@ -3245,6 +3254,29 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin):
         self.bus.publish("drawings.registered", f"Re-registered {len(done)} drawings on “{layer['name']}” to the rig",
                          by, shot_id=shot_id, layer_id=layer_id)
         return {"drawings": done}
+
+    def _detail_sheets(self, subject: dict, shot: dict, member: dict, f: int) -> list:
+        """[(view, label)] of the subject's approved detail sheets this frame needs: the expressions sheet when the pose has
+        an expression, the mouth shapes while the character speaks, the hands when the pose sets hand shapes."""
+        views, out = subject.get("views") or {}, []
+        pose = rig.evaluate(member.get("keys") or [], f)
+        ex = (pose.get("expression") or "").strip()
+        if ex and ex.lower() != "neutral" and (views.get("expressions") or {}).get("approved"):
+            out.append(("expressions", f"EXPRESSION SHEET of {subject['name']}: how this face looks in each expression. This "
+                                       f"frame's expression: {ex}"))
+        mouth = audio.mouth_at(shot, member["id"], f)
+        if mouth is not None and (views.get("mouths") or {}).get("approved"):
+            out.append(("mouths", f"MOUTH SHAPES of {subject['name']} (labeled): this frame's mouth is “{mouth}”: draw "
+                                  "exactly that shape"))
+        def nearest(h):   # the named hand shape a hand is closest to (as rig.describe_hands)
+            h = rig.hand_shape(h)
+            return min(rig.HAND_SHAPES, key=lambda n: sum((a - b) ** 2 for a, b in zip(rig.HAND_SHAPES[n]["curl"], h["curl"]))
+                       + 0.3 * (rig.HAND_SHAPES[n]["spread"] - h["spread"]) ** 2)
+
+        shaped = [nearest(h) for h in (pose.get("hands") or {}).values()]
+        if any(n != "relaxed" for n in shaped) and (views.get("hands") or {}).get("approved"):
+            out.append(("hands", f"HANDS of {subject['name']} in common poses (labeled): the same hands, five fingers each"))
+        return out
 
     def _anchor_keys(self, shot: dict, layer: dict, f: int, skip=()) -> list:
         """[(drawing, 'earlier'|'later')]: the nearest approved drawings made as keys (origin 'key') before and after

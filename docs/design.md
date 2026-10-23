@@ -810,6 +810,13 @@ ellipsoid ray-cast into the same buffer with a lighter face disc, eyes and a nos
 text in the pose guide itself (the labeled copy and the motion strip carry words, for reading only).
 
 ## What a drawing job is given (`Studio.freeze`, at most `MAX_IMAGES` = 16)
+Since the 2026-10-22 review: the model sheet's views come in the order of how near each is to the angle the camera sees the
+character from (`_views_for_angle`, the hero view always first); a deep in-between (a neighbour that is itself an in-between)
+also gets the run's original approved keys as **anchors** for the design (`_anchor_keys`), with one sheet view fewer; and a
+character's **detail sheets** (`model.DETAIL_SPECS`: expressions, mouth shapes, hands, asked for on their own and drawn from
+the front view) come only when the frame needs one (`_detail_sheets`: an expression, a spoken line, a hand shape other than
+relaxed). Drawing selection (`qa.needed_frames`) also asks for a drawing where the expression or the lip-sync mouth changes.
+
 In this order, most important first, each with a label that says what it is for: the neighbouring drawings placed on
 this canvas (an in-between's start and end; a key's nearest approved drawings before and after), the model sheet views,
 the **pose guide**, the **motion strip** (`guide.render_motion_strip`: the mannequin at f-3 ... f+3 inside the shot,

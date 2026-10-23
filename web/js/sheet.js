@@ -8,6 +8,9 @@ import { KIND_HINT, KIND_LABEL, PENDING, afterChange, ask, debounced, elapsed, i
   viewHint, viewLabel, zoom } from './review.js';
 
 // Views of this item that have no approved picture and no drawing already on the way.
+// A character's detail sheets (model.DETAIL_SPECS): asked for on their own, shown to the image model only when a frame needs one.
+const DETAIL_SHEETS = ['expressions', 'mouths', 'hands'];
+
 export const missingViews = (ctx, asset) => Object.keys(asset.views).filter((v) => !asset.views[v].approved
   && !ctx.state.jobs.some((j) => j.asset_id === asset.id && j.view === v && PENDING.includes(j.status)));
 
@@ -154,6 +157,10 @@ export async function mount(container, ctx, opts = {}) {
         el('div', { class: 'p-btns' },
           miss.length ? el('button', { class: 'primary', onclick: () => requestViews(ctx, a, miss) },
             `Draw ${miss.length === keys.length ? 'the sheet' : `${miss.length} missing view${miss.length === 1 ? '' : 's'}`}`) : null,
+          (a.kind === 'character' || a.kind === 'composite') && DETAIL_SHEETS.some((d) => !a.views[d])
+            ? el('button', { title: 'Extra pages the image model sees only when a frame needs one: the face in each expression, the mouth shapes for lip sync and the hands in common poses. Drawn from the approved front view.',
+              onclick: () => requestViews(ctx, a, DETAIL_SHEETS.filter((d) => !a.views[d])) }, 'Draw expression, mouth and hand sheets')
+            : null,
           el('button', { onclick: () => importPicture(ctx, a) }, 'Import a picture…'),
           !miss.length ? el('span', { class: 'p-hint' }, done === keys.length ? 'Every view is approved.' : 'The other views are already on their way.') : null),
         el('p', { class: 'p-hint' }, 'Approve the first view before the others: they are drawn from it, so it sets the design for the whole sheet.')),
