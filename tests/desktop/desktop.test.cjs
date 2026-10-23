@@ -181,7 +181,7 @@ test('workspaces are chosen through the URL hash', async () => {
   await settle();
   assert.equal(page.hash, 'ws=outfit&asset=ast_2', 'choosing the workspace you are in changes nothing');
 
-  for (const ws of ['studio', 'character', 'outfit', 'accessory', 'prop', 'environment']) {
+  for (const ws of ['studio', 'script', 'character', 'outfit', 'accessory', 'prop', 'environment']) {
     page.hash = '';
     page.send('workspace', { ws });
     await settle();
@@ -190,7 +190,7 @@ test('workspaces are chosen through the URL hash', async () => {
   page.send('workspace', { ws: 'attic' });
   await settle();
   assert.deepEqual(ctx.log.toasts, [['There is no workspace called attic', 'error']]);
-  assert.deepEqual(menu.WORKSPACES.map(([id]) => id), ['studio', 'character', 'outfit', 'accessory', 'prop', 'environment'], 'the menu offers the same workspaces');
+  assert.deepEqual(menu.WORKSPACES.map(([id]) => id), ['studio', 'script', 'character', 'outfit', 'accessory', 'prop', 'environment'], 'the menu offers the same workspaces');
 });
 
 test('playback uses the timeline buttons, and the context when they are not there', async () => {

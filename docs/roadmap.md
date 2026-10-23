@@ -99,7 +99,14 @@ workspace they came from.
 ## Phase 8 — Script-driven production
 - A **Script workspace**: write or dictate a screenplay (scenes, action, dialogue, parentheticals); the director breaks
   it down into scenes, shots and cameras, cast, sets, props, dialogue cues, effects and music, and keeps them linked to
-  the lines they came from, so changing the script updates the production.
+  the lines they came from, so changing the script updates the production. *Built (docs/design.md "Script")*: one
+  Fountain script per project with versions, elements with ids that survive edits, a summary of scenes, speaking roles and
+  places; things made from a line carry its `source` (assets, scenes, shots, cast members, motions, sound cues) and are
+  reported stale when the line changes (the person gives a reason for such an edit, which the director reads); the
+  `script_get`, `script_update` and `script_link` tools; a director conversation that is the breakdown desk; and the
+  screen: scenes with status, the script as a page with a tag for everything each line made, plain-text editing that saves
+  by itself. *Still to come*: breaking down a whole script in one pass with a plan the person approves first, a diff
+  of what changed (the stale list is by line today), importing a script from a file, and pagination and print.
 - Titles and credits from text: title cards, lower thirds, captions and end credits generated from the project.
 
 ## Phase 9 — A desktop application
@@ -108,4 +115,4 @@ workspace they came from.
   automatically.
 
 ## Order
-Phase 1 first (it changes how we work every day), then 2 and 3 (direct manipulation, scenes and cameras), 4 (character + environment workspaces first), 5, 6. Phases 7-9 started 2026-10-22 alongside: sound (backend done, interface next), titles and the desktop app; the Script workspace next.
+Phase 1 first (it changes how we work every day), then 2 and 3 (direct manipulation, scenes and cameras), 4 (character + environment workspaces first), 5, 6. Phases 7-9 started 2026-10-22 alongside: sound (backend done, interface next), the Script workspace (built), titles and the desktop app.

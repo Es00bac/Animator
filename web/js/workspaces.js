@@ -6,6 +6,10 @@
 //   #ws=character&asset=ast_1a2b&tab=body      (#ws=character&new=1 while a new character is being described)
 // so a reload or a link returns there. Studio is the page as it always was: it has no ws in the hash.
 //
+// The Script workspace is the exception: it is a desk, not a place where items live. It has its own screen (script.js: the scenes,
+// the screenplay, a conversation scoped to the project), mounted beside the three columns above and shown instead of them; its
+// link is #ws=script&scene=<number>.
+//
 // Conversations are filed by the workspace and item they were opened for (GET /api/directors rows carry workspace and
 // asset_id). A conversation that created an item (asset.created_by is the director's agent id) also belongs to that item,
 // so the one in which you described a new character stays beside it once it exists.
@@ -13,6 +17,7 @@ import { el } from './ui.js';
 import { createChat } from './director.js';
 import { mount as mountLibrary } from './library.js';
 import { mountCenter } from './ws-center.js';
+import { gotoShot } from './review.js';
 import { ORDER, WORKSPACES, workspaceOfKind } from './wsdata.js';
 
 const root = document.documentElement;
@@ -22,25 +27,26 @@ const recall = (ws) => { try { return localStorage.getItem(MEMORY + ws); } catch
 
 export const readHash = () => {
   const p = new URLSearchParams(location.hash.slice(1)), ws = p.get('ws');
-  return { ws: ORDER.includes(ws) ? ws : 'studio', asset: p.get('asset') || null, isNew: p.get('new') === '1', tab: p.get('tab') || 'sheet' };
+  return { ws: ORDER.includes(ws) ? ws : 'studio', asset: p.get('asset') || null, isNew: p.get('new') === '1', tab: p.get('tab') || 'sheet', scene: p.get('scene') || null };
 };
 
 export async function mount(host, ctx) {
-  const S = { ws: 'studio', asset: null, isNew: false, tab: 'sheet', built: null, libs: {}, loaded: ctx.state.assets.length > 0, fresh: false, created: null, center: null, chat: null };
+  const S = { ws: 'studio', asset: null, isNew: false, tab: 'sheet', scene: null, built: null, libs: {}, loaded: ctx.state.assets.length > 0, fresh: false, created: null, center: null, chat: null, script: null, scriptBuilt: null };
   const switcher = document.getElementById('ws-switch');
   const assetDoc = () => ctx.state.assets.find((a) => a.id === S.asset) || null;
   const itemsOf = (ws) => ctx.state.assets.filter((a) => workspaceOfKind(a.kind) === ws);
   const madeSomething = (d) => ctx.state.assets.some((a) => a.created_by === d.agent);
-  const ready = () => S.ws !== 'studio' && S.chat && S.center;
+  const ready = () => S.ws !== 'studio' && S.ws !== 'script' && S.chat && S.center; // a design workspace is open and built
   const nav = (next, how) => go(next, how).catch((e) => ctx.toast(e.message, 'error')); // for clicks and events: show a failure, never throw
 
   // ---- the URL ------------------------------------------------------------------------------------------------------------------
   function writeHash(how) {
     if (how === 'none') return;
     const p = new URLSearchParams(location.hash.slice(1));
-    for (const k of ['ws', 'asset', 'new', 'tab']) p.delete(k);
+    for (const k of ['ws', 'asset', 'new', 'tab', 'scene']) p.delete(k);
     if (S.ws !== 'studio') {
       p.set('ws', S.ws);
+      if (S.ws === 'script' && S.scene) p.set('scene', S.scene);
       if (S.isNew) p.set('new', '1'); else if (S.asset) p.set('asset', S.asset);
       if (S.tab !== 'sheet' && !S.isNew && S.asset) p.set('tab', S.tab);
     }
@@ -49,7 +55,16 @@ export async function mount(host, ctx) {
     history[how === 'push' ? 'pushState' : 'replaceState'](null, '', url);
   }
 
-  // ---- the three columns, built the first time a workspace is opened -------------------------------------------------------------------
+  // ---- the columns, built the first time a workspace is opened ---------------------------------------------------------------------
+  // Two sets of three columns share the grid of #design (a set is `display: contents`): the design workspaces' and the Script's.
+  const designSet = el('div', { class: 'ws-set', hidden: true });
+  const scriptSet = el('div', { class: 'ws-set', hidden: true });
+  host.append(designSet, scriptSet);
+  function showSet(which) {
+    host.querySelector(':scope > .ws-loading')?.remove();
+    designSet.hidden = which !== 'design';
+    scriptSet.hidden = which !== 'script';
+  }
   const left = el('aside', { class: 'panel ws-left' });
   const heading = el('div', { class: 'ws-lh' });
   const center = el('section', { class: 'ws-center' });
@@ -81,7 +96,7 @@ export async function mount(host, ctx) {
     if (S.built) return S.built;
     S.built = (async () => {
       const dir = el('div', { class: 'ws-dir' });
-      host.replaceChildren(left, center, right);
+      designSet.replaceChildren(left, center, right);
       left.replaceChildren(heading);
       right.replaceChildren(dir);
       S.center = await mountCenter(center, ctx, {
@@ -103,8 +118,29 @@ export async function mount(host, ctx) {
         placeholder: 'Tell the director what you want here…  (Enter sends, Shift+Enter adds a line)',
         empty: emptyChat,
       });
-    })().catch((e) => { console.error('workspaces', e); host.replaceChildren(el('div', { class: 'empty error' }, `workspaces.js: ${e.message}`)); throw e; });
+    })().catch((e) => { console.error('workspaces', e); designSet.replaceChildren(el('div', { class: 'empty error' }, `workspaces.js: ${e.message}`)); showSet('design'); throw e; });
     return S.built;
+  }
+
+  // The Script screen is loaded when it is first opened. Its tags and lists open things in the other workspaces through these.
+  function buildScript() {
+    if (S.scriptBuilt) return S.scriptBuilt;
+    S.scriptBuilt = (async () => {
+      const { mountScript } = await import('./script.js');
+      S.script = await mountScript(scriptSet, ctx, {
+        openAsset: (link) => {
+          const ws = workspaceOfKind(link.kind);
+          if (ws && link.asset_id) nav({ ws, asset: link.asset_id }, 'push'); else ctx.toast('That has no workspace of its own: find it in the Studio library.', 'warn');
+        },
+        openShot: async (shotId, frame, castId) => {
+          await go({ ws: 'studio' }, 'push');
+          await gotoShot(ctx, shotId, frame);
+          if (castId) ctx.select('castId', castId);
+        },
+        onScene: (n) => { S.scene = n; if (S.ws === 'script') writeHash('replace'); },
+      });
+    })().catch((e) => { console.error('script', e); scriptSet.replaceChildren(el('div', { class: 'empty error' }, `script.js: ${e.message}`)); showSet('script'); S.scriptBuilt = null; throw e; });
+    return S.scriptBuilt;
   }
 
   async function ensureLib(ws) {
@@ -135,7 +171,7 @@ export async function mount(host, ctx) {
   // next: { ws, asset?, isNew?, tab? }. how: 'push' (a new history entry), 'replace', or 'none' (the URL already says it).
   async function go(next, how = 'push') {
     let ws = ORDER.includes(next.ws) ? next.ws : 'studio';
-    if (ws !== 'studio' && !next.isNew && next.asset && S.loaded) { // a link to an item: it opens in the workspace it belongs to
+    if (ws !== 'studio' && ws !== 'script' && !next.isNew && next.asset && S.loaded) { // a link to an item: it opens in the workspace it belongs to
       let a = ctx.state.assets.find((x) => x.id === next.asset);
       if (!a) { await ctx.refresh('assets'); a = ctx.state.assets.find((x) => x.id === next.asset); } // made a moment ago, elsewhere
       ws = (a && workspaceOfKind(a.kind)) || ws;
@@ -145,8 +181,19 @@ export async function mount(host, ctx) {
     document.title = ws === 'studio' ? 'Animator Studio' : `${WORKSPACES[ws].label} · Animator Studio`;
     for (const b of switcher?.querySelectorAll('button[data-ws]') || []) { const on = b.dataset.ws === ws; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }
     if (ws === 'studio') { S.asset = null; S.isNew = false; writeHash(how); return; }
+    if (ws === 'script') {
+      S.asset = null; S.isNew = false; S.tab = 'sheet';
+      if (next.scene) S.scene = next.scene;
+      await buildScript();
+      if (S.ws !== ws) return; // another move came in while the screen was loaded
+      showSet('script');
+      writeHash(how);
+      await S.script.show({ scene: next.scene || null });
+      return;
+    }
     await build();
     if (S.ws !== ws) return; // another move came in while the columns were built
+    showSet('design');
     S.isNew = !!next.isNew;
     S.tab = next.tab || 'sheet';
     S.asset = S.isNew ? null : S.loaded ? choose(ws, next.asset) : next.asset || null; // before the library arrives, trust the link
@@ -219,7 +266,9 @@ export async function mount(host, ctx) {
   });
   window.addEventListener('hashchange', () => {
     const h = readHash();
-    if (h.ws === S.ws && h.isNew === S.isNew && h.asset === (S.isNew ? null : S.asset) && (h.isNew || h.ws === 'studio' || h.tab === S.tab)) return;
+    const same = h.ws === 'script' ? S.ws === 'script' && (!h.scene || h.scene === S.scene)
+      : h.ws === S.ws && h.isNew === S.isNew && h.asset === (S.isNew ? null : S.asset) && (h.isNew || h.ws === 'studio' || h.tab === S.tab);
+    if (same) return;
     nav(h, 'replace'); // an edited or stale link settles on what exists, without a history entry of its own
   });
   nav(readHash(), 'replace'); // a reload or a link opens where the hash says

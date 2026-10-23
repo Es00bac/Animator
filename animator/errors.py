@@ -20,6 +20,11 @@ class Forbidden(StudioError):
     status = 403
 
 
+class Conflict(StudioError):
+    """The thing changed since the caller read it (the script was edited by someone else in between)."""
+    status = 409
+
+
 class Upstream(StudioError):
     """An outside service (ElevenLabs) failed or refused: not the caller's mistake."""
     status = 502

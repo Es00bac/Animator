@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="/style.css">
 <script>
 // A link such as /#ws=character&asset=… opens a design workspace: switch the layout before the modules load so Studio never flashes.
-try { var w = new URLSearchParams(location.hash.slice(1)).get('ws'); if (['character', 'outfit', 'accessory', 'prop', 'environment'].indexOf(w) >= 0) document.documentElement.dataset.ws = w; } catch (e) { /* no hash */ }
+try { var w = new URLSearchParams(location.hash.slice(1)).get('ws'); if (['script', 'character', 'outfit', 'accessory', 'prop', 'environment'].indexOf(w) >= 0) document.documentElement.dataset.ws = w; } catch (e) { /* no hash */ }
 </script>
 </head>
 <body>
@@ -15,6 +15,7 @@ try { var w = new URLSearchParams(location.hash.slice(1)).get('ws'); if (['chara
   <div class="brand">Animator</div>
   <nav id="ws-switch" class="ws-switch" aria-label="Workspace">
     <button data-ws="studio" class="on" aria-pressed="true" title="Stage and animate shots">Studio</button>
+    <button data-ws="script" aria-pressed="false" title="Write or dictate the screenplay; the director turns it into the production">Script</button>
     <button data-ws="character" aria-pressed="false" title="Design characters: description, reference sheet, body and markers">Characters</button>
     <button data-ws="outfit" aria-pressed="false" title="Design outfits">Outfits</button>
     <button data-ws="accessory" aria-pressed="false" title="Design accessories: hats, glasses, bags">Accessories</button>

@@ -3,7 +3,7 @@
 // lists the names); each command here does what the matching button, control or URL hash does, so the menu and the
 // interface cannot disagree. Dialogs are the interface's own (ctx.form), and every change still goes through the API.
 
-const WORKSPACES = ['studio', 'character', 'outfit', 'accessory', 'prop', 'environment'];
+const WORKSPACES = ['studio', 'script', 'character', 'outfit', 'accessory', 'prop', 'environment'];
 const MODES = [['final', 'Final: only approved art'], ['animatic', 'Animatic: stand-ins for unfinished pieces']];
 const READY_MS = 15000;
 let mounted = false;
@@ -66,7 +66,7 @@ const COMMANDS = {
   lastFrame: (ctx) => ctx.setFrame(1e9),   // setFrame clamps it to the shot's last frame
 };
 
-// The workspace switcher follows the URL hash: #ws=<studio|character|outfit|accessory|prop|environment>&asset=<id>.
+// The workspace switcher follows the URL hash: #ws=<studio|script|character|outfit|accessory|prop|environment>&asset=<id>.
 // A different workspace has no use for the asset the last one had open.
 function setWorkspace(ws) {
   if (!WORKSPACES.includes(ws)) throw new Error(`There is no workspace called ${ws}`);

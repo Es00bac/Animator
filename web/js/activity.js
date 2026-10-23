@@ -70,6 +70,7 @@ export async function mount(container, ctx) {
   };
   const visible = (ev) => {
     if (ev.type === 'agent.updated' && ev.data?.kind === 'codex') return false; // job events already say this
+    if (ev.data?.quiet) return false; // housekeeping the person need not read (a draft of the script was saved)
     return (S.agent === 'all' || ev.agent === S.agent) && (S.cat === 'all' || category(ev) === S.cat);
   };
 

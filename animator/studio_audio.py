@@ -285,9 +285,10 @@ class AudioMixin:
 
     def add_cue(self, shot_id: str, kind: str, text: str, start: int = 0, cast_id: str | None = None,
                 direction: str = "", length: int | None = None, volume_db: float | None = None, fade_in: int = 0,
-                fade_out: int = 0, loop: bool | None = None, by: str = "user") -> dict:
+                fade_out: int = 0, loop: bool | None = None, by: str = "user", source=None) -> dict:
         """Put a sound on the shot's timeline (a scene's shots share the scene's sound). Frames are the shot's; it makes no
-        sound until a take is made and approved (queue_take)."""
+        sound until a take is made and approved (queue_take). source: the script line it is made from (script_get)."""
+        source = self.script_source(source, self._get("shots", shot_id)["project_id"], by) if source else None
         with self.lock:
             shot = self.shot(shot_id)
             try:
@@ -295,6 +296,8 @@ class AudioMixin:
                                     volume_db=volume_db, fade_in=fade_in, fade_out=fade_out, loop=loop)
             except ValueError as e:
                 raise StudioError(str(e)) from None
+            if source:
+                cue["source"] = source
             self._check_cue(shot, cue)
             shot.setdefault("audio", []).append(cue)
             name = audio.label(cue, self._speaker(shot, cue))

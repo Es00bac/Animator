@@ -17,6 +17,7 @@ from .errors import Forbidden, NeedsReason, NotFound, StudioError  # noqa: F401 
 from .events import EventBus
 from .store import Store, new_id, now
 from .studio_audio import AudioMixin
+from .studio_script import ScriptMixin
 
 
 # What a note on a range of frames asks for.
@@ -29,7 +30,7 @@ NOTE_INTENTS = ("conform", "replace", "add", "retime", "other")
 MAX_IMAGES = 16
 
 
-class Studio(AudioMixin):
+class Studio(AudioMixin, ScriptMixin):
     def __init__(self, store: Store, bus: EventBus):
         self.store = store
         self.bus = bus
@@ -211,11 +212,15 @@ class Studio(AudioMixin):
     def list_scenes(self, project_id: str | None = None) -> list:
         return self.store.list("scenes", project_id=project_id)
 
-    def create_scene(self, project_id: str, name: str, duration: int = 120, by: str = "user") -> dict:
-        """A new scene with one camera and one cut covering it all (which makes its first shot)."""
+    def create_scene(self, project_id: str, name: str, duration: int = 120, by: str = "user", source=None) -> dict:
+        """A new scene with one camera and one cut covering it all (which makes its first shot). source: the script line it
+        is made from (script_get)."""
+        source = self.script_source(source, project_id, by)
         with self.lock:
             p = self.project(project_id)
             sc = scenes.new_scene(p, name, int(duration))
+            if source:
+                sc["source"] = source
             self.store.put("scenes", sc)
         self.bus.publish("scene.created", f"Created scene “{sc['name']}”", by, scene_id=sc["id"], project_id=project_id)
         self.set_cuts(sc["id"], sc["cuts"], by)
@@ -551,6 +556,7 @@ class Studio(AudioMixin):
 
     def create_asset(self, kind: str, name: str, description: str = "", by: str = "user", request_sheet=False,
                      workspace: str | None = None, **extra) -> dict:
+        source = self.script_source(extra.pop("source", None), by=by)   # the script line it is made from, if any
         extra = {k: v for k, v in extra.items() if k in ("tags", "parents", "style_id", "key_color", "body", "base")}
         if extra.get("base") not in (None, "skivvies", "dressed"):
             raise StudioError("base is 'skivvies' (a neutral base body for outfits) or 'dressed' (drawn as described)")
@@ -560,10 +566,12 @@ class Studio(AudioMixin):
         if scope is not None and kind not in scope:
             raise Forbidden(f"this conversation is in the {'/'.join(scope)} workspace: {kind} items are made in their own "
                             "workspace")
-        if workspace and workspace not in model.WORKSPACES:
-            raise StudioError(f"workspace is one of {', '.join(model.WORKSPACES)}")
+        if workspace and (workspace not in model.WORKSPACES or workspace in model.DESKS):
+            raise StudioError(f"workspace is one of {', '.join(w for w in model.WORKSPACES if w not in model.DESKS)}")
         asset = model.new_asset(kind, name, description, created_by=by, **extra)
-        asset["workspace"] = workspace or next((w for w, ks in model.WORKSPACES.items() if kind in ks), None)
+        asset["workspace"] = workspace or next((w for w, ks in model.WORKSPACES.items() if kind in ks and w not in model.DESKS), None)
+        if source:
+            asset["source"] = source
         self.store.put("assets", asset)
         self.bus.publish("asset.created", f"Added {kind} “{asset['name']}” to the library", by, asset_id=asset["id"])
         if request_sheet:
@@ -798,12 +806,16 @@ class Studio(AudioMixin):
         return p
 
     def create_shot(self, project_id: str, name: str, action: str = "", duration: int = 72, by: str = "user",
-                    environment_id: str | None = None, seconds: float | None = None, background: bool = True) -> dict:
+                    environment_id: str | None = None, seconds: float | None = None, background: bool = True,
+                    source=None) -> dict:
+        source = self.script_source(source, project_id, by)
         with self.lock:
             p = self.project(project_id)
             if seconds:
                 duration = max(1, round(seconds * p.get("fps", 24)))
             shot = model.new_shot(p, name, action, duration, environment_id=environment_id)
+            if source:
+                shot["source"] = source
             if background:  # the credits shot has none: a roll over black
                 shot["layers"].append(model.new_layer("background", "Background", step=0))
             self.store.put("shots", shot)
@@ -852,13 +864,16 @@ class Studio(AudioMixin):
 
     # Cast and rig ----------------------------------------------------------------------------
     def add_cast(self, shot_id: str, asset_id: str, name: str | None = None, by: str = "user",
-                 pos=None, yaw: float = 0, preset: str = "stand") -> dict:
+                 pos=None, yaw: float = 0, preset: str = "stand", source=None) -> dict:
         asset = self.asset(asset_id)
         if asset["kind"] not in ("character", "composite"):
             raise StudioError("only characters and composites can be cast")
+        source = self.script_source(source, self._get("shots", shot_id)["project_id"], by) if source else None
         with self.lock:
             shot = self.shot(shot_id)
             member = model.new_cast(asset, name)
+            if source:
+                member["source"] = source
             layer = model.new_layer("cel", member["name"], cast_id=member["id"], fit="cover")
             member["layer_id"] = layer["id"]
             p = rig.preset(preset)
@@ -2805,7 +2820,8 @@ class Studio(AudioMixin):
         return {
             "settings": self.settings(),
             "audio": self.audio_status(),
-            "projects": [{"id": p["id"], "name": p["name"], "shots": p["shots"]} for p in self.list_projects()],
+            "projects": [{"id": p["id"], "name": p["name"], "shots": p["shots"], **self.script_digest(p["id"])}
+                         for p in self.list_projects()],
             "library": {k: len(self.store.list("assets", kind=k)) for k in model.KINDS},
             "jobs": counts,
             "open_notes": len(self.store.list("notes", status="open")),
