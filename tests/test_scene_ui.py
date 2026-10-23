@@ -154,15 +154,15 @@ function nearV(a, b) { a.forEach((x, i) => near(x, b[i], 1e-9)); }
 {
   const state = { shot: { ...shot2, layers: [] }, scene, selection: { cameraId: null }, jobs: [], drawings: [] };
   let M = TM.buildModel(state);
-  assert.deepEqual(M.rows.map((r) => r.type), ['cuts', 'cam2d', 'cam3d']); assert.equal(M.origin, 32); assert.equal(M.span, 96); assert.equal(M.scene, scene);
+  assert.deepEqual(M.rows.map((r) => r.type).filter((t) => t !== 'sound'), ['cuts', 'cam2d', 'cam3d']);   // (the sound lanes come with every shot) assert.equal(M.origin, 32); assert.equal(M.span, 96); assert.equal(M.scene, scene);
   assert.equal(M.rows[0].cuts, scene.cuts); assert.equal(M.rows[0].openShotId, 's2'); assert.equal(M.rows[0].y, 0); assert.equal(M.rows[1].y, TM.ROW_H.cuts);
   assert.deepEqual(M.rows[2].camera, { id: 'b', name: 'Side', index: 1, own: true }); assert.equal(M.rows[2].keys, shot2.camera3d.keys);
   M = TM.buildModel({ ...state, selection: { cameraId: 'c' } });
   assert.deepEqual(M.rows[2].camera, { id: 'c', name: 'From above', index: 2, own: false }); assert.deepEqual(M.rows[2].keys.map((k) => k.f), [-32]);
   M = TM.buildModel({ ...state, scene: null });
-  assert.deepEqual(M.rows.map((r) => r.type), ['cam2d', 'cam3d']); assert.equal(M.origin, 0); assert.equal(M.rows[1].camera, null);
+  assert.deepEqual(M.rows.map((r) => r.type).filter((t) => t !== 'sound'), ['cam2d', 'cam3d']); assert.equal(M.origin, 0); assert.equal(M.rows[1].camera, null);
   M = TM.buildModel({ ...state, scene: { ...scene, id: 'elsewhere' } });
-  assert.deepEqual(M.rows.map((r) => r.type), ['cam2d', 'cam3d'], 'the scene of another shot is not this shot’s');
+  assert.deepEqual(M.rows.map((r) => r.type).filter((t) => t !== 'sound'), ['cam2d', 'cam3d'], 'the scene of another shot is not this shot’s');
   assert.equal(TM.buildModel({ shot: null }).rows.length, 0);
 }
 
