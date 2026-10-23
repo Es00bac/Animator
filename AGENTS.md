@@ -32,7 +32,9 @@ a browser interface (`web/`), an MCP server that lets Claude Code or Codex direc
   composites wait for their parts.
 - Do not claim the model's consistency is guaranteed; references and guides improve it.
 - `animator/rig.py` and `web/js/rig3d.js` implement the same math, as do `animator/compose.py`
-  and `web/js/compositor.js`. Change both sides together and follow `docs/design.md`.
+  and `web/js/compositor.js`. Change both sides together and follow `docs/design.md`. That includes the face
+  frame that places a mouth or eyes drawing on the head (`rig.face_view`, `face_similarity`, `compose.face_matrix`
+  and `rig3d.js` `faceAt`, `compositor-plate.js` `faceMatrix`; `tests/test_face_layers.py` runs both under node).
 
 ## Verify
 ```sh

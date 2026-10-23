@@ -51,7 +51,9 @@ from, so when you change a line it shows what is out of date and what to update.
    and feet), so the character doesn't pulse in size or slide between frames.
 5. **Layers and cheap motion.** Background, character cels, vector effects and stills each have
    their own frame rate, keyframed position/scale/rotation/skew/opacity, blend mode, shake and
-   flash effects, and cycles (blinks, walk loops). A 2D camera pans, zooms and rolls over them
+   flash effects, and cycles (walk loops). A talking character is **split into cels** (body, head, eyes, mouth): the body and
+   head hold, and only small mouth and eye drawings are redrawn, each drawn once and shown again wherever the voice makes that
+   shape or the eyes blink. A 2D camera pans, zooms and rolls over them
    with parallax (multiplane). When the 3D staging camera itself turns (tracking a leap, whip
    pans), backgrounds are **camera-mapped plates**: painted once per direction the camera faces,
    each continuing the ones already approved, pinned in the 3D world and re-projected on every

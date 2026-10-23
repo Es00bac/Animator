@@ -36,6 +36,7 @@ from PIL import Image, ImageColor
 from . import guide, rig, timing, vector
 from .model import CAMERA2D_PROPS, LAYER_PROPS
 
+FACE_PARTS = rig.FACE_PARTS   # (render_frame has a parameter that hides the module `rig`)
 CAMERA_DEFAULT = {"pan_x": 0, "pan_y": 0, "zoom": 1.0, "rotation": 0}
 PROP_DEFAULT = {"x": 0, "y": 0, "scale_x": 1, "scale_y": 1, "rotation": 0, "skew_x": 0, "skew_y": 0, "opacity": 1}
 
@@ -269,6 +270,19 @@ def carry_matrix(shot: dict, member: dict, d: float, f: float):
     return _T(cx1, cy1) @ np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]], float) @ _T(-cx0, -cy0)
 
 
+def face_matrix(shot: dict, member: dict, part: str, d: float, f: float):
+    """Similarity (3x3, shot-frame pixels) that carries a face part (rig.FACE_PARTS: eyes, mouth) drawn for frame d to frame f:
+    from the part's face frame at d onto its face frame at f (rig.face_similarity: the anchor on the head, the pixels per
+    meter there and the head's roll), so one drawing follows the head as it moves, rolls and nears the lens. None when the
+    part is behind the camera at d or f. The faces of a character that turns past rig.FACE_YAW / FACE_PITCH need a drawing
+    of their own (faces.needed); this does not foreshorten a flat drawing."""
+    W, H = int(shot.get("width", 1920)), int(shot.get("height", 1080))
+    a, b = rig.face_at(shot, member, part, d, W, H), rig.face_at(shot, member, part, f, W, H)
+    if a is None or b is None:
+        return None
+    return np.array(rig.face_similarity(a["frame"], b["frame"]), float)
+
+
 def block_grid(shot: dict, objects: list, f: float, ow: int, oh: int, grow: float = 0.0, window=None):
     """The half-resolution grid block_matte smooths up: (mw, mh, hit), hit a boolean array of mw x mh pixels (one ray through
     each pixel's center; the blocks are as the caller gives them, see rig.objects_at)."""
@@ -374,6 +388,19 @@ def _drawings(store, shot_id: str, layer_id: str, cache):
     return result
 
 
+def _made_for(store, shot_id: str, layer_id: str, cache):
+    """{frame: made_for} for the drawings of a face layer that show a picture made for another frame (a mouth shape drawn once
+    and used again): the frame whose face frame the picture is carried from."""
+    key = ("made_for", shot_id, layer_id)
+    if cache is not None and key in cache:
+        return cache[key]
+    out = {int(d["frame"]): int(d["made_for"]) for d in store.list("drawings", shot_id=shot_id, layer_id=layer_id)
+           if d.get("blob") and d.get("made_for") is not None and int(d["made_for"]) != int(d["frame"])}
+    if cache is not None:
+        cache[key] = out
+    return out
+
+
 def _layout_image(shot, f, size):
     cam = rig.camera_at(shot, f)
     sig = json.dumps([rig.objects_at(shot, f), cam, list(size), shot.get("width"), shot.get("height")], sort_keys=True,
@@ -464,6 +491,19 @@ def _source(store, shot, layer, f, mode, scale, cache):
     if kind == "cel":
         frames, blobs = _drawings(store, shot.get("id"), layer["id"], cache)
         shown = timing.exposure(frames, f, layer.get("cycle"))
+        if layer.get("part") in rig.FACE_PARTS and layer.get("cast_id"):   # eyes or mouth laid on the head (never a stand-in)
+            member = next((c for c in shot.get("cast") or [] if c["id"] == layer["cast_id"]), None)
+            v = rig.face_at(shot, member, layer["part"], f, W, H) if member and shown is not None else None
+            if v is None or v["seen"] < rig.FACE_SEEN:
+                return None                      # nothing drawn, or the face is turned away from the lens
+            blob, rect = blobs[shown]
+            img = _blob_image(store, blob)
+            src = placed(img, rect) if rect else plain(img)
+            made = _made_for(store, shot.get("id"), layer["id"], cache).get(shown, shown)
+            if src and rect and made != f:       # a drawing made for another frame rides along with the head
+                C = face_matrix(shot, member, layer["part"], made, f)
+                src = (*src, C) if C is not None else None
+            return src
         if shown is not None and animatic and shown != f and layer.get("cast_id") and \
                 _stale(shot, layer, shown, f, cache):
             # A drawing held far from the rig's pose (its in-betweens are still being drawn) would only be warped by
@@ -677,7 +717,7 @@ def plate_order(layers: list, f: float, shot: dict | None = None) -> list:
 
 def depth_keys(shot: dict, f: float) -> dict:
     """{layer id: (camera depth, tie order)} for depth sorting: a cast member's cel layer by its pelvis depth less
-    0.25 m (someone on a stool or at a counter goes in front of it), a head part right after its body, a set piece's
+    0.25 m (someone on a stool or at a counter goes in front of it), its head, eyes and mouth right after its body in that order, a set piece's
     cut-out by the camera depth of its block's nearest corner."""
     cam = rig.camera_at(shot, f)
     _r, _u, fw = rig.camera_basis(cam)
@@ -692,7 +732,8 @@ def depth_keys(shot: dict, f: float) -> dict:
         if l.get("kind") == "cel" and l.get("cast_id") in cast:
             m = cast[l["cast_id"]]
             w = rig.solve(rig.evaluate(m.get("keys") or [], f), m.get("body"))
-            out[l["id"]] = (depth(w["pelvis"]["pos"]) - 0.25, 1 if l.get("part") == "head" else 0)
+            out[l["id"]] = (depth(w["pelvis"]["pos"]) - 0.25, rig.PART_ORDER.index(l["part"]) if l.get("part") in rig.PART_ORDER
+                            and l["part"] != "body" else 0)   # a head after its body, the eyes after the head, the mouth last
         elif l.get("kind") == "image" and l.get("object_id") in objs:
             o = objs[l["object_id"]]
             sx, sy, sz = o["size"]
@@ -725,7 +766,8 @@ def render_frame(store, shot: dict, f: float, mode: str = "animatic", size=None,
     layers = [(layer, None) for layer in plate_order(shot.get("layers") or [], f, shot)]
     if rig > 0:  # the rig overlay: each cast member's mannequin, on top, through its cel layer's placement
         for layer in shot.get("layers") or []:
-            if layer.get("kind") == "cel" and layer.get("cast_id") and layer.get("visible", True):
+            if layer.get("kind") == "cel" and layer.get("cast_id") and layer.get("visible", True) \
+                    and layer.get("part") not in FACE_PARTS:   # (a mouth or eyes cel has no mannequin of its own)
                 size_f = _frame_sized(shot, ow / W)
                 stand = _stand_in(shot, f, size_f, [layer["cast_id"]])
                 if stand is not None:

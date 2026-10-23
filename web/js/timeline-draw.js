@@ -212,6 +212,7 @@ function drawCel(g, S, T, row, y, t) {
     rr(g, geo.x(run.a), cy - 3, (run.b - run.a + 1) * geo.ppf - 0.5, 6, 2); g.fill();
   }
   g.globalAlpha = 1;
+  if (row.face) drawFaceRuns(g, T, row, geo, cy, f0, f1);
   // Slots on the layer's cadence that have no drawing yet.
   g.strokeStyle = T.line2; g.lineWidth = 1;
   const stepPx = geo.ppf * (row.layer.step || 2);
@@ -240,7 +241,7 @@ function drawCel(g, S, T, row, y, t) {
     if (geo.ppf >= 13) {
       g.font = `700 10px ${T.font}`; g.textAlign = 'center'; g.textBaseline = 'middle';
       g.fillStyle = d.status === 'planned' ? T.muted : DARK_TEXT.has(d.status) ? '#26262a' : '#fff';
-      g.fillText(key ? 'K' : String((d.level ?? 0) + 1), x + cw / 2, cy + 0.5); g.textAlign = 'left';
+      g.fillText(key ? 'K' : d.origin === 'reuse' ? '↺' : String((d.level ?? 0) + 1), x + cw / 2, cy + 0.5); g.textAlign = 'left';
     }
   }
   drawStrip(g, S, T, row, y + L.strip - STRIP_H / 2, STRIP_H, t);
@@ -254,6 +255,24 @@ function drawCel(g, S, T, row, y, t) {
   g.stroke(); g.globalAlpha = 1;
   for (const [f] of row.xform) if (f >= f0 - 1 && f <= f1 + 1) keyDiamond(g, S, T, row, geo.cx(f), xy, f, T.xform, 3.6, true);
   for (const k of pose) if (k.f >= f0 - 1 && k.f <= f1 + 1) keyDiamond(g, S, T, row, geo.cx(k.f), ky, k.f, T.pose, 5.5);
+}
+
+// A mouth or eyes cel: each hold is a bar that names what it shows (the mouth shape or the eyes, with the expression), and a
+// drawing shown again says so with a loop mark, so a glance down the row reads as the line being spoken.
+function drawFaceRuns(g, T, row, geo, cy, f0, f1) {
+  g.save();
+  g.font = `600 10px ${T.font}`; g.textBaseline = 'middle'; g.textAlign = 'left';
+  for (const run of row.runs) {
+    if (run.b < f0 - 1 || run.a > f1 + 1) continue;
+    const d = row.byFrame.get(run.src), label = d?.face?.label;
+    if (!label) continue;
+    const x0 = geo.x(run.a), w = (run.b - run.a + 1) * geo.ppf - 0.5, x = x0 + geo.ppf;   // (the text starts after the cell)
+    g.globalAlpha = 0.34; g.fillStyle = T.st.approved; rr(g, x0, cy - 6, w, 12, 3); g.fill();
+    const room = x0 + w - x - 3, text = d.origin === 'reuse' ? `↺ ${label}` : label;
+    const fit = g.measureText(text).width <= room ? text : g.measureText(label[0]).width <= room ? label[0] : '';
+    if (fit) { g.globalAlpha = 1; g.fillStyle = T.text; g.save(); g.beginPath(); g.rect(x, cy - 6, room + 3, 12); g.clip(); g.fillText(fit, x + 1, cy + 0.5); g.restore(); }
+  }
+  g.restore();
 }
 
 // Ruler ------------------------------------------------------------------------------------------------------

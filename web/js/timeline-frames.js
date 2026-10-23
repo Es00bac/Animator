@@ -2,6 +2,8 @@
 // shows right now (GET /api/shots/{id}/frames). This file holds the data side and the words for the states (the legend and
 // the hover tooltip); timeline-strip.js paints them. No drawing and no DOM here.
 
+import { labelAt } from './faces.js';
+
 // [state, label, what it means]
 export const FRAME_STATES = [
   ['drawn', 'Drawn', 'an approved drawing was made for this frame'],
@@ -26,8 +28,14 @@ export function stripTip(row, frame, M, fps, hold) {
   const st = stateAt(row, frame), { label, hint } = INFO.get(st) || INFO.get('empty');
   const jobId = jobAt(row, frame), job = jobId ? M.jobs.get(jobId) : null;
   const lines = [`State: ${label}`, `${hint[0].toUpperCase()}${hint.slice(1)}.`];
+  if (row.face && row.fs?.want) {   // a mouth or eyes cel: what the frame wants and which drawing answers it
+    const want = labelAt(row.fs.want, frame), shows = labelAt(row.fs.shows, frame), src = hold?.src ?? (row.byFrame.get(frame) ? frame : null);
+    const kind = row.layer.part === 'mouth' ? 'Mouth' : 'Eyes';
+    lines.push(want == null ? `${kind}: not seen here (the face is turned away)` : `${kind} wanted: ${want}`);
+    if (shows != null) lines.push(`${kind} shown: ${shows}${src != null && src !== frame ? ` (the drawing from frame ${src})` : ''}${shows !== want && want != null ? ' — not the one wanted' : ''}`);
+  }
   if (hold && (st === 'held' || st === 'stale')) lines.push(`Shows the drawing from frame ${hold.src}`);
-  if (st === 'stale') lines.push('Redraw a key here, or fill in-betweens, to bring it back in line.');
+  if (st === 'stale') lines.push(row.face ? `Plan the ${row.layer.part} again (the timeline's button) to bring it back in line.` : 'Redraw a key here, or fill in-betweens, to bring it back in line.');
   if (st === 'previs') lines.push('Waiting for previs approval: press Approve in the previs banner above the timeline, after watching the animatic.');
   if (job) lines.push(`Job: ${job.title || job.type}${job.status === 'failed' && job.error ? ` — ${String(job.error).slice(0, 120)}` : ''}`);
   lines.push(jobId ? 'Click to select it · double-click to open it in Review · right-click for what the model sees' : 'Click to go to this frame');

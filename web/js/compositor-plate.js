@@ -1,7 +1,7 @@
 // Camera-mapped plates and carry for the browser compositor: the math of docs/design.md ("Camera-mapped plates",
 // "Carry") exactly as animator/compose.py has it (plate_homography, _sees_plate, _blur_times, feather_bands,
 // carry_matrix). 3x3 matrices are row-major arrays of 9; the carry matrix is a canvas affine [a, b, c, d, e, f].
-import { cameraAt, cameraBasis, project, evaluatePose, solve, focalPx, objectsAt, blockMatrix } from './rig3d.js';
+import { cameraAt, cameraBasis, project, evaluatePose, solve, focalPx, objectsAt, blockMatrix, faceAt, faceSimilarity } from './rig3d.js';
 
 const mul3 = (a, b) => {
   const o = new Array(9);
@@ -128,8 +128,8 @@ export function plateOrder(layers, f, shot = null, rig = null) {
   return out;
 }
 
-// compose.depth_keys: layer id -> [camera depth, tie order]; a cel by its pelvis depth less 0.25 m, a head part after its
-// body, a set piece's cut-out by its block's nearest corner.
+// compose.depth_keys: layer id -> [camera depth, tie order]; a cel by its pelvis depth less 0.25 m, its head, eyes and mouth
+// after its body in that order, a set piece's cut-out by its block's nearest corner.
 export function depthKeys(rig, shot, f) {
   const cam = cameraAt(shot, f), { fwd: fw } = cameraBasis(cam);   // (cameraBasis returns {right, up, fwd}, not an array)
   const depth = (p) => (p[0] - cam.pos[0]) * fw[0] + (p[1] - cam.pos[1]) * fw[1] + (p[2] - cam.pos[2]) * fw[2];
@@ -140,7 +140,7 @@ export function depthKeys(rig, shot, f) {
     if (l.kind === 'cel' && cast.has(l.cast_id)) {
       const m = cast.get(l.cast_id);
       const w = solve(rig, evaluatePose(m.keys || [], f), m.body || {});
-      out.set(l.id, [depth(w.pelvis.pos) - 0.25, l.part === 'head' ? 1 : 0]);
+      out.set(l.id, [depth(w.pelvis.pos) - 0.25, { head: 1, eyes: 2, mouth: 3 }[l.part] || 0]);   // a head after its body, then the eyes, then the mouth
     } else if (l.kind === 'image' && objs.has(l.object_id)) {
       const o = objs.get(l.object_id), [sx, sy, sz] = o.size, R = blockMatrix(o);
       let best = Infinity;
@@ -185,6 +185,14 @@ export function carryMatrix(rig, shot, member, d, f, W, H) {
   const c = Math.cos(th) * k, s = Math.sin(th) * k;
   // C = T(c_f) . [[c, -s], [s, c]] . T(-c_d)
   return [c, s, -s, c, cx1 - (c * cx0 - s * cy0), cy1 - (s * cx0 + c * cy0)];
+}
+
+// compose.face_matrix: the similarity (a canvas affine [a, b, c, d, e, f]) that carries a face part (eyes, mouth) drawn for frame d to
+// frame f: from the part's face frame at d onto its face frame at f (rig3d.js faceSimilarity), so one drawing follows the head as it
+// moves, rolls and nears the lens. Returns null when the part is behind the camera at d or f.
+export function faceMatrix(rig, shot, member, part, d, f, W, H) {
+  const a = faceAt(rig, shot, member, part, d, W, H), b = faceAt(rig, shot, member, part, f, W, H);
+  return a && b ? faceSimilarity(a.frame, b.frame) : null;
 }
 
 // compose._stale: a held drawing whose joints (carried to f) stray from the rig's by more than STALE_POSE of the height

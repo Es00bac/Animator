@@ -241,6 +241,8 @@ nav.tabs button.active { color: var(--text); border-bottom-color: var(--accent);
 .sp-kind.k-background { background: #6b8f5e; }
 .sp-kind.k-vector { background: #b0577a; }
 .sp-kind.k-image { background: #b8832a; }
+.sp-kind.p-body { background: #3b6ab0; } .sp-kind.p-head { background: #5a63c9; } .sp-kind.p-eyes { background: #1f8a8a; } .sp-kind.p-mouth { background: #c2388f; }   /* a character split into cels */
+.sp-split { margin: 6px 0 0; color: var(--muted); font-size: 11.5px; }
 .sp-cast-main { flex: 1; min-width: 0; display: grid; }
 .sp-cast-main b, .sp-cast-main small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sp-cast-main small { color: var(--muted); font-size: 11px; }

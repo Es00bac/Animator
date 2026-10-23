@@ -24,12 +24,13 @@
 //  * a flash tints the layer's own pixels (alpha kept) before the layer is composited; several flashes stack.
 //  * vector layers are flattened as a group, then composited with opacity and blend like any layer.
 //  * shake with no start/end runs for the whole shot.
-import { track, keyed, exposure, drawMannequins, cameraAt, objectsAt } from './rig3d.js';
+import { track, keyed, exposure, drawMannequins, cameraAt, objectsAt, rigDef, isFacePart, faceAt } from './rig3d.js';
 import { mouthsAt } from './sound-math.js';
+import { eyesAt } from './faces.js';
 import { drawWithHeld } from './compositor-held.js';
 import { drawShapes } from './stage-vector.js';
 import { layoutUrl, drawGridFallback } from './stage-layout.js';
-import { platePlan, carryMatrix, plateOrder, isStale } from './compositor-plate.js';
+import { platePlan, carryMatrix, faceMatrix, plateOrder, isStale } from './compositor-plate.js';
 import { createPlateRenderer, MAX_SAMPLES } from './compositor-gl.js';
 import { blockMask, matteBlocks, coverPlacement, maskCanvas, maskRect } from './compositor-matte.js';
 import { recordPlacement, refit } from './compositor-hit.js';
@@ -270,7 +271,7 @@ export function createCompositor(options = {}) {
   // The mannequin where the drawing will go: drawn straight into the shot frame through the staging camera.
   function standIn(env, castIds) {
     const { f, shot, W, H } = env;
-    const src = frameDrawn(env, 'standin', (c) => { src.parts = drawWithHeld(c, env.rig, shot, f, castIds, W, H, { mouths: mouthsAt(shot, f) }); });
+    const src = frameDrawn(env, 'standin', (c) => { src.parts = drawWithHeld(c, env.rig, shot, f, castIds, W, H, { mouths: mouthsAt(shot, f), eyes: eyesAt(shot, f) }); });
     return src;
   }
 
@@ -375,9 +376,30 @@ export function createCompositor(options = {}) {
     return d.placement ? placed(env, e.img, d.placement, tag, d.frame) : fromImage(env, layer, e.img, tag, d.frame);
   }
 
+  // A mouth or eyes drawing (docs/design.md "Face layers"): laid over the head, carried from the face frame it was made for (`made_for`,
+  // the drawing's own frame unless it is a picture reused for another) to the face frame now. Hidden while the face points away from the
+  // lens, and never replaced by a stand-in (the layers under it show the mannequin).
+  function faceSource(env, layer, entry, ef) {
+    const rig = env.rig || rigDef();
+    const member = (env.shot.cast || []).find((c) => c.id === layer.cast_id);
+    if (ef == null || !member || !rig?.face) return null;
+    let seen = null;
+    try { seen = faceAt(rig, env.shot, member, layer.part, env.f, env.W, env.H); } catch (e) { console.warn('face', layer.id, e); }
+    if (!seen || seen.seen < rig.face.seen) return null;
+    const d = entry.byFrame.get(ef), src = drawingSource(env, layer, d), made = d.made_for ?? ef;
+    if (made !== env.f && src.ready && src.box) {
+      let C = null;
+      try { C = faceMatrix(rig, env.shot, member, layer.part, made, env.f, env.W, env.H); } catch (e) { console.warn('face', layer.id, e); }
+      if (!C) return null;
+      src.carry = C;
+    }
+    return src;
+  }
+
   function celSource(env, layer) {
     const entry = env.index.get(layer.id);
     const ef = entry ? exposure(entry.frames, env.f, layer.cycle) : null;
+    if (layer.cast_id && isFacePart(layer.part)) return faceSource(env, layer, entry, ef);
     if (ef != null && env.mode === 'animatic' && env.rig && layer.cast_id && ef !== env.f) {
       const member = (env.shot.cast || []).find((c) => c.id === layer.cast_id);
       let stale = false;
@@ -527,7 +549,7 @@ export function createCompositor(options = {}) {
     og.setTransform(B.a, B.b, B.c, B.d, B.e, B.f);
     og.transform(M[0], M[1], M[2], M[3], M[4], M[5]);
     let parts;
-    try { parts = drawWithHeld(og, rig, shot, f, ids, W, H, { mouths: mouthsAt(shot, f) }); } catch (e) { og.setTransform(1, 0, 0, 1, 0, 0); og.clearRect(0, 0, cw, ch); throw e; }
+    try { parts = drawWithHeld(og, rig, shot, f, ids, W, H, { mouths: mouthsAt(shot, f), eyes: eyesAt(shot, f) }); } catch (e) { og.setTransform(1, 0, 0, 1, 0, 0); og.clearRect(0, 0, cw, ch); throw e; }
     og.setTransform(1, 0, 0, 1, 0, 0);
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const { box } of parts) {
@@ -572,7 +594,7 @@ export function createCompositor(options = {}) {
       groups.get(key).ids.push(c.id);
     }
     for (const { M, alpha, ids } of groups.values()) {
-      if (alpha >= 0.999) { g.save(); g.transform(M[0], M[1], M[2], M[3], M[4], M[5]); drawWithHeld(g, rig, shot, f, ids, W, H, { mouths: mouthsAt(shot, f) }); g.restore(); }
+      if (alpha >= 0.999) { g.save(); g.transform(M[0], M[1], M[2], M[3], M[4], M[5]); drawWithHeld(g, rig, shot, f, ids, W, H, { mouths: mouthsAt(shot, f), eyes: eyesAt(shot, f) }); g.restore(); }
       else flatRig(env, M, alpha, ids);
     }
     let n = 0;

@@ -344,6 +344,9 @@ class JobEngine:
             img = imaging.prepare(result["path"], cutout=frozen["cutout"], key_color=frozen["key_color"],
                                   size=frozen.get("size"), fit=frozen.get("fit", "contain"))
             extra = {}
+            if frozen.get("face"):   # a mouth or eyes patch: its edge fades into the head drawing under it (it is not registered)
+                extra = {"raw_blob": self.store.put_blob_image(img)}
+                img = imaging.soften_edges(img)
             if frozen.get("register"):
                 raw, reg = img, frozen["register"]
                 candidates = st._register_candidates(reg)

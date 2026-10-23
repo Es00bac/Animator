@@ -131,6 +131,17 @@ answers with `created` (new shots) and `aside` (shots no cut uses now, with thei
 and cuts are scene frames. The person edits cameras and cuts in the interface too (their changes reach you with their
 reasons at the start of your next turn); only they choose the shot in production, which limits the image queue to that shot.
 
+Face layers: `part_layer` splits a cast member into cels: the `head` over the body, then `eyes` (with the brows) and `mouth`, small
+drawings laid on the head, stacked body, head, eyes, mouth (docs/design.md "Split cels and face layers"). Draw the body and the head first (a face
+layer refuses until the head has a drawing); then `fill_motion` on the mouth and eyes layers plans a drawing only where the lip-sync shape, a blink, an
+expression or the head's turn (more than about 15 degrees from the drawing shown) changes, and shows an earlier drawing again where the same shape fits:
+its answer lists `frames` (drawn: one key job each), `jobs` and `reused` (frames that show a picture drawn for another: no job, no cost). `cast_update`
+with `blinks` (frames) or `auto_blinks` (one every 2 to 5 seconds and on head turns) says when the eyes shut. The head and body layers then hold while the
+character talks: `fill_motion` asks nothing of them for a mouth or an expression. A face layer has no in-betweens (`plan_inbetweens` refuses it), shows
+nothing while the face points away from the camera, and a mouth or eyes drawing is made on a close-up of its patch with the head drawing it sits on.
+The person sees the same in the timeline: each hold of a mouth or eyes row says what it shows, and the strip marks a frame that shows another mouth than
+the voice makes.
+
 Props that move: `object_key` keys where a layout block is and how it turns at a frame (it moves between keys like a camera);
 `pick_up` has a character take a block in a hand at a frame (the arm reaches for it over the frames before, bending over when it
 is low, and from then on the block follows the hand through walks and turns) and `put_down` sets it on the floor or on another

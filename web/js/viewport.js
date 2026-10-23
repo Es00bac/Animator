@@ -6,6 +6,7 @@
 import { el } from './ui.js';
 import { cameraAt, cameraBasis, drawMannequins, evaluatePose, isAnimated, loadRig, objectsAt, project, rigDef, solve } from './rig3d.js';
 import { mouthsAt } from './sound-math.js';
+import { eyesAt } from './faces.js';
 import { createActions } from './viewport-actions.js';
 import { coneDepth, drawCone, drawConeWash, drawGuides, drawTrail, lookCamera, shotCameras } from './viewport-camera.js';
 import * as SC from './scene-cams.js';
@@ -325,7 +326,7 @@ export async function mount(container, ctx) {
     const ghosts = S.onion.on && sel ? onionFrames(sel, f, S.onion.mode, S.onion.n, shot.duration) : [];
     const edge = Math.max(1, 1.1 * px);
     for (const o of ghosts) drawMannequins(g, rig, shot, o.f, [sel.id], V.W, V.H, { camera: V.cam, ghost: true, alpha: 0.3, outline: edge, interleave: occlude });
-    const drawn = drawMannequins(g, rig, shot, f, null, V.W, V.H, { camera: V.cam, outline: edge, interleave: occlude, mouths: mouthsAt(shot, f) });
+    const drawn = drawMannequins(g, rig, shot, f, null, V.W, V.H, { camera: V.cam, outline: edge, interleave: occlude, mouths: mouthsAt(shot, f), eyes: eyesAt(shot, f) });
     const cones = cams.map(({ c, cam, o }) => ({ c, cam, ...drawCone(g, V, cam, o) }));
     return { blocks, drawn, ghosts, cones };
   }

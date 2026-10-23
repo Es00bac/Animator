@@ -8,6 +8,7 @@ import { jobAt, stateAt, stripTip } from './timeline-frames.js';
 import { barPart, secondsText } from './titles.js';
 import { describeSound, soundHit, soundRows } from './timeline-sound.js';
 import { holdWords, isAnimated, keyWords } from './props.js';
+import { PART_NAME, PART_HINT, isFace } from './faces.js';
 
 export const HEAD_W = 220;
 export const RULER_H = 46;
@@ -61,6 +62,7 @@ export function buildModel(state) {
       }
     }
     if (row.type === 'cel') {
+      row.face = isFace(layer);   // a mouth or eyes cel (docs/design.md "Face layers"): its cells carry what they show
       const list = byLayer.get(layer.id) || [];
       row.drawings = list;
       row.byFrame = new Map(list.map((d) => [d.frame, d]));
@@ -240,17 +242,18 @@ export function describe(hit, M, state) {
     if (hit.drawing) {
       const d = hit.drawing;
       const job = d.job_id ? M.jobs.get(d.job_id) : null;
-      const lines = [`${d.origin === 'key' ? 'Key drawing' : `In-between · drawn ${ordinal((d.level ?? 0) + 1)} (middle first)`}`, `Status: ${STATUS_LABEL[d.status] || d.status}${d.blob && d.status !== 'approved' ? ' — an approved picture is still shown meanwhile' : ''}`];
+      const what = row.face ? `${PART_NAME[row.layer.part]} “${d.face?.label || ''}”` : '';
+      const lines = [d.origin === 'reuse' ? `${what} — the picture drawn for frame ${d.made_for ?? '?'}, shown again here` : d.origin === 'key' ? `${what ? `${what} · ` : ''}Key drawing` : `In-between · drawn ${ordinal((d.level ?? 0) + 1)} (middle first)`, `Status: ${STATUS_LABEL[d.status] || d.status}${d.blob && d.status !== 'approved' ? ' — an approved picture is still shown meanwhile' : ''}`];
       if (job) lines.push(`Job: ${job.title || job.type}`, ...(job.error ? [`Problem: ${String(job.error).slice(0, 140)}`] : []));
       lines.push('Double-click to open it in Review · right-click for what the model sees');
       return { title: `${name} · ${at(frame)}`, lines };
     }
     if (hit.hold) {
-      const run = hit.hold;
-      return { title: `${name} · ${at(frame)}`, lines: [run.cycled ? `Cycle repeat: shows the drawing from frame ${run.src}` : `Hold: the approved drawing from frame ${run.src} stays on screen`, `until frame ${run.b + 1} (the next approved drawing)`] };
+      const run = hit.hold, shows = row.face ? row.byFrame.get(run.src)?.face?.label : null;
+      return { title: `${name} · ${at(frame)}`, lines: [run.cycled ? `Cycle repeat: shows the drawing from frame ${run.src}` : `Hold: the approved ${shows ? `${PART_NAME[row.layer.part].toLowerCase()} “${shows}”, the drawing` : 'drawing'} from frame ${run.src} stays on screen`, `until frame ${run.b + 1} (the next approved drawing)`] };
     }
     if (hit.slot) return { title: `${name} · ${at(frame)}`, lines: [`Empty slot on ${cadenceName(row.layer.step) || 'this cadence'}`, 'No drawing is planned here yet. Use “Fill in-betweens”.'] };
-    return { title: `${name} · ${at(frame)}`, lines: [row.drawings.length ? 'No drawing here' : 'No drawings yet. Right-click for “Draw key at this frame”.'] };
+    return { title: `${name} · ${at(frame)}`, lines: [row.drawings.length ? 'No drawing here' : 'No drawings yet. Right-click for “Draw key at this frame”.', ...(row.face ? [PART_HINT[row.layer.part]] : [])] };
   }
   if (row.type === 'layer' && row.layer.title) {
     const l = row.layer, t = l.title;
