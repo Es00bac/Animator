@@ -16,6 +16,10 @@ live in the browser, or in the [desktop app](#desktop-app) that wraps it.
 
 ## How a shot gets made
 
+It can all start from a **script**: write or dictate a screenplay in the Script workspace and the director breaks each scene down into
+characters with voices, places, scenes with cameras, staging, dialogue, effects and music, keeping every item linked to the line it came
+from, so when you change a line it shows what is out of date and what to update. The steps below are what it does for you.
+
 1. **Library.** Describe a character. Codex draws the front view of their base body in a plain
    gray base layer. Once you approve it, the side, back and ¾ bust are drawn *from* that approved
    front. Outfits, accessories, props, furniture, architecture, environments and art styles get
@@ -56,7 +60,8 @@ live in the browser, or in the [desktop app](#desktop-app) that wraps it.
 
 | Area | What it shows |
 |---|---|
-| Top bar | Workspace switcher (Studio, Characters, Outfits, Accessories, Props, Environments), project and shot, live agent chips, queue summary, pause/resume, settings |
+| Top bar | Workspace switcher (Studio, Script, Characters, Outfits, Accessories, Props, Environments), project and shot, live agent chips, queue summary, pause/resume, settings |
+| Script workspace | The project's screenplay. Scenes with their breakdown status (not started, partly made, made, needs update), speaking roles and places (left); the script read as a page, where each line carries small tags for what the director made from it (character, voice, place, scene, shot, movement, spoken take, effect, music) and a mark when you changed the line afterwards, or edited as plain Fountain text that saves by itself (centre); a director conversation scoped to the project with the shortcuts *Write the opening scene from my idea*, *Break down this scene* and *Update what changed* (right). `#ws=script&scene=2` in the URL returns to a scene |
 | Design workspaces | Each kind of thing is designed in its own place: its items (left), the open item's description and reference sheet (centre; for characters also **Body & rig** with a live mannequin preview, and **Markers**; for environments the **Floor plan** area), and a director conversation scoped to that workspace and item (right). `#ws=character&asset=…` in the URL returns to one |
 | Library / Shot (left) | Asset cards with sheet progress and lineage; the shot, cast, layer and camera inspector |
 | Composite (centre) | Live layered playback, animatic/final, onion skin, safe areas, click-to-pin notes; a **layers palette** (thumbnails, visibility, lock, drag to reorder) and **click to select** a layer on the picture, then move, scale, rotate or skew it with handles: letting go keys the change at the playhead |

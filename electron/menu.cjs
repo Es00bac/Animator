@@ -14,7 +14,7 @@ const PAGE_COMMANDS = ['newProject', 'newShot', 'openProject', 'exportShot', 'ex
 const ACTIONS = ['openDataFolder', 'watch', 'help', 'about', 'close', 'quit', 'minimize', 'reload', 'zoomReset', 'zoomIn',
   'zoomOut', 'fullScreen', 'devTools', 'cut', 'copy', 'paste', 'selectAll'];
 // Workspace id (the `ws` of the page's URL hash, #ws=<id>&asset=<id>) and its menu label.
-const WORKSPACES = [['studio', 'Studio'], ['character', 'Characters'], ['outfit', 'Outfits'], ['accessory', 'Accessories'],
+const WORKSPACES = [['studio', 'Studio'], ['script', 'Script'], ['character', 'Characters'], ['outfit', 'Outfits'], ['accessory', 'Accessories'],
   ['prop', 'Props'], ['environment', 'Environments']];
 const MAX_PROJECTS = 50;
 

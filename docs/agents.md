@@ -107,7 +107,7 @@ message (the studio's own state is unaffected).
 
 ## Tools
 
-91 tools; names are grouped by prefix, and each description teaches its conventions (rig angles, cheap motion before
+94 tools; names are grouped by prefix, and each description teaches its conventions (rig angles, cheap motion before
 drawn motion, "always `render_guide` before drawing", "references must be approved before use", review policy).
 
 | Group | Tools |
@@ -121,6 +121,7 @@ drawn motion, "always `render_guide` before drawing", "references must be approv
 | Drawing | `draw_key`, `plan_inbetweens`, `fill_motion`, `clear_drawings`, `part_layer`, `depth_order`, `paint_background`, `paint_plates`, `draw_prop` |
 | Jobs, review | `jobs_list`, `job_get`, `review_queue`, `job_approve`, `job_reject`, `job_redraw`, `job_cancel`, `job_retry`, `job_bump` |
 | Sound | `voices_list`, `voice_design`, `voice_save`, `audio_cue_add`, `audio_cue_update`, `audio_cue_delete`, `audio_take`, `audio_list`, `audio_quota` |
+| Script | `script_get`, `script_update`, `script_link` |
 | Notes | `notes_list`, `note_add`, `note_reply`, `note_resolve` |
 | Seeing, output | `shot_qa`, `render_guide`, `render_frame`, `view_image` (PNG as MCP image content, at most 1024 px wide), `export_shot` |
 
@@ -141,6 +142,17 @@ in a file on the desktop host (`qinda`) and every request is made there through 
 configure for the agents. Only the person changes the settings behind it (`elevenlabs_host`, `elevenlabs_keyfile`,
 `elevenlabs_url`, `tts_model`, `sfx_model`, `music_model`, `audio_format`, `audio_workers`, `audio_enabled`,
 `elevenlabs_month_chars`, and the review policy of `audio`).
+
+### Script
+
+The screenplay of a project is Fountain text that the person writes or dictates in the Script workspace (docs/design.md
+"Script"). `script_get` reads it (summary, scenes with a breakdown status, stale lines; with a scene number that scene's
+lines with their ids, delivery and what each already made), `script_update` writes it (the whole text, an addition at the
+end, or one exact passage replaced), and everything the director makes from a line records where it came from: the
+optional `source` argument (a line id) of `library_create`, `scene_create`, `shot_create`, `cast_add` and `audio_cue_add`,
+or `script_link` afterwards (also for a motion: a cast member's frames). A conversation opened in the Script workspace may
+create every kind of library item and is told how to break a scene down (`director.SCRIPT_DESK`); when the person changes
+a line that made things, their reason reaches the director with its next message and `script_get` lists what went stale.
 
 ## Command line
 

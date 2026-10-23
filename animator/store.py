@@ -94,6 +94,28 @@ class Store:
             docs = [d for d in docs if all(v is None or d.get(k) == v for k, v in match.items())]
         return docs
 
+    def peek(self, coll: str, id: str, *fields: str) -> tuple | None:
+        """The named top-level fields of one document (JSON values parsed), without parsing the rest of it: None when there is
+        no such document. For a small answer from a large document (a script's version, whatever the length of its text)."""
+        for name in fields:
+            if not name.replace("_", "").isalnum():
+                raise ValueError("bad field name")
+        cols = ", ".join(f"json_extract(body, '$.{n}'), json_type(body, '$.{n}')" for n in fields)
+        with self._lock:
+            row = self._db.execute(f"SELECT {cols} FROM docs WHERE coll=? AND id=?", (coll, id)).fetchone()
+        if row is None:
+            return None
+        return tuple(json.loads(row[i]) if row[i + 1] in ("object", "array") else row[i] for i in range(0, len(row), 2))
+
+    def containing(self, coll: str, needle: str) -> list:
+        """Documents of a collection whose stored JSON holds `needle` (a plain substring), in update order. SQLite finds them
+        with instr(), so only the matching documents are parsed: a project with hundreds of shots costs nothing to search
+        for the few documents that carry a script `source`."""
+        with self._lock:
+            rows = self._db.execute("SELECT body FROM docs WHERE coll=? AND instr(body, ?) > 0 ORDER BY updated",
+                                    (coll, needle)).fetchall()
+        return [json.loads(r[0]) for r in rows]
+
     def total(self, coll: str, field: str, since: float = 0.0, until: float | None = None, skip_status=(), **match) -> tuple:
         """(sum of a numeric field, how many documents) over the documents of a collection created in [since, until) that
         match the given top-level fields and whose status is not in skip_status; `field` may be dotted ("cost.chars").

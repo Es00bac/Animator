@@ -29,10 +29,12 @@ export async function askReason(message) {
   try { return await asking; } finally { asking = null; }
 }
 
-async function request(method, path, body, retried = false) {
+// extra: { why } sends that reason for this request only; { inline: true } leaves a 428 (a reason is needed) to the caller, which
+// reads err.status instead of the studio popping up its question, for editors that ask in their own place (the script's).
+async function request(method, path, body, retried = false, extra = {}) {
   const opts = { method, headers: { 'X-Animator-Agent': AGENT } };
-  const why = currentReason();
-  if (why && method !== 'GET') { opts.headers['X-Animator-Why'] = encodeURIComponent(why); reason.at = Date.now(); }
+  const why = extra.why || currentReason();
+  if (why && method !== 'GET') { opts.headers['X-Animator-Why'] = encodeURIComponent(why); if (!extra.why) reason.at = Date.now(); }
   if (body !== undefined) {
     if (body instanceof Blob || body instanceof ArrayBuffer) {
       opts.body = body;
@@ -46,20 +48,24 @@ async function request(method, path, body, retried = false) {
   const text = await res.text();
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { data = text; }
-  if (res.status === 428 && !retried) {
+  if (res.status === 428 && !retried && !extra.inline) {
     const given = await askReason((data && data.error) || '');
     if (!given) throw new Error('Not applied: a change needs a reason.');
-    return request(method, path, body, true);
+    return request(method, path, body, true, extra);
   }
-  if (!res.ok) throw new Error((data && data.error) || `${method} ${path} failed (${res.status})`);
+  if (!res.ok) {
+    const err = new Error((data && data.error) || `${method} ${path} failed (${res.status})`);
+    err.status = res.status;
+    throw err;
+  }
   return data;
 }
 
 export const api = {
   get: (p) => request('GET', p),
-  post: (p, b = {}) => request('POST', p, b),
-  put: (p, b = {}) => request('PUT', p, b),
-  patch: (p, b = {}) => request('PATCH', p, b),
+  post: (p, b = {}, extra) => request('POST', p, b, false, extra),
+  put: (p, b = {}, extra) => request('PUT', p, b, false, extra),
+  patch: (p, b = {}, extra) => request('PATCH', p, b, false, extra),
   del: (p) => request('DELETE', p),
   blobUrl: (hash) => (hash ? `/blobs/${hash}.png` : ''),
 };

@@ -110,7 +110,8 @@ export async function mount(container, ctx) {
 //   newHint       help text of the "New conversation" dialog (a string, or a function that returns it)
 //   payload()     the context object sent with every message
 //   pills()       [[label, value]] shown after "The director also sees:"
-//   quick         [[label, text, need]] shortcut buttons; need(key) says why one cannot be used ('' when it can)
+//   quick         [[label, text, need, hint]] shortcut buttons; need(key) says why one cannot be used ('' when it can); hint is
+//                 the button's tooltip (default: it fills the message box)
 //   empty({start})  nodes shown while no conversation is open
 //   placeholder   hint in the message box
 //   wait          show the "Waiting on you" strip (default true)
@@ -137,16 +138,16 @@ export async function createChat(container, ctx, opts = {}) {
   let quickBtns = [];
   const quick = el('div', { class: 'dir-quick' });
   function setQuick(defs) {
-    quickBtns = (defs || []).map(([l, t, need]) => ({ need, btn: el('button', { class: 'sm ghost', onclick: () => fill(t) }, l) }));
+    quickBtns = (defs || []).map(([l, t, need, hint]) => ({ need, hint, btn: el('button', { class: 'sm ghost', onclick: () => fill(t) }, l) }));
     quick.replaceChildren(...quickBtns.map((q) => q.btn));
     quick.hidden = !quickBtns.length;
     syncQuick();
   }
   function syncQuick() {
-    for (const { need, btn } of quickBtns) {
+    for (const { need, hint, btn } of quickBtns) {
       const why = need ? cfg.need(need) : '';
       btn.disabled = !!why;
-      btn.title = why || 'Fills the message box so you can add details; press Enter to send';
+      btn.title = why || hint || 'Fills the message box so you can add details; press Enter to send';
     }
   }
   setQuick(cfg.quick);
@@ -260,7 +261,7 @@ export async function createChat(container, ctx, opts = {}) {
     drawTop(); drawWorking();
     return sent;
   }
-  sender = (text) => send(text, { external: true });
+  if (cfg.follow) sender = (text) => send(text, { external: true }); // only the Studio's conversation answers other modules (timeline notes)
   async function stop(s) { try { await api.post(`/api/directors/${s.id}/stop`); ctx.toast('Stopped', 'ok'); loadOne(s.id); ctx.refresh('overview'); } catch (e) { ctx.toast(friendly(e.message), 'error'); } }
 
   // ---- live events -------------------------------------------------------------------------------------------------

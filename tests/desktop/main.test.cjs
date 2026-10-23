@@ -112,7 +112,7 @@ test('attaches to a running studio, shows the menu and the window, and leaves th
   win.webContents.emit('did-navigate-in-page');
   const view = fake.electron.Menu.getApplicationMenu().template[2].submenu;
   assert.deepEqual(view.filter((i) => i.type === 'radio').map((i) => [i.label, i.checked]),
-    [['Studio', false], ['Characters', false], ['Outfits', false], ['Accessories', false], ['Props', false], ['Environments', true]]);
+    [['Studio', false], ['Script', false], ['Characters', false], ['Outfits', false], ['Accessories', false], ['Props', false], ['Environments', true]]);
 
   // Window actions act on the focused window.
   win.focus();

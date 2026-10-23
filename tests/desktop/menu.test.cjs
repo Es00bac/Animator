@@ -33,7 +33,7 @@ test('the menus, in order', () => {
   assert.deepEqual(names(find(template, 'File').submenu), ['New Project…', 'New Shot…', 'Open Project', 'Export Shot…', 'Export Project…',
     'Open Data Folder', 'Settings…', 'Close Window', 'Quit']);
   assert.deepEqual(names(find(template, 'Edit').submenu), ['Undo', 'Redo', 'Cut', 'Copy', 'Paste', 'Select All']);
-  assert.deepEqual(names(find(template, 'View').submenu), ['Studio', 'Characters', 'Outfits', 'Accessories', 'Props', 'Environments',
+  assert.deepEqual(names(find(template, 'View').submenu), ['Studio', 'Script', 'Characters', 'Outfits', 'Accessories', 'Props', 'Environments',
     'Watch Window', 'Reload', 'Actual Size', 'Zoom In', 'Zoom Out', 'Toggle Full Screen', 'Developer Tools']);
   assert.deepEqual(names(find(template, 'Playback').submenu), ['Play/Pause', 'Previous Frame', 'Next Frame', 'First Frame', 'Last Frame']);
   assert.deepEqual(names(find(template, 'Window').submenu), ['Minimize', 'Close']);
@@ -66,7 +66,7 @@ test('the workspace radio items show the current workspace', () => {
     const { template } = make({ workspace: ws });
     const radios = find(template, 'View').submenu.filter((i) => i.type === 'radio');
     assert.deepEqual(radios.filter((i) => i.checked).map((i) => i.label), [label]);
-    assert.equal(radios.length, 6);
+    assert.equal(radios.length, 7);
   }
 });
 
@@ -101,14 +101,14 @@ test('accelerators are valid, unique and shown in the help', () => {
   // Keys the page or Chromium answers themselves are shown, not registered; everything else is registered.
   const shownOnly = new Set(['Undo', 'Redo', 'Cut', 'Copy', 'Paste', 'Select All', 'Play/Pause', 'Previous Frame', 'Next Frame', 'First Frame', 'Last Frame']);
   for (const i of accelerated) assert.equal(i.registerAccelerator === false, shownOnly.has(i.label), i.label);
-  assert.equal(accelerated.length, 34, '7 in File, 6 in Edit, 13 in View, 5 in Playback, 1 in Window, 2 in Help');
+  assert.equal(accelerated.length, 35, '7 in File, 6 in Edit, 14 in View, 5 in Playback, 1 in Window, 2 in Help');
 
   // help.html lists every one of them (the numbered workspaces as a range).
   const shown = new Set([...HELP.matchAll(/<kbd>([^<]+)<\/kbd>/g)].map((m) => m[1]));
   const display = (a) => a.replace('CmdOrCtrl', 'Ctrl').replace('Left', '←').replace('Right', '→');
   for (const i of accelerated) {
     const d = display(i.accelerator);
-    const inRange = /^Ctrl\+[2-5]$/.test(d) && shown.has('Ctrl+1') && shown.has('Ctrl+6');
+    const inRange = /^Ctrl\+[2-6]$/.test(d) && shown.has('Ctrl+1') && shown.has('Ctrl+7');
     assert.ok(shown.has(d) || inRange, `help.html shows ${d} (${i.label})`);
   }
 });

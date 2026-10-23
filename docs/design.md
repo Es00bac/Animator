@@ -34,6 +34,7 @@ sends `{name, args}` to `web/js/desktop.js`, which presses the interface's own b
 | **Cue** | One sound written as text on a shot's (or scene's) timeline: `dialog`, `sfx`, `music` or `ambience`; made into audio by takes ("Audio"). |
 | **Voice** | `asset.voice` of a character: an ElevenLabs voice with its settings; composites and variants speak with their parent's. |
 | **Note** | A review annotation pinned to a shot, frame (or range, `frame`…`frame_end`, with the `primary` frame it is mainly about), layer and optional point; verdict good / fix / idea / question; for a range an `intent` (conform / replace / add / retime / other); replies; open/resolved. |
+| **Script** | The project's screenplay: Fountain text with a version, parsed into elements (scene headings, action, character cues, parentheticals, dialogue, transitions). Anything made from a line carries `source = {project_id, element_id, text}` and is stale when the line changes ("Script"). |
 
 ## Animation method
 
@@ -114,13 +115,14 @@ environment or staging camera of its own.
 ## Workspaces and floor plans (`model.WORKSPACES`, `plans.py`)
 Each kind of thing is made in its workspace (character, outfit, accessory, prop, environment, style). Items record
 `workspace`; a director conversation created with a `workspace` gets a scoped system prompt and the studio refuses its
-`library_create` for kinds outside it. An environment carries a **floor plan** (`plans.py` docstring: walls, platforms,
+`library_create` for kinds outside it. The `script` workspace is a desk, not a place where items live (`model.DESKS`): its
+conversation may create every kind, and what it makes belongs to the workspace of its kind ("Script"). An environment carries a **floor plan** (`plans.py` docstring: walls, platforms,
 blocks, trees, rocks, asteroids, ground surfaces, named cameras); `stage_plan` turns its solid elements into the shot's
 layout blocks (`from_plan` marks them, so staging again replaces rather than duplicates; hand-placed blocks stay),
 carrying linked library items and their 3D models, and `plan_camera` keys the staging camera from a plan camera.
 
-**In the interface** (`web/js/workspaces.js`) the top bar's switcher (Studio, Characters, Outfits, Accessories, Props,
-Environments) swaps the shot view for one screen per workspace: the Library list narrowed to the workspace's kinds (left), the
+**In the interface** (`web/js/workspaces.js`) the top bar's switcher (Studio, Script, Characters, Outfits, Accessories, Props,
+Environments; Script has its own screen, see "Script") swaps the shot view for one screen per workspace: the Library list narrowed to the workspace's kinds (left), the
 open item (centre: name and description, tabs for its reference sheet, and for characters **Body & rig** with **Markers**, for
 environments **Floor plan**) and a director conversation scoped to the workspace and item (right: `createChat` of
 `director.js`, the same view as the Studio's Director tab). The URL hash keeps the place, `#ws=character&asset=ast_…&tab=body`
@@ -586,10 +588,90 @@ approved take. A PNG sequence has no sound.
 `{description, text?, asset_id?}`; `GET /api/voices/designs[?asset=]`, `GET /api/voices/designs/{id}`;
 `POST /api/assets/{id}/voice` `{voice_id | design_id + index, name?, description?, settings?, model?}`, `DELETE` the same;
 `GET /api/shots/{id}/audio` (cues with `takes_info`, `end`, `stale`, `label`, speaker and voice, plus `voices` of the cast and the
-`usage`); `POST /api/shots/{id}/audio` `{kind, text, start, cast_id?, direction?, length?, volume_db?, fade_in?, fade_out?, loop?}`;
+`usage`); `POST /api/shots/{id}/audio` `{kind, text, start, cast_id?, direction?, length?, volume_db?, fade_in?, fade_out?, loop?, source?}` (`source`: the script line it comes from, "Script");
 `PATCH` / `DELETE /api/shots/{id}/audio/{cue}`; `POST …/{cue}/take` `{count?, note?}`; `POST …/{cue}/use` `{job_id}`; takes are
 approved, rejected, redone, cancelled with the job routes (`/api/jobs/{id}/…`), listed with `GET /api/jobs?type=audio` and
 `/api/review`. The person's edits of cues (add, change, delete) need `X-Animator-Why` like other shot edits; asking for takes does not.
+
+## Script (`script.py`, `studio_script.py`, `web/js/script.js`, `script-model.js`)
+The screenplay is the source of the production: the person writes or dictates it, the director breaks it down with the tools it
+already has, and everything it makes records the line it came from, so a change to the script says what is out of date.
+
+### Storage
+One script per project, collection `scripts` (document id = the project id): `{text, version, by, chars, summary}`, plain Fountain.
+`version` counts saves (a save that changes nothing is no save); every saved version is also kept in `script_versions` (the last 40;
+`script_get` with `version` reads one), so a script is never lost to an edit. Text is at most 1 MB, with one kind of line end.
+
+### Elements and ids (`script.parse`)
+Fountain (fountain.io): title page (`Title:`, `Author:`…), scene headings (`INT.`, `EXT.`, `EST.`, `INT./EXT.`, `I/E`, forced with `.`,
+numbered with `#12A#`), action (forced with `!`), character cues (capitals followed by words; `@` forces one, `(V.O.)` is an
+extension, `^` marks dual dialogue), parentheticals, dialogue, transitions (capitals ending `TO:`, `FADE IN:`, or `> `), centered
+text, lyrics, sections, synopses, `[[notes]]` (inline ones are taken out of the text and kept in `notes`) and `/* boneyard */`. A heading
+typed straight above its action still opens a scene. An **element** is `{id, kind, text, scene, line, end_line}` plus `character`
+(cue, parenthetical and dialogue), `delivery` (dialogue: the parentheticals just before it), `ext`, `dual`, `notes`, `depth`.
+- **Ids are `s<scene>.<k>.<hash>`** (`.<n>` when the same words stand twice in one scene): the scene's number (the ordinal of its
+  heading, or the one typed), a letter for the kind (h a c p d t e l s y n) and 8 hex digits of the kind and the words (whitespace
+  collapsed). Editing a line gives that line a new id and leaves every other line's alone; inserting, deleting and moving lines (or
+  re-wrapping them) change nothing else either. A scene inserted before the others renumbers them, which `resolve` sees through.
+- **Scenes** `{number, heading, id, line, end_line, int_ext, location, time, elements, lines (spoken), characters}` (an opening before the
+  first heading is scene `0`, `preamble`). **Summary**: scenes, spoken lines, speaking roles `{name, lines, scenes, first}` (extensions
+  merged), places `{name, int_ext, times, scenes}` and words; the studio adds to each role and place the library item of that name
+  (`asset_id`) and whether the character has a voice.
+
+### Sources and staleness
+Items made from a line carry `source` themselves, so deleting the item deletes its link: assets, scenes, shots, cast members (their
+`source`, and `motions: [{id, what, start, end, source}]`, ranges of their pose keys in the frames of the scene or shot that holds
+them) and sound cues. It is set with the optional `source` argument of `library_create`, `scene_create`, `shot_create`, `cast_add` and
+`audio_cue_add` (a line id, or `project_id/line id` when the project is not obvious: the calling conversation's project, else the only
+project with a script) or afterwards by `script_link` (`POST /api/script/link {element_id, items, remove?}`; linking again moves an item
+to a new line). `Store.containing` finds the documents that hold a source with SQLite's `instr`, so reading the links parses nothing
+else. `script.resolve(index, source)` says where a source stands now:
+**ok** (the line is there with the same words), **moved** (the same kind and words stand in another scene: scenes were renumbered; the
+item is current), **changed** (the line is gone and a similar one of the same kind, preferably in the same scene, stands in its place:
+`now`) or **removed**. The view lists the last two as `stale: [{element_id, was, now, items}]`, puts a changed line's old items on the new
+line (`element.stale`), and gives each scene a `status`: **none** (nothing made), **partly**, **done** (its heading made a scene or a shot
+and every spoken line has a sound cue) or **stale** (something made from one of its lines is out of date). A cue's `take` state (none,
+making, review, approved, stale, failed) comes with its link.
+
+### Writing the script
+`update_script` takes `text` (all), `append` (at the end) or `find` + `replace` (one exact passage, which must stand once);
+`base_version` makes a save refuse (409) when the script was saved since. The person's edit of lines that things were made from (a line
+changes or disappears) needs `X-Animator-Why` (428 names the lines); any other save of theirs (drafting scenes, fixing lines nothing
+came from) and every save by an agent does not. A person's edit that made things stale is recorded as an action
+`{where: "the script", why, message}` for the director's next message, and published as `script.updated`; plain saves publish it with
+`quiet: true`, which the Activity feed leaves out. The decision is the studio's, so the interface cannot get it wrong: it saves plainly
+and asks for the reason when the studio answers 428.
+
+### Routes
+`GET /api/script?project_id=&version=` (the view: `text`, `elements` with their `links` and `stale`, `scenes`, `summary`, `stale`;
+`project_id` may be left out by an agent), `PUT /api/script` `{project_id?, text | append | find + replace, base_version?}`,
+`POST /api/script/link` `{project_id?, element_id, items: [{asset_id} | {scene_id} | {shot_id} | {cast_id, shot_id | scene_id} |
+{cue_id, shot_id | scene_id} | {cast_id, shot_id | scene_id, start, end, what}], remove?}`. A project's entry in `GET /api/state` carries
+`script: {version, scenes, lines, characters}`. Tools: `script_get` (compact: summary, scenes, stale lines; with `scene` that scene's
+lines with ids, delivery and `made`), `script_update`, `script_link`.
+
+### The director's desk
+A conversation created with `workspace: "script"` (`model.WORKSPACES["script"]` holds every kind; `model.DESKS` marks it as a desk, so
+items made there still belong to the workspace of their kind) may create every kind of library item, and its system prompt
+(`director.SCRIPT_DESK`) tells it how to break a scene down: characters and voices first (from what the action lines say), the
+location and its floor plan, the scene and its cameras (coverage), staging from the action lines (walks, turns, sits, reaches),
+dialogue cues with delivery from parentheticals, effects for audible actions, ambience and music for the place and mood; always record
+the source; say what was made and what waits for the person. Asked to update what changed, it brings the stale things in line, queues
+new takes only where the words changed and links the result to the new line. Each message from the interface names the open scene
+(`script_scene`) in its studio context.
+
+### In the interface
+`#ws=script&scene=2` (`workspaces.js` mounts `script.js` beside the design workspaces' columns). **Left**: the project, the scenes with
+their status (not started, partly made, made, needs update), the speaking roles (in the library? a voice?) and the places. **Centre**:
+the script as a page (headings numbered; cues, parentheticals and dialogue laid out as in a screenplay) where each line shows a tag
+for everything it made (character, voice, place, prop, scene, shot, cast, movement, spoken take with a dot for where its recording
+stands, effect, music), orange and dashed with `!` and the old words struck through when the line changed afterwards; in a scene
+the director has started, a spoken line with no sound cue and a heading with no scene show a faint dashed *no sound yet* / *no scene
+yet*. A tag opens that thing (a library item in its workspace; a scene, shot, movement or cue in the Studio at its frame). Clicking the text (or *Edit
+the script*) shows the plain Fountain text in a box that saves 0.9 s after the last key. A bar above it asks *Why this change?* only
+when the studio answers 428, and offers *Keep what I typed* or *Use the new version* when the director saved meanwhile.
+**Right**: the scoped conversation with the shortcuts *Write the opening scene from my idea*, *Break down this scene* and *Update what
+changed*. Every control has a hint.
 
 ## API
 `animator/server.py` lists every route; the MCP server wraps the same routes as tools. Mutations

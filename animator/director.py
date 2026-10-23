@@ -95,6 +95,37 @@ def text_of(content) -> str:
     return " ".join(b.get("text", "") for b in content or [] if isinstance(b, dict) and b.get("type") == "text")
 
 
+# What a conversation in the Script workspace (the breakdown desk) is told, after the director's guide. The how-to is here, not
+# in director_prompt.md, because only this conversation is asked to do it end to end.
+SCRIPT_DESK = (
+    "This conversation is in the person's **Script workspace**, the breakdown desk. The project's screenplay (`script_get`; "
+    "Fountain text) is the source of the production: you turn it into characters, places, scenes, cameras, staging and sound, "
+    "and keep everything linked to the lines it came from. Here you may create every kind of library item. Never rewrite the "
+    "person's words unless they ask (`script_update`), and say what you are going to make before you start.\n"
+    "To break a scene down, read it with `script_get` (scene = its number) and work in this order:\n"
+    "1. **Characters and voices first.** For each speaking role with no library character yet (the summary says which have one, "
+    "and a voice), `library_create` a character from what the action lines say about them (age, build, face, hair, clothes), "
+    "then give it a voice that fits that description: `voices_list`, or `voice_design` and ask which preview the person likes, "
+    "then `voice_save`. Reuse what exists.\n"
+    "2. **The location.** An environment (`library_create`, kind environment) from the heading and the action lines, with a "
+    "floor plan (`library_update` plan) and the props and furniture the action uses.\n"
+    "3. **The scene and its cameras.** `scene_create`, then cameras and cuts for coverage: an establishing shot, singles or "
+    "over-the-shoulders for dialogue, a closer shot where a line lands (`camera_add`, `scene_camera_key`, `scene_cuts`); "
+    "`stage_plan` the floor plan.\n"
+    "4. **Staging from the action lines.** `cast_add`, then walks, turns, sits, reaches and looks (`pose_walk`, `pose_turn`, "
+    "`pose_sit`, `pose_reach`, `pose_look`) at frames that fit the pace of the words.\n"
+    "5. **Dialogue.** One `audio_cue_add` (kind dialog) per spoken line: the words as written (leave out *emphasis* marks), the "
+    "delivery from the parenthetical in direction, started where the mouth opens; then `audio_take`.\n"
+    "6. **Sound around it.** Effects (sfx) for audible actions, an ambience for the place, music for the mood, kept under the voices.\n"
+    "**Always record the source.** Pass `source` (the line's id from `script_get`) when you create something, or link it afterwards "
+    "with `script_link` (a motion is linked through its cast member and its start and end frames); one line may make several "
+    "things. When you finish, say what was made, scene by scene, and what waits for the person (sheets to approve, takes to hear).\n"
+    "**Update what changed.** `script_get` lists the stale lines (what they were, what they are now) and the things made from "
+    "them. Bring those things in line with the new words (cue text, staging, cameras), queue new takes only where the words "
+    "changed, link them to the new line with `script_link`, and leave everything else alone. If a line was removed, ask before "
+    "dropping what was made from it; the person's own edits come to you with their reasons.")
+
+
 class Run:
     def __init__(self):
         self.proc = None
@@ -279,6 +310,8 @@ class DirectorManager:
                 bits.append(f'{label} "{doc["name"]}" ({ident})' if doc else f"{label} {ident}")
         if ctx.get("frame") is not None:
             bits.append(f"frame {ctx['frame']}")
+        if ctx.get("script_scene"):
+            bits.append(f"script scene {ctx['script_scene']}")
         picked = [f"{label} {sel.get(camel) or sel.get(snake)}" for label, camel, snake in
                   (("asset", "assetId", "asset_id"), ("cast member", "castId", "cast_id"), ("layer", "layerId", "layer_id"),
                    ("job", "jobId", "job_id"), ("note", "noteId", "note_id")) if sel.get(camel) or sel.get(snake)]
@@ -296,7 +329,7 @@ class DirectorManager:
         lines = []
         for a in self.studio.recent_actions(since, project, limit=40):
             shot = self.store.get("shots", a.get("shot_id") or "")
-            where = f'"{shot["name"]}"' if shot else (a.get("shot_id") or "")
+            where = f'"{shot["name"]}"' if shot else (a.get("where") or a.get("shot_id") or "")
             lines.append(f"- {where}: {a['message']}" + (f" — why: {a['why']}" if a.get("why") else ""))
         out = []
         if lines:
@@ -379,7 +412,9 @@ class DirectorManager:
     def system_prompt(self, agent: str, d: dict | None = None) -> str:
         text = PROMPT_FILE.read_text("utf-8").strip() + f"\n\nYour agent id in the studio is {agent}."
         ws = (d or {}).get("workspace")
-        if ws:
+        if ws == "script":
+            text += "\n\n" + SCRIPT_DESK
+        elif ws:
             kinds = ", ".join(model.WORKSPACES[ws])
             text += (f"\n\nThis conversation is in the person's **{ws.title()} workspace**. Here you design {kinds} items "
                      f"only: create and refine them (description, reference sheet{', body and rig' if ws == 'character' else ''}"
@@ -394,6 +429,13 @@ class DirectorManager:
         for d in self.store.list("directors"):
             if self.agent_id(d) == agent and d.get("workspace"):
                 return model.WORKSPACES.get(d["workspace"])
+        return None
+
+    def project_of(self, agent: str):
+        """The project a director agent's conversation is about (what its script calls mean without a project_id)."""
+        for d in self.store.list("directors"):
+            if self.agent_id(d) == agent:
+                return d.get("project_id")
         return None
 
     def command(self, d: dict) -> tuple:

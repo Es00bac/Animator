@@ -29,7 +29,8 @@ def node(script: str, env: dict, stdin: str = "") -> str:
 
 @unittest.skipUnless(NODE, "node is not installed")
 class WorkspaceTableTest(unittest.TestCase):
-    """web/js/wsdata.js mirrors model.WORKSPACES (a kind belongs to exactly one workspace)."""
+    """web/js/wsdata.js mirrors model.WORKSPACES (a kind belongs to exactly one design workspace; the Script desk, which may
+    create every kind, is not one of them)."""
 
     def test_table_matches_the_server(self):
         out = json.loads(node(r"""
@@ -43,8 +44,11 @@ process.stdout.write(JSON.stringify({ workspaces: W.WORKSPACES, order: W.ORDER, 
         self.assertEqual(len(set(out["order"])), len(out["order"]))
         self.assertTrue(set(out["order"]) <= set(model.WORKSPACES))
         for kind in model.KINDS:  # every kind a workspace offers opens in it; the unlisted one (style) opens nowhere
-            owner = next(w for w, ks in model.WORKSPACES.items() if kind in ks)
+            owner = next(w for w, ks in model.WORKSPACES.items() if kind in ks and w not in model.DESKS)
             self.assertEqual(out["of"][kind], owner if owner in out["order"] else None, kind)
+        for desk in model.DESKS:   # a desk is in the switcher and in the table, but owns no kind
+            self.assertIn(desk, out["order"])
+            self.assertTrue(out["workspaces"][desk]["desk"])
         self.assertEqual(sorted(out["body"]), sorted(k for k in model.KINDS if "body" in model.new_asset(k, "x")))
         self.assertTrue(set(out["plan"]) <= set(model.KINDS))
 

@@ -9,6 +9,7 @@ Collections in the store:
   jobs      a frozen generation request and its outcome: an image (reference, key, in-between, background, prop) or a
             take of a sound cue (type "audio", see animator/audio.py)
   voice_designs  voice previews designed from a description, to audition and keep as a character's voice
+  scripts   the screenplay of a project (Fountain text and a version; animator/script.py), script_versions its history
   notes     review annotations pinned to a shot, frame, layer or region
   agents    registry of agent sessions (directors and image workers)
   settings  the single "studio" settings document
@@ -228,6 +229,8 @@ def new_note(shot_id: str, text: str, frame: int | None = None, **extra) -> dict
 
 # Design workspaces: where each kind of thing is made. A director conversation opened in a workspace may only create and
 # edit those kinds there; items remember the workspace they came from (asset["workspace"]).
+# The Script workspace is a desk, not a place where things live: its conversation may create every kind (it breaks the
+# screenplay down into the production), but an item made there belongs to the design workspace of its kind.
 WORKSPACES = {
     "character": ("character", "composite"),
     "outfit": ("outfit",),
@@ -235,4 +238,6 @@ WORKSPACES = {
     "prop": ("prop", "furniture"),
     "environment": ("environment", "architecture"),
     "style": ("style",),
+    "script": tuple(KINDS),
 }
+DESKS = ("script",)

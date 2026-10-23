@@ -148,7 +148,7 @@ def _project_patch(s, a, q, b, by):
 @route("POST", "/api/projects/{id}/shots")
 def _shot_new(s, a, q, b, by):
     return s.create_shot(a["id"], b.get("name", ""), b.get("action", ""), int(b.get("duration", 72)), by,
-                         b.get("environment_id"), b.get("seconds"))
+                         b.get("environment_id"), b.get("seconds"), b.get("source"))
 
 
 @route("GET", "/api/shots/{id}")
@@ -174,7 +174,7 @@ def _shot_del(s, a, q, b, by):
 @route("POST", "/api/shots/{id}/cast")
 def _cast_new(s, a, q, b, by):
     return s.add_cast(a["id"], b.get("asset_id", ""), b.get("name"), by, b.get("pos"), b.get("yaw", 0),
-                      b.get("preset", "stand"))
+                      b.get("preset", "stand"), b.get("source"))
 
 
 @route("PATCH", "/api/shots/{id}/cast/{cid}")
@@ -445,7 +445,7 @@ def _audio(s, a, q, b, by):
 def _cue_new(s, a, q, b, by):
     return s.add_cue(a["id"], b.get("kind", ""), b.get("text", ""), b.get("start") or 0, b.get("cast_id"),
                      b.get("direction", ""), b.get("length"), b.get("volume_db"), b.get("fade_in") or 0,
-                     b.get("fade_out") or 0, b.get("loop"), by)
+                     b.get("fade_out") or 0, b.get("loop"), by, b.get("source"))
 
 
 @route("PATCH", "/api/shots/{id}/audio/{cid}")
@@ -466,6 +466,25 @@ def _cue_take(s, a, q, b, by):
 @route("POST", "/api/shots/{id}/audio/{cid}/use")
 def _cue_use(s, a, q, b, by):
     return s.use_take(a["id"], a["cid"], b.get("job_id", ""), by)
+
+
+# Script (docs/design.md "Script") ----------------------------------------------------------------------
+# project_id is optional for an agent: its conversation's project, or the only project, is meant.
+@route("GET", "/api/script")
+def _script(s, a, q, b, by):
+    return s.script_view(q.get("project_id"), _int(q, "version"), by)
+
+
+@route("PUT", "/api/script")
+def _script_put(s, a, q, b, by):
+    # The person's edit of lines that things were made from needs X-Animator-Why (the studio answers 428 and says which).
+    return s.update_script(b.get("project_id"), b.get("text"), b.get("append"), b.get("find"), b.get("replace"),
+                           b.get("base_version"), by)
+
+
+@route("POST", "/api/script/link")
+def _script_link(s, a, q, b, by):
+    return s.link_script(b.get("project_id"), b.get("element_id", ""), b.get("items") or [], bool(b.get("remove")), by)
 
 
 # Notes and agents -------------------------------------------------------------------------------
@@ -527,7 +546,7 @@ def _scenes(s, a, q, b, by):
 
 @route("POST", "/api/projects/{id}/scenes")
 def _scene_new(s, a, q, b, by):
-    return s.create_scene(a["id"], b.get("name") or "Scene", int(b.get("duration") or 120), by)
+    return s.create_scene(a["id"], b.get("name") or "Scene", int(b.get("duration") or 120), by, b.get("source"))
 
 
 @route("POST", "/api/shots/{id}/to-scene")

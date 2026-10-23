@@ -1,5 +1,5 @@
 // Design workspaces: where each kind of thing is made. Mirrors model.WORKSPACES on the server (a kind belongs to exactly one
-// workspace). Data only, so director.js, library.js and workspaces.js can share it without importing each other.
+// design workspace; the Script desk, which may create every kind, is not one of them). Data only, so director.js, library.js and workspaces.js can share it without importing each other.
 
 // {name} in a shortcut is replaced with the open item's name. `quickNew` shortcuts fill the box of a new-item conversation,
 // `quickItem` those of a conversation about one item.
@@ -43,11 +43,14 @@ export const WORKSPACES = {
   },
   // The server also has a style workspace; the interface does not offer it yet (styles are still managed from the Studio library).
   style: { label: 'Styles', one: 'style', kinds: ['style'], hidden: true },
+  // The Script workspace is a desk, not a place where things live: its director may create every kind (it breaks the screenplay
+  // down), but each item belongs to the workspace of its kind. Its screen is script.js, not the item screen of the others.
+  script: { label: 'Script', one: 'script', desk: true, kinds: ['character', 'composite', 'outfit', 'accessory', 'prop', 'furniture', 'architecture', 'environment', 'style'] },
 };
 
 // The switcher's order (after Studio).
-export const ORDER = ['character', 'outfit', 'accessory', 'prop', 'environment'];
-export const workspaceOfKind = (kind) => ORDER.find((w) => WORKSPACES[w].kinds.includes(kind)) || null;
+export const ORDER = ['script', 'character', 'outfit', 'accessory', 'prop', 'environment'];
+export const workspaceOfKind = (kind) => ORDER.find((w) => !WORKSPACES[w].desk && WORKSPACES[w].kinds.includes(kind)) || null;
 // Kinds whose workspace shows the floor-plan area (the plan editor mounts there; see ws-center.js).
 export const PLAN_KINDS = ['environment'];
 // Kinds that have a body and markers (the guide mannequin).
