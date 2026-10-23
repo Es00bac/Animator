@@ -25,7 +25,19 @@ BG_STYLE = (
 )
 
 
-def _style_line(project: dict | None, style_asset: dict | None) -> str:
+def own_style(shot: dict | None, style_asset: dict | None) -> bool:
+    """Whether the style is the shot's own (its style_id: an opening drawn unlike its episode) rather than the project's."""
+    return bool(shot and style_asset and shot.get("style_id") and shot.get("style_id") == style_asset.get("id"))
+
+
+def _style_line(project: dict | None, style_asset: dict | None, shot: dict | None = None) -> str:
+    """The look to draw in: the house style, the project's look and its art style; for a shot with a style of its own, that
+    style alone, as the look that replaces the production's usual one (the house cel look and the project's words would pull
+    against it)."""
+    if own_style(shot, style_asset):
+        return (f"Art style: {style_asset['name']}. {style_asset.get('description', '')} This shot is drawn in this style, which "
+                "replaces the production's usual cel look: follow it over any general convention, and keep anatomy, "
+                "perspective and the characters' designs accurate and on model.")
     parts = [HOUSE_STYLE]
     if project and project.get("description"):
         parts.append(f"Project look: {project['description']}")
@@ -199,7 +211,7 @@ def cel_drawing(subject: dict, shot: dict, frame: int, images: list, *, mode: st
                      + " and ".join(LAYERED_FACE[p] for p in layered) + ", in every drawing of this character, whatever the "
                      "words above say about the face.")
     lines.append(_cutout_rule(subject.get("key_color", "#00ff00")))
-    lines.append(_style_line(project, style))
+    lines.append(_style_line(project, style, shot))
     if direction:
         lines.append(f"Additional direction: {direction}")
     if note:
@@ -247,7 +259,7 @@ def face_edit(subject: dict, shot: dict, frame: int, images: list, *, part: str,
     kind = "portrait" if size[1] > size[0] else "landscape" if size[0] > size[1] else "square"
     lines.append(f"Canvas: {size[0]}x{size[1]} ({kind}), exactly the canvas of Image 1.")
     lines.append(_cutout_rule(subject.get("key_color", "#00ff00")))
-    lines.append(_style_line(project, style))
+    lines.append(_style_line(project, style, shot))
     if direction:
         lines.append(f"Additional direction: {direction}")
     if note:
@@ -285,7 +297,7 @@ def cel_edit(subject: dict, shot: dict, frame: int, images: list, instruction: s
     shape = "portrait" if size[1] > size[0] else "landscape" if size[0] > size[1] else "square"
     lines.append(f"Canvas: {size[0]}x{size[1]} ({shape}), exactly the canvas of Image 1.")
     lines.append(_cutout_rule(subject.get("key_color", "#00ff00")))
-    lines.append(_style_line(project, style))
+    lines.append(_style_line(project, style, shot))
     lines.append("Output exactly one image. No text, labels, outlines or watermark.")
     return "\n\n".join(lines)
 
@@ -359,8 +371,9 @@ def background(shot: dict, images: list, env: dict | None, project=None, style=N
     lines.append(image_list(images))
     shape = "portrait" if size[1] > size[0] else "landscape" if size[0] > size[1] else "square"
     lines.append(f"Canvas: {size[0]}x{size[1]} ({shape}), fill the whole canvas, painted anime background art.")
-    lines.append(_style_line(project, style))
-    lines.append(BG_STYLE)
+    lines.append(_style_line(project, style, shot))
+    if not own_style(shot, style):   # (the TV background conventions are the production's usual look, not an own style's)
+        lines.append(BG_STYLE)
     if direction:
         lines.append(f"Additional direction: {direction}")
     if note:
@@ -382,7 +395,7 @@ def prop_cutout(item: dict, obj: dict, shot: dict, images: list, project=None, s
         image_list(images),
         f"Canvas: {size[0]}x{size[1]} ({shape}), exactly the canvas of the placement guide. Draw only this piece.",
         _cutout_rule(item.get("key_color", "#00ff00")),
-        _style_line(project, style),
+        _style_line(project, style, shot),
     ]
     if direction:
         lines.append(f"Additional direction: {direction}")

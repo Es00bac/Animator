@@ -105,8 +105,9 @@ def _where(d, cam) -> str:
 
 
 def describe(shot: dict, member: dict, f: float) -> str:
-    """One paragraph for the drawing prompt: each light's color, strength and where it comes from on screen."""
-    ls = evaluate(shot, member, f)
+    """One paragraph for the drawing prompt: each light's color, strength and where it comes from on screen (the lights on at
+    f: a scene keyed for many cuts has dozens, a few of them on at once)."""
+    ls = [L for L in evaluate(shot, member, f) if L["intensity"] > 0]
     if not ls:
         return ""
     cam = rig.camera_at(shot, f)
@@ -126,8 +127,8 @@ def describe(shot: dict, member: dict, f: float) -> str:
 
 
 def describe_set(shot: dict, f: float) -> str:
-    """The lighting paragraph for a background plate: where each light is and what it colors."""
-    ls = evaluate(shot, None, f)
+    """The lighting paragraph for a background plate: where each light is and what it colors (the lights on at f)."""
+    ls = [L for L in evaluate(shot, None, f) if L["intensity"] > 0]
     if not ls:
         return ""
     cam = rig.camera_at(shot, f)

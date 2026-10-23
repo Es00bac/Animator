@@ -1566,6 +1566,46 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
         joint = o["held"]["joint"]
         return f"the {o['name']} ({shape}) {'in' if joint.endswith('hand') else 'at'} the {Studio._limb(joint)}"
 
+    @staticmethod
+    def _moves_during(shot: dict, span) -> set:
+        """Ids of the blocks that move, turn, change size or are held during frames span[0]..span[1] (seen every few frames)."""
+        lo, hi = int(span[0]), int(span[1])
+        frames = sorted({lo, hi, *range(lo, hi + 1, 4)})
+        first, out = {}, set()
+        for fr in frames:
+            for o in rig.objects_at(shot, fr):
+                if not rig.is_animated(o):
+                    continue
+                if o.get("held"):
+                    out.add(o["id"])
+                    continue
+                state = (tuple(round(float(x), 3) for x in o.get("pos") or ()),
+                         tuple(round(float(x), 2) for x in (o.get("rot") or (0.0, float(o.get("rot_y") or 0), 0.0))),
+                         tuple(round(float(x), 3) for x in o.get("size") or ()))
+                if first.setdefault(o["id"], state) != state:
+                    out.add(o["id"])
+        return out
+
+    @staticmethod
+    def _seen_in_plate(shot: dict, objs: list, span, f: int, size, window, cam) -> list:
+        """The blocks of `objs` that the plate's camera can see at some frame of the span (sampled), in their order."""
+        from . import guide
+
+        if not objs:
+            return []
+        gcam = guide._camera(shot, f, size, window, cam)
+        lo, hi = int(span[0]), int(span[1])
+        ids, seen = {o["id"] for o in objs}, set()
+        for fr in sorted({lo, hi, *range(lo, hi + 1, 4)}):
+            blocks = []
+            for o in rig.objects_at(shot, fr):
+                if o["id"] in ids and o["id"] not in seen:
+                    b = guide._Block(o)
+                    b.oid = o["id"]
+                    blocks.append(b)
+            seen |= {b.oid for b in guide._in_view(blocks, gcam, size[0], size[1])}
+        return [o for o in objs if o["id"] in seen]
+
     def _moving_words(self, shot: dict, obj: dict) -> str:
         """A block that moves, in a plain sentence: "“Cup” is held by Mara (right hand) from frame 12 to 40"."""
         bits = []
@@ -3254,17 +3294,22 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
                                     [-ext[0] * W, -ext[1] * H, W + ext[2] * W, H + ext[3] * H])
                 window, size = framing.fit_window(box, margin=0.0)
             shown = req.get("blocks")
-            # A block that moves or is held is not part of a plate (the plate is one still picture): it is left out of the
-            # layout guide and the prompt says so; it is drawn with the character that holds it, or as its own layer (draw_prop).
-            moving = [o for o in shot.get("objects") or [] if rig.is_animated(o)]
+            # A block that moves or is held while the plate is on screen is not part of it (the plate is one still picture): it is
+            # left out of the layout guide; it is drawn with the character that holds it, or as its own layer (draw_prop). Only
+            # what moves in those frames counts (a block keyed once, or moving in another cut of the scene, stands still here),
+            # and the prompt names only what this plate can see: a scene holds every set its cuts visit.
+            span = req.get("cover") or [0, max(0, int(shot["duration"]) - 1)]
+            stirring = self._moves_during(shot, span)
+            moving = self._seen_in_plate(shot, [o for o in shot.get("objects") or [] if o["id"] in stirring], span, f, size,
+                                         window, cam)
             # A still set piece drawn as its own cut-out layer (draw_prop: a layer of it, or a prop job on its way) is left out
             # too: the plate under it must not have it painted in as well, which the shot's action words would invite.
             cut = {l.get("object_id") for l in shot.get("layers") or [] if l.get("object_id")} | {
                 j.get("object_id") for j in self.store.list("jobs", shot_id=shot["id"])
                 if j["type"] == "prop" and j["status"] in ("waiting", "queued", "running", "review", "approved")}
-            separate = [o for o in shot.get("objects") or [] if not rig.is_animated(o) and o["id"] in cut]
+            separate = [o for o in shot.get("objects") or [] if o["id"] not in stirring and o["id"] in cut]
             seen_shot = {**shot, "objects": [o for o in shot.get("objects") or []
-                                             if not rig.is_animated(o) and o["id"] not in cut and (shown is None or o["id"] in shown)]}
+                                             if o["id"] not in stirring and o["id"] not in cut and (shown is None or o["id"] in shown)]}
             left_out = [self._moving_words(shot, o) for o in moving]
             # Scale figures: the cast as gray mannequins where they stand during the frames this plate serves.
             figures = []

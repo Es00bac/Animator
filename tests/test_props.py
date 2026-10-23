@@ -679,6 +679,34 @@ class BackgroundTest(CarryCase):
         self.assertEqual({o["name"] for o in only_still["objects"]}, {"Counter", "Table"})
         self.assertGreater(int((np.abs(lay - lay[0, 0]) > 20).any(axis=2).sum()), 1000)   # something is drawn: the counter and the table
 
+    def test_only_what_moves_while_the_plate_is_on_screen_and_in_its_view_is_left_out(self):
+        """A scene holds every set its cuts visit, so a plate names only what moves in the frames it covers and can see: a block
+        keyed once stands still, the cup (held from frame 90) is still on the counter in frames 0-60, and a cart moving behind
+        the camera is not mentioned; a cart moving in view is."""
+        s, sid = self.s, self.sid
+        before = s.store.get("shots", sid)
+        try:
+            lamp = s.add_object(sid, "Lamp", "box", pos=[1.2, 0, 0.2], size=[0.3, 1.6, 0.3])
+            s.set_object_key(sid, lamp["id"], 0, pos=[1.2, 0, 0.3])   # (one key: a first key elsewhere adds one at frame 0)
+            self.assertEqual(len(s.store.get("shots", sid)["objects"][-1]["keys"]), 1)
+            behind = s.add_object(sid, "Cart behind", "box", pos=[0, 0, 40], size=[1, 1, 1])
+            seen = s.add_object(sid, "Cart in view", "box", pos=[-1.5, 0, -2.5], size=[0.8, 0.8, 0.8])
+            for o in (behind, seen):
+                s.set_object_key(sid, o["id"], 0, pos=o["pos"])
+                s.set_object_key(sid, o["id"], 60, pos=[o["pos"][0] + 2.0, 0, o["pos"][2]])
+            got = s.job_inputs(s.request_background(sid, frame=0, mapped=True, cover=[0, 60])["id"])
+            named = got["prompt"].split("These things move in this shot")[1].split("\n\n")[0] if "These things move" in got["prompt"] else ""
+            self.assertIn("Cart in view", named)
+            for quiet in ("Lamp", "Cart behind", "Cup"):
+                self.assertNotIn(quiet, named)
+            self.assertEqual(len(got["left_out"]), 1)
+            # the cup and the lamp are in the guide (standing still here); over the whole shot the cup moves and is left out
+            whole = s.job_inputs(s.request_background(sid, frame=0)["id"])
+            self.assertIn("Cup", whole["prompt"].split("These things move in this shot")[1].split("\n\n")[0])
+            self.assertGreater(int((self.layout_of(got).astype(int) != self.layout_of(whole).astype(int)).any(axis=2).sum()), 0)
+        finally:
+            s.store.put("shots", before)
+
     def test_a_prop_can_still_be_its_own_layer(self):
         # draw_prop for a block that moves is asked at a frame, and then looks where the block is at that frame
         s = self.s
