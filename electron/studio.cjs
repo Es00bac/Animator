@@ -122,7 +122,8 @@ class Studio extends EventEmitter {
   // first, so the caller can show that it is waiting). Resolves {attached: boolean}; rejects with a StudioError whose
   // message says what to tell the person.
   async ensure({ timeoutMs = 30000, onStarting } = {}) {
-    const explicit = !!(this.env.ANIMATOR_URL || '').trim();
+    // Only the default address goes looking: an address given (ANIMATOR_URL, or by the caller) is taken at its word.
+    const explicit = !!(this.env.ANIMATOR_URL || '').trim() || this.base !== DEFAULT_URL;
     if (!explicit) {  // a studio already serving this data, on whatever port it chose, comes first
       const rec = recordedUrl(this.env);
       if (rec && (await probe(rec)) === 'studio') { this.base = rec; return { attached: true }; }
