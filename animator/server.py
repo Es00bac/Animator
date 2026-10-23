@@ -504,7 +504,7 @@ def _context_args(s, a, q):
 
 @route("GET", "/api/jobs/{id}/context")
 def _job_context(s, a, q, b, by):
-    """A key or in-between waiting for review as a frame of its shot (docs/design.md "Sequence review"): the drawing in place
+    """A key, in-between or edit waiting for review as a frame of its shot (docs/design.md "Sequence review"): the drawing in place
     as if approved among its neighbours, and the checks of that window: pop, colour, feet, size and pose against the guide."""
     from . import sequence
 

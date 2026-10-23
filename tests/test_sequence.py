@@ -11,6 +11,7 @@ import math
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -87,12 +88,17 @@ class Run:
         for f in frames:
             self.draw(f, *self.mannequin(f, **{k: (v(f) if callable(v) else v) for k, v in kw.items()}))
 
-    def candidate(self, frame, image, window, status="review", note=""):
-        """A key waiting for review, as the worker leaves it: a job with its picture; the drawing keeps its approved pixels."""
+    def candidate(self, frame, image, window, status="review", note="", kind="key"):
+        """A key (or, kind="edit", an edit of the drawing: a part changed, a colour match, a part taken from another frame) waiting for
+        review, as the worker leaves it: a job with its picture; the drawing keeps its approved pixels."""
         doc = next(d for d in self.store.list("drawings", shot_id=self.shot_id, layer_id=self.layer_id) if d["frame"] == frame)
-        job = {"id": new_id("job"), "type": "key", "status": status, "shot_id": self.shot_id, "layer_id": self.layer_id,
-               "drawing_id": doc["id"], "frame": frame, "title": f"Bob key f{frame}", "request": {"note": note}, "frozen": None,
-               "result": {"blob": self.store.put_blob_image(image), "placement": window}}
+        request = {"note": note}
+        if kind == "edit":
+            request.update(mode="region", base={"blob": doc["blob"], "placement": doc["placement"], "job_id": None, "made_by": None,
+                                                "origin": doc.get("origin")})
+        job = {"id": new_id("job"), "type": kind, "status": status, "shot_id": self.shot_id, "layer_id": self.layer_id,
+               "drawing_id": doc["id"], "frame": frame, "title": f"Bob {kind} f{frame}", "request": request, "frozen": None,
+               "result": {"blob": self.store.put_blob_image(image), "placement": window}, "created": time.time()}
         self.store.put("jobs", job)
         return job
 
@@ -616,7 +622,39 @@ class SequenceTest(unittest.TestCase):
         self.assertEqual(blue(sequence.sheet(run.store, shot, sequence.review(run.store, shot, run.layer_id, 0, 11), backdrop="plain",
                                              width=800)), 0)
 
-    def test_only_a_key_or_in_between_waiting_for_review_is_a_candidate(self):
+    def test_an_edit_waiting_for_review_is_a_candidate_too(self):
+        run = self.run_of()
+        run.draw_all([0, 4, 8])
+        shot = run.shot
+        layer = next(l for l in shot["layers"] if l["id"] == run.layer_id)
+        approved = next(d for d in run.store.list("drawings", shot_id=run.shot_id) if d["frame"] == 4)["blob"]
+        key = run.candidate(4, *run.mannequin(4, shift=(1, 0)))
+        edit = run.candidate(4, *run.mannequin(4, recolor=swap_rb), kind="edit", note="the legs are the wrong colour")   # the newest of the frame
+        cands = sequence.candidate_jobs(run.store, run.shot_id)
+        self.assertEqual([(c["type"], c["frame"], c["placement"]) for c in cands], [("key", 4, key["result"]["placement"]),
+                                                                                     ("edit", 4, edit["result"]["placement"])])
+        # it stands at its frame, as if approved, and is held over its exposure: the newest job of a frame is the one that shows
+        placed = sequence.shown(run.store, shot, layer, 0, 11, None, cands)
+        self.assertEqual([r["blob"] for r in placed[4:8]], [edit["result"]["blob"]] * 4)
+        self.assertEqual([r.get("candidate") for r in placed], [None] * 4 + [edit["id"]] * 4 + [None] * 4)
+        alone = sequence.candidate_jobs(run.store, run.shot_id, [key["id"]])
+        self.assertEqual([r["blob"] for r in sequence.shown(run.store, shot, layer, 0, 11, None, alone)[4:8]], [key["result"]["blob"]] * 4)
+        # the review judges it among its neighbours, and the dialog can set the drawing it would replace against it
+        res = sequence.review(run.store, shot, run.layer_id, 0, 11, candidates=sequence.candidate_jobs(run.store, run.shot_id, [edit["id"]]))
+        self.assertEqual(kinds(res), ["palette"])
+        action = res["flags"][0]["action"]
+        self.assertEqual((action["frame"], action["job_id"], action["under_review"]), (4, edit["id"], True))
+        info = res["layers"][0]["drawings"][4]
+        self.assertEqual((info["candidate"], info["blob"], [(c["kind"], c["blob"]) for c in info["candidates"]]),
+                         (True, edit["result"]["blob"], [("approved", approved), ("redraw", key["result"]["blob"])]))
+        self.assertEqual(info["candidates"][1]["label"], "Redraw waiting for review")
+        ctx = sequence.context(run.store, shot, edit["id"])
+        self.assertEqual((ctx["type"], ctx["frame"], ctx["shown"]), ("edit", 4, [4, 7]))
+        self.assertEqual({c["kind"]: c["status"] for c in ctx["checks"]}["colour"], "flag")
+        strip = sequence.strip(run.store, shot, edit["id"])
+        self.assertGreater(int((np.asarray(strip.convert("RGB")) == np.array(sequence.UNDER_REVIEW)).all(axis=2).sum()), 400)   # outlined in blue
+
+    def test_only_a_drawing_job_waiting_for_review_is_a_candidate(self):
         run = self.run_of()
         run.draw_all(range(4))
         waiting = run.candidate(1, *run.mannequin(1, recolor=swap_rb))
@@ -628,7 +666,7 @@ class SequenceTest(unittest.TestCase):
         reference = {"id": new_id("job"), "type": "reference_view", "status": "review", "shot_id": run.shot_id,
                      "result": {"blob": waiting["result"]["blob"]}}
         run.store.put("jobs", reference)
-        with self.assertRaisesRegex(sequence.SequenceError, "not a key drawing or in-between"):
+        with self.assertRaisesRegex(sequence.SequenceError, "not a key drawing, in-between or edit"):
             sequence.context(run.store, run.shot, reference["id"])
 
     def test_the_context_judges_the_drawing_among_its_neighbours_and_the_guide(self):
@@ -801,6 +839,23 @@ class SequenceRoutesTest(StudioCase):
             self.get(f"/api/jobs/{done['id']}/context")
         self.assertEqual(caught.exception.code, 400)
         caught.exception.close()
+
+    def test_job_get_of_an_edit_in_review_carries_it_in_its_shot_too(self):
+        run = Run(self.studio, duration=24, walk=True)
+        run.draw_all(range(24))
+        job = run.candidate(12, *run.mannequin(12, recolor=swap_rb), kind="edit", note="legs")
+        res = self.mcp.call("job_get", job_id=job["id"])
+        self.assertFalse(res.get("isError"), res)
+        first, image, words = res["content"]
+        self.assertEqual(json.loads(first["text"])["type"], "edit")                       # the job in full, as before
+        self.assertEqual((image["type"], image["mimeType"]), ("image", "image/png"))
+        self.assertIn("In its shot: the edit of the drawing of frame 12", words["text"])
+        self.assertIn("- Colour: [", words["text"])                                        # the colours changed against its neighbours
+        self.assertIn(f"job_reject {job['id']} regenerate=true", words["text"])
+        data = json.loads(self.get(f"/api/jobs/{job['id']}/context")[0])
+        self.assertEqual((data["type"], data["frame"]), ("edit", 12))
+        approved = run.candidate(3, *run.mannequin(3), kind="edit", status="approved")   # one that is not waiting is only the job
+        self.assertEqual([c["type"] for c in self.mcp.call("job_get", job_id=approved["id"])["content"]], ["text"])
 
     def test_job_get_carries_the_drawing_in_its_shot_and_what_the_checks_found(self):
         run = Run(self.studio, duration=24, walk=True)

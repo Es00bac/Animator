@@ -177,8 +177,10 @@ export function openSequence(ctx, opts = {}) {
     if (S.error) { flagsBox.replaceChildren(el('div', { class: 'empty error' }, S.error)); return; }
     if (!S.result) { flagsBox.replaceChildren(el('div', { class: 'empty' }, 'Reading the drawings…')); return; }
     if (!flags.length) {
+      const skipped = M.notChecked(S.result.unchecked);
       flagsBox.replaceChildren(el('div', { class: 'sq-none' }, el('b', {}, 'Nothing flagged'),
-        el('p', { class: 'p-hint' }, 'By these numbers the drawings hold together: no pop, colour change, foot slip or size drift. Play it slowly and look: the numbers cannot judge acting or timing.')));
+        el('p', { class: 'p-hint' }, skipped ? `That is less than it seems: not everything could be checked (${skipped}). Play it slowly and look.`
+          : 'By these numbers the drawings hold together: no pop, colour change, foot slip or size drift. Play it slowly and look: the numbers cannot judge acting or timing.')));
       return;
     }
     flagsBox.replaceChildren(el('p', { class: 'sq-limit p-hint' }, S.result.limits), ...flags.map(flagCard));

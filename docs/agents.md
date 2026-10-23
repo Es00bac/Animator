@@ -197,7 +197,7 @@ trusting "nothing flagged". Look at the sheet first; the numbers cannot judge ac
 a flag is a place to look, and the person decides. The studio's own thresholds are in docs/design.md "Sequence review". Run it after
 a stretch is approved and before `export_shot`, not on single frames. The person sees the same in the interface (Sequence review).
 
-A drawing in review is judged the same way, as a frame of its shot and never alone: `job_get` of a key or in-between in `review` returns
+A drawing in review is judged the same way, as a frame of its shot and never alone: `job_get` of a key, in-between or edit in `review` returns
 the job as before, then a strip (the drawing placed as if approved, three frames either side as the layer exposes them, the frames as
 drawn and again with the pose guide over them; the drawing under review outlined in blue) and its checks in words: does it pop, flicker,
 slip or drift against its neighbours, and does its pose follow the guide at its frame (`ok`, `flag`, `not checked`, or a `note` that

@@ -959,8 +959,9 @@ checks found nothing, and the person (or the director, looking at the sheet) dec
   holdout covers part of it in any frame of the run, whole otherwise. Then: *size* is the square root of the areas in view (drawn over
   guide), *place* the offset of their centroids, over the height of the guide in view; a pop is the change of those between the two rows
   at a cut beyond the guide's own, plus the change of the outline (the overlap of the two drawn silhouettes lined up by their centroids,
-  both cut by what shows in both frames, against the guide's); 8 % (`POP_SIZE_CUT`) is the limit for a change of size here, as the
-  area in view is a rougher measure than a height; *pose* is the overlap of the guide laid on the drawing at the size and place that
+  both cut by what shows in both frames, against the guide's); the limits for a change of size are looser here, 8 % between two
+  drawings (`POP_SIZE_CUT`), 12 % off the run's median and 15 % across it (`SCALE_OFF_CUT`, `SCALE_TREND_CUT`), as the area in view
+  is a rougher measure than a height (a raised arm moves it by a few per cent); *pose* is the overlap of the guide laid on the drawing at the size and place that
   fit best, in the part in view (`_fit`: a cross-correlation over scales, so what fits is searched, not assumed). A drawing that
   overlaps its guide by less than a quarter as it stands is not measured for size and place (`LIE_MIN`: the pose check says it is off),
   and less than 5 % of the guide in view is too little to compare at all (`SEEN_MIN`).
@@ -1048,8 +1049,9 @@ checks found nothing, and the person (or the director, looking at the sheet) dec
   boxes of the guide's figure and of every drawing shown over the range (drawn ones that stick out of the guide included), with some air,
   and the whole picture when that is most of it (four fifths each way); a tile that differs from its neighbour differs because the
   picture does (a camera that pushes in shows it), never because it was cut another way.
-- **A drawing under review is a frame of its shot** (`candidate_jobs`, `context`, `strip`). A *candidate* is a key or in-between job in
-  `review` with a picture. `review`, `sheet` and `cell` take candidates and show each at its frame as if it were approved, in place of the
+- **A drawing under review is a frame of its shot** (`candidate_jobs`, `context`, `strip`). A *candidate* is a key, in-between or edit job (a part
+  of a drawing changed, its colours matched, a part taken from another frame: "Reviewing in the shot") in `review` with a picture; of
+  several for one frame the newest is the one that shows, as in the compositor's own `candidates`. `review`, `sheet` and `cell` take candidates and show each at its frame as if it were approved, in place of the
   drawing there, held over its exposure like any drawing (to the next drawing, or through a cycle). `sequence.drawings_of` is the one place
   that choice is made and it leaves the answer where the compositor reads it (`compose._drawings`' cache entry), so the compositor is not
   touched and nothing is written: the drawing keeps its approved pixels until the job is approved. The review judges a candidate like any
@@ -1072,7 +1074,7 @@ checks found nothing, and the person (or the director, looking at the sheet) dec
   takes the drawing's own pictures: an earlier version, or a redraw waiting); each takes `candidates=<job id>,<job id>` (or `all`).
   `GET /api/jobs/{id}/context?around` (1-6 frames either side, default 3) and `.../context.png?w` are the context and its strip. The MCP tool
   `review_sequence` (at most 48 frames) returns the sheet as image content and the flags in words, each with the `job_redraw`, `job_reject`
-  (a candidate) or `draw_key` that answers it; `job_get` of a key or in-between in review returns the job as before, then the strip as image
+  (a candidate) or `draw_key` that answers it; `job_get` of a key, in-between or edit in review returns the job as before, then the strip as image
   content and the checks in words (any other job is only the job).
 - **In the interface** (`web/js/sequence.js`, arithmetic in `sequence-math.js`, tested by `tests/test_sequence_ui.py`): the dialog *Sequence
   review* opens from the timeline's selected frames (**Review**, beside *Note on frames*; a layer's right-click menu has *Review a sequence

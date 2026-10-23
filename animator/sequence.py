@@ -44,7 +44,7 @@ from collections import OrderedDict
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from . import compose, framing, imaging, qa, rig, timing
+from . import compose, imaging, qa, rig, timing
 from .errors import StudioError
 from .model import new_layer
 
@@ -75,15 +75,18 @@ POSE_IOU = 0.10           # a drawing's outline overlaps the guide's this much l
 HOLD_POSE = 0.06          # a held drawing is this far (shot_qa's pose error, of the figure's height) from where the rig has moved on to
 SCALE_OFF = 0.08          # a drawing's height over its guide's differs from the run's median by this much
 SCALE_TREND = 0.10        # ... or changes this much across the run
+SCALE_OFF_CUT = 0.12      # (for a figure that is cut off: its size is the area in view, which a change of pose moves by a few per cent)
+SCALE_TREND_CUT = 0.15
 PLANT_HEIGHT = 0.01       # every corner of the sole is this close to the floor (m): the foot is flat on it ...
 PLANT_STILL = 0.015       # ... and its centre moves less than this (m) between frames
 PLANT_FRAMES = 3          # for at least this many frames
 CONTEXT_AROUND = 3        # frames either side of a drawing under review that `context` shows and judges
-CANDIDATE_TYPES = ("key", "inbetween")
+CANDIDATE_TYPES = ("key", "inbetween", "edit")   # the jobs whose result is a drawing (an edit: of a part, a colour match, a part taken from another frame)
 SEVERITY = ((2.6, "high"), (1.6, "medium"), (1.0, "low"))   # a score (measured / threshold) from here up
 THRESHOLDS = {k: v for k, v in dict(pop_shift=POP_SHIFT, pop_size=POP_SIZE, pop_shape=POP_SHAPE, pop_size_cut=POP_SIZE_CUT, colour_swap=SWAP,
                                    colour_shift=SHIFT_HARD, off_model=OFF_MODEL, slip=SLIP, scale_off=SCALE_OFF,
-                                   scale_trend=SCALE_TREND, pose=POSE_IOU, hold=HOLD_POSE).items()}
+                                   scale_trend=SCALE_TREND, scale_off_cut=SCALE_OFF_CUT, scale_trend_cut=SCALE_TREND_CUT, pose=POSE_IOU,
+                                   hold=HOLD_POSE).items()}
 
 LABEL = {"silhouette": "Pop", "palette": "Colour flicker", "contact": "Foot slip", "scale": "Size drift",
          "design": "Off-model colours", "pose": "Pose off the guide", "hold": "Held while the pose moves on", "missing": "No drawing"}
@@ -406,17 +409,18 @@ def drawings_of(store, shot_id: str, layer_id: str, cache: dict | None = None, c
 
 
 def candidate_jobs(store, shot_id: str, ids=None) -> list:
-    """The drawings waiting for review in a shot (key and in-between jobs in `review` that have a picture), as candidates:
-    [{job_id, type, title, layer_id, frame, blob, placement}] by layer and frame. ids: job ids to take (each must be one such job
-    of this shot, else it is refused in words), or None / "all" for every one."""
+    """The drawings waiting for review in a shot (key, in-between and edit jobs in `review` that have a picture), as candidates:
+    [{job_id, type, title, layer_id, frame, blob, placement, created}] by layer and frame, the newest of a frame last (it is the one
+    that shows). ids: job ids to take (each must be one such job of this shot, else it is refused in words), or None / "all" for
+    every one."""
     def one(j):
-        res, frozen = j.get("result") or {}, j.get("frozen") or {}
-        place = res.get("placement") or frozen.get("placement")   # (as studio.approve places it)
-        if not place and frozen.get("size"):   # asked for before cut-out windows existed
-            shot = store.get("shots", shot_id) or {}
-            place = framing.legacy_window(shot.get("width", 1920), shot.get("height", 1080), frozen["size"])
+        shot = store.get("shots", shot_id) or {}
+        place = compose.job_placement(j, shot.get("width", 1920), shot.get("height", 1080))   # (where Studio.approve puts it)
+        if not place and j["type"] == "edit":   # (an edit is placed as the drawing it edits was: Studio._approve_edit)
+            doc = store.get("drawings", j["drawing_id"]) if j.get("drawing_id") else None
+            place = ((j.get("request") or {}).get("base") or {}).get("placement") or (doc or {}).get("placement")
         return {"job_id": j["id"], "type": j["type"], "title": j.get("title") or j["id"], "layer_id": j["layer_id"], "frame": int(j["frame"]),
-                "blob": res["blob"], "placement": place}
+                "blob": j["result"]["blob"], "placement": place, "created": j.get("created", 0)}
 
     def waiting(j):
         return (j.get("shot_id") == shot_id and j.get("type") in CANDIDATE_TYPES and j.get("status") == "review"
@@ -431,13 +435,13 @@ def candidate_jobs(store, shot_id: str, ids=None) -> list:
             if j is None:
                 raise SequenceError(f"no job {jid}")
             if j.get("shot_id") != shot_id or j.get("type") not in CANDIDATE_TYPES:
-                raise SequenceError(f"{jid} is not a key drawing or in-between of this shot")
+                raise SequenceError(f"{jid} is not a key drawing, in-between or edit of this shot")
             if j.get("status") != "review":
                 raise SequenceError(f"{jid} is not waiting for review ({j.get('status')}): it is not a candidate")
             if not waiting(j):
                 raise SequenceError(f"{jid} has no picture to look at yet")
             out.append(one(j))
-    return sorted(out, key=lambda c: (c["layer_id"], c["frame"], c["job_id"]))
+    return sorted(out, key=lambda c: (c["layer_id"], c["frame"], c["created"], c["job_id"]))
 
 
 def shown(store, shot: dict, layer: dict, start: int, end: int, cache: dict | None = None, candidates=()) -> list:
@@ -1153,18 +1157,19 @@ class _Review:
         if len(ratios) >= 4 and xs.max() > xs.min():
             slope, icpt = np.polyfit(xs, logs, 1)
             change = math.exp(slope * (xs.max() - xs.min())) - 1
-        if abs(change) >= SCALE_TREND:   # the whole run grows or shrinks: say so once, then look for drawings off the trend
+        off_limit, trend_limit = (SCALE_OFF_CUT, SCALE_TREND_CUT) if self.fitting else (SCALE_OFF, SCALE_TREND)
+        if abs(change) >= trend_limit:   # the whole run grows or shrinks: say so once, then look for drawings off the trend
             resid = logs - (slope * xs + icpt)
             i0, i1 = ratios[0][0], ratios[-1][0]
             text = (f"{self.who} is drawn {_pct(abs(change))} {'bigger' if change > 0 else 'smaller'} by frame {runs[i1]['f0']} than at "
                     f"frame {runs[i0]['f0']}, compared with the guide: the size drifts across the run.")
             note = (f"Redraw frame {runs[i1]['d']} at the size of the pose guide: the drawings have been getting "
                     f"{'bigger' if change > 0 else 'smaller'} one after the other.")
-            self.flag("scale", [runs[i0]["f0"], runs[i1]["f1"]], abs(change) / SCALE_TREND, text, note, runs[i1]["f0"],
+            self.flag("scale", [runs[i0]["f0"], runs[i1]["f1"]], abs(change) / trend_limit, text, note, runs[i1]["f0"],
                       draw_frame=runs[i1]["d"], numbers={"change": round(change, 3)})
         else:
             resid = logs - np.median(logs)
-        off = [(ratios[n][0], math.exp(resid[n]) - 1) for n in range(len(ratios)) if abs(math.exp(resid[n]) - 1) >= SCALE_OFF]
+        off = [(ratios[n][0], math.exp(resid[n]) - 1) for n in range(len(ratios)) if abs(math.exp(resid[n]) - 1) >= off_limit]
         for group in _grouped([runs[i]["f0"] for i, _ in off], 3):
             gb = [(i, e) for i, e in off if runs[i]["f0"] in group]
             i, e = max(gb, key=lambda t: abs(t[1]))
@@ -1172,7 +1177,7 @@ class _Review:
                     f"the guide, at frame {runs[i]['d']}.")
             note = (f"Redraw frame {runs[i]['d']} so the figure is exactly as tall as the pose guide (this one is {_pct(abs(e))} "
                     f"{'too big' if e > 0 else 'too small'}).")
-            self.flag("scale", [runs[gb[0][0]]["f0"], runs[gb[-1][0]]["f1"]], abs(e) / SCALE_OFF, text, note, runs[i]["f0"],
+            self.flag("scale", [runs[gb[0][0]]["f0"], runs[gb[-1][0]]["f1"]], abs(e) / off_limit, text, note, runs[i]["f0"],
                       draw_frame=runs[i]["d"], also=[runs[t[0]]["d"] for t in gb], numbers={"off": round(e, 3)})
 
     # -- 5. the feet ------------------------------------------------------------------------------------------------
@@ -1459,9 +1464,11 @@ def _drawing_info(store, shot, layer, rows, candidates=()) -> dict:
     mine = {int(c["frame"]): c for c in candidates if c["layer_id"] == layer["id"]}
     out = {}
 
-    def placement_of(job_id):
+    W, H = int(shot.get("width", 1920)), int(shot.get("height", 1080))
+
+    def placement_of(job_id):   # the window the job's picture has (or will have once approved): Studio.approve's own
         j = by_id.get(job_id)
-        return ((j.get("result") or {}).get("placement") or (j.get("frozen") or {}).get("placement")) if j else None
+        return (compose.job_placement(j, W, H) or ((j.get("request") or {}).get("base") or {}).get("placement")) if j else None
 
     for d in {r["shown"] for r in rows if r["shown"] is not None}:
         doc, cand = docs.get(d), mine.get(d)
@@ -1470,11 +1477,12 @@ def _drawing_info(store, shot, layer, rows, candidates=()) -> dict:
         cands = []
         if doc:
             cands = [{"kind": "earlier", "label": "Earlier approved version", "blob": h["blob"], "job_id": h.get("job"),
-                      "placement": placement_of(h.get("job"))} for h in reversed(doc.get("history") or []) if h.get("blob")]
+                      "placement": h.get("placement") or placement_of(h.get("job"))} for h in reversed(doc.get("history") or []) if h.get("blob")]
             for j in jobs:
                 if (j.get("drawing_id") == doc["id"] and j["status"] == "review" and (j.get("result") or {}).get("blob")
                         and not (cand and j["id"] == cand["job_id"])):
-                    cands.append({"kind": "redraw", "label": "Redraw waiting for review", "blob": j["result"]["blob"], "job_id": j["id"],
+                    cands.append({"kind": "redraw", "label": "Edit waiting for review" if j["type"] == "edit" else "Redraw waiting for review",
+                                  "blob": j["result"]["blob"], "job_id": j["id"],
                                   "placement": placement_of(j["id"]), "note": (j.get("request") or {}).get("note", "")})
             if cand and doc.get("blob") and doc["blob"] != cand["blob"]:
                 cands.insert(0, {"kind": "approved", "label": "Approved drawing it would replace", "blob": doc["blob"],
@@ -1926,7 +1934,7 @@ def _context_view(store, shot: dict, job_id: str, around: int = CONTEXT_AROUND):
 
 
 def context(store, shot: dict, job_id: str, around: int = CONTEXT_AROUND) -> dict:
-    """A key or in-between waiting for review, as a frame of its shot: {job_id, layer, frame, frames (those of the strip),
+    """A key, in-between or edit waiting for review, as a frame of its shot: {job_id, layer, frame, frames (those of the strip),
     shown (where it is shown), before / after (the drawings next to it), checks, flags, gaps, fits, summary, limits}. The drawing is
     in place as if approved, among the drawings of its layer as they are exposed (`around` frames either side, to the next drawing if
     that is soon after), and each check answers a question about it: does it pop, flicker (colours), slip (feet), drift (size)
