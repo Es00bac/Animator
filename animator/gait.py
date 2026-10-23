@@ -313,9 +313,33 @@ class FloorPath:
         return math.radians(self.yaw(b) - self.yaw(a)) / max(1e-6, b - a)
 
 
+def _extra_frames(start, end, a, b, body, run, stride, fps, via, style, guess) -> int:
+    """The least number of frames to add to start..end so that the plan has nothing to say about its speed (a walk that is
+    not too fast to be a walk, a run that is not too fast to run), found with the planner itself: its own estimate (`guess`)
+    is right for ordinary legs and short for short ones (a penguin's)."""
+    def fine(extra):
+        q = plan(start, end + extra, a, b, body, run, stride, fps, via, style, _probe=True)
+        return not q.get("became_run") and not q.get("more_frames")
+
+    lo, hi = 0, max(1, int(guess))
+    while not fine(hi):
+        lo, hi = hi, hi * 2
+        if hi > 4000:
+            return max(1, int(guess))
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if fine(mid):
+            hi = mid
+        else:
+            lo = mid
+    return hi
+
+
 def plan(start, end, a, b, body=None, run=False, stride=None, fps=24.0, via=(), style="normal", turn=0.0,
-         yaw0=None) -> dict:
-    """The footsteps and timing of a walk (or run) from floor point a=[x, z] at frame `start` to b at `end`."""
+         yaw0=None, _probe=False) -> dict:
+    """The footsteps and timing of a walk (or run) from floor point a=[x, z] at frame `start` to b at `end`. A walk that
+    is too fast for these legs becomes a run (`became_run`; `walk_more_frames` is how many more frames keep it a walk),
+    a run that is too fast for them may skate (`more_frames` fix it); both say so in `note`. _probe: only whether it does."""
     body = body or {}
     if style not in STYLES:
         raise ValueError(f"walk style is one of {', '.join(STYLES)}")
@@ -371,15 +395,25 @@ def plan(start, end, a, b, body=None, run=False, stride=None, fps=24.0, via=(), 
     over = max(math.sqrt(froude / 0.6), L / (1.1 * (l1 + l2)), fps / span / (3.6 * pendulum))
     if not run and over > 1.0 and D > 0.3 * h:
         # Too fast to walk on these legs (people change to a run near Froude 0.5): run instead, and say so.
+        if _probe:
+            return {"gait": "run", "became_run": True}
         p = plan(start, end, a, b, body, True, stride, fps, via, "normal")
-        p["note"] = (f"{v:.1f} m/s is too fast to walk on these legs, so this is a run; about "
-                     f"{max(1, math.ceil(T * (over - 1)))} more frames would keep it a walk.") + (
-                         " " + p["note"] if p.get("note") else "")
+        more = _extra_frames(start, end, a, b, body, False, stride, fps, via, style, max(1, math.ceil(T * (over - 1))))
+        p["note"] = (f"{v:.1f} m/s is too fast to walk on these legs, so this is a run; give it "
+                     f"{more} more frames to keep it a walk.") + (" " + p["note"] if p.get("note") else "")
+        p["became_run"], p["walk_more_frames"] = True, more      # (for the interface: it offers the longer time)
         return p
     over = max(fps / span / (5.2 * pendulum), L / (2.6 * (l1 + l2)))
+    more = 0
     if run and over > 1.0:
-        note = (f"{v:.1f} m/s is faster than these legs can run; the feet may skate. About "
-                f"{max(1, math.ceil(T * (over - 1)))} more frames would fix it.")
+        more = max(1, math.ceil(T * (over - 1)))
+        if _probe:
+            return {"gait": "run", "more_frames": more}
+        more = _extra_frames(start, end, a, b, body, True, stride, fps, via, style, more)
+        note = (f"{v:.1f} m/s is faster than these legs can run; the feet may skate. Give it "
+                f"{more} more frames to fix it.")
+    if _probe:
+        return {"gait": "run" if run else "walk"}
     stance, mid = g["stance"], g["mid"]
     if run:  # the foot is down while the body travels from just behind it to its reach behind: shorter when faster
         legs = h * rig.leg_scale(body)
@@ -399,13 +433,13 @@ def plan(start, end, a, b, body=None, run=False, stride=None, fps=24.0, via=(), 
         to[1] = max(to[1], td[0] + 0.05 * span)        # the first step from standing has no flight
     return {"gait": "run" if run else "walk", "g": g, "start": float(start), "end": float(end), "a": list(a),
             "b": list(b), "via": [list(v) for v in via], "route": route, "D": D, "yaw": yaw, "steps": n, "span": span, "td": td, "to": to, "fps": fps,
-            "stance": stance, "mid": mid, "note": note, "style": style}
+            "stance": stance, "mid": mid, "note": note, "style": style, "more_frames": more}
 
 
 class _Walk:
     """Evaluates a plan: root, upper body and legs at any frame."""
 
-    def __init__(self, p, body, pitch0):
+    def __init__(self, p, body, pitch0, light=False):
         self.p, self.g, self.body, self.pitch0 = p, p["g"], body or {}, pitch0
         shape = rig.body_shape(self.body)
         self.h = shape["h"]
@@ -419,6 +453,8 @@ class _Walk:
         self.route = p["route"]
         self._speed()
         self._footsteps()
+        if light:   # the footsteps and when they land, nothing more: enough for describe(), milliseconds instead of a second
+            return
         self._heights()
         self._lift_by_reach()
 
@@ -878,6 +914,96 @@ def gait_keys(start, end, a, b, body=None, run=False, stride=None, pitch0=0.0, f
                      "joints": {k: [round(x, 2) for x in v] for k, v in joints.items()},
                      "expression": "", "ease": "linear"})
     return thin(keys, body, every)
+
+
+# How fast people go, as the Froude number v^2 / (g leg) the plan itself judges a walk by (leg: the hip's height): a walk
+# becomes a run at about 0.6. The interface offers these four; a pace chooses how long a route takes (pace_frames).
+PACES = {
+    "stroll": {"froude": 0.10, "run": False},
+    "walk": {"froude": 0.20, "run": False},
+    "brisk": {"froude": 0.36, "run": False},
+    "run": {"froude": 1.20, "run": True},
+}
+
+
+def pace_speed(pace, body=None) -> float:
+    """The cruising speed (m/s) of a pace on this body's legs."""
+    if pace not in PACES:
+        raise ValueError(f"pace is one of {', '.join(PACES)}")
+    leg = rig.solve(rig.blank_pose(), body or {})["l_hip"]["pos"][1]
+    return math.sqrt(PACES[pace]["froude"] * G * leg)
+
+
+def _cruise(p) -> float:
+    """The speed (m/s) a plan cruises at: the route over the regular steps, in the time they take."""
+    return p["D"] / max(0.5, p["steps"] - 0.3) / (p["span"] / p["fps"])
+
+
+def pace_frames(a, b, body=None, pace="walk", fps=24.0, via=(), style="normal") -> dict:
+    """How many frames a walk (a run, for the pace "run") from floor point a=[x, z] to b through `via` takes at a pace:
+    the frame count whose plan cruises at the pace's speed (the start and stop are extra). A walking pace that these legs
+    cannot walk at (a penguin's brisk walk) takes the fastest time they can still walk in instead: `capped`.
+    {frames, speed, gait, capped}."""
+    body = body or {}
+    run = PACES[pace]["run"] if pace in PACES else False
+    target = pace_speed(pace, body)
+    shape = rig.body_shape(body)
+    route = FloorPath([a, *via, b], radius=(0.75 if run else 0.5) * shape["h"] * rig.leg_scale(body))
+    if route.length < 0.05 * shape["h"]:
+        raise ValueError("that is too close to walk: pick a point further away")
+    T, best = max(8.0, route.length / target * fps + 1.2 * fps), None
+    for _ in range(10):            # the step count is whole, so the speed does not follow the time exactly: keep the best
+        n = max(4, round(T))
+        p = plan(0, n, a, b, body, run, None, fps, via, style)
+        v = _cruise(p)
+        err = abs(math.log(max(1e-6, v) / target))
+        if best is None or err < best[0]:
+            best = (err, n, v, p["gait"], p)
+        if err < 0.04:
+            break
+        T *= v / target
+    frames, speed, gait_, _p = best[1], best[2], best[3], best[4]
+    capped = False
+    if not run and gait_ == "run":   # too fast for these legs to walk: the fastest walk they have
+        frames += _p.get("walk_more_frames") or 1
+        q = plan(0, frames, a, b, body, False, None, fps, via, style)
+        frames, speed, gait_, capped = frames, _cruise(q), q["gait"], True
+    return {"frames": frames, "speed": speed, "gait": gait_, "capped": capped}
+
+
+def _spaced(points, gap=0.02):
+    out = []
+    for q in points:
+        if not out or math.dist(q, out[-1]) >= gap:
+            out.append([round(q[0], 3), round(q[1], 3)])
+    last = [round(points[-1][0], 3), round(points[-1][1], 3)]
+    if out and out[-1] != last:
+        out.append(last)
+    return out
+
+
+def describe(p, body=None) -> dict:
+    """A plan as the interface shows it before anything is applied: the route on the floor, every footstep (`side`, the
+    frame it lands `f`, the floor point under the ankle `x` `z` and the way the foot points `yaw`), the foot's size,
+    the cruising speed, how the walk ended up (a walk too fast for the legs becomes a run) and the plan's `note`.
+    Nothing is solved but the footsteps, so this takes milliseconds."""
+    w = _Walk(p, body, 0.0, light=True)
+    steps = []
+    for sd in ("l", "r"):
+        for land, _lift, al, lat, head, ly in w.steps[sd][1:]:   # [0] is where the foot stands before the walk begins
+            x, _y, z = w.floor(al, lat, yaw=ly)
+            steps.append({"side": sd, "f": round(land, 1), "x": round(x, 3), "z": round(z, 3), "yaw": round(head, 1)})
+    steps.sort(key=lambda s: (s["f"], s["side"]))
+    sole = rig.foot_sole(body)
+    turning = "turn" in p
+    speed = None if turning else _cruise(p)
+    return {"gait": p["gait"], "style": p["style"], "steps": len(steps), "length": round(p["D"], 2),
+            "speed": None if speed is None else round(speed, 2),
+            "path": [[round(p["a"][0], 3), round(p["a"][1], 3)]] if turning else _spaced(p["route"].pts),
+            "footsteps": steps, "foot": {k: round(sole[k], 4) for k in ("heel", "tip", "width")},
+            "end_yaw": round(p["yaw0"] + p["turn"] if turning else p["route"].yaw(p["route"].length), 1),
+            "note": p.get("note", ""), "became_run": bool(p.get("became_run")),
+            "walk_more_frames": p.get("walk_more_frames", 0), "more_frames": p.get("more_frames", 0)}
 
 
 def thin(keys, body=None, every=2, angle=1.5, contact=0.004) -> list:

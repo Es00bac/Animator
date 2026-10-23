@@ -54,9 +54,10 @@ def _key(f, root, joints):
             "joints": {k: [round(x, 2) for x in v] for k, v in joints.items()}, "expression": "", "ease": "linear"}
 
 
-def sit_down_keys(keys, body, f0, f1, seat=0.45, forward=0.3) -> list:
+def sit_down_keys(keys, body, f0, f1, seat=0.45, forward=0.3, only_end=False) -> list:
     """Keys from standing at f0 to seated on a surface `seat` m high at f1, the feet staying where they stand. The seat
-    is behind the character: the hips travel back by `forward` (m for a 1.7 m figure, scaled by the legs) over it."""
+    is behind the character: the hips travel back by `forward` (m for a 1.7 m figure, scaled by the legs) over it.
+    only_end: just the seated key at f1 (a preview wants to know where the hips land, not the whole motion)."""
     body = body or {}
     start = rig.evaluate(keys, f0)
     root0 = dict(start["root"])
@@ -76,7 +77,7 @@ def sit_down_keys(keys, body, f0, f1, seat=0.45, forward=0.3) -> list:
     p0 = list(root0.get("pos", [0, 0, 0]))
     upper0 = {j: list(v) for j, v in (start.get("joints") or {}).items() if not j[2:] in ("hip", "knee", "ankle")}
     out = []
-    for f in range(int(f0), int(f1) + 1):
+    for f in ([int(f1)] if only_end else range(int(f0), int(f1) + 1)):
         u = (f - f0) / max(1, f1 - f0)
         back = _smooth(u / 0.75)                         # the hips go back first...
         down = _smooth((u - 0.12) / 0.8) ** 1.15         # ...and lower as the knees fold
@@ -104,7 +105,7 @@ def sit_down_keys(keys, body, f0, f1, seat=0.45, forward=0.3) -> list:
         root = {**root0, "pos": pos}
         root, joints = _legs(root, joints, body, ankles, yaw, l1, l2)
         out.append(_key(f, root, joints))
-    return gait.thin(out, body)
+    return out if only_end else gait.thin(out, body)
 
 
 def stand_up_keys(keys, body, f0, f1) -> list:

@@ -28,6 +28,7 @@ export function buildToolbar(S, H) {
   const setCam = button('Set camera from view', { ico: 'setcam', cls: 'primary', title: SET_TITLE, onclick: () => H.setCameraFromView() });
   const guides = button('Guides', { ico: 'guides', cls: 'toggle', title: 'Rule-of-thirds lines and the action-safe and title-safe areas over the shot camera’s picture', onclick: () => H.toggle('guides') });
 
+  const motionBtn = button('Motion tools', { ico: 'footsteps', cls: 'toggle', title: 'Stage movement by clicking in the 3D view: walk or run along a path, turn, sit, jump. The tools are in the inspector; click again, or press Esc, to leave a tool', onclick: () => (H.motion.tool ? H.motion.setTool(null) : H.motion.setTool('walk')) });
   const onionBtn = button('Onion skin', { ico: 'onion', cls: 'toggle', title: 'Show faint ghosts of the poses before and after this frame, so you can judge the motion', onclick: () => H.setOnion({ on: !S.onion.on }) });
   const onionSel = el('select', { class: 'rg-mini', title: 'Which other poses to show as ghosts' }, ONION_MODES.map(([v, l]) => el('option', { value: v }, l)));
   onionSel.addEventListener('change', () => H.setOnion(onionSel.value === 'keys' ? { mode: 'keys' } : { mode: 'frames', n: +onionSel.value }));
@@ -41,7 +42,7 @@ export function buildToolbar(S, H) {
   const guide = button('Pose guide', { ico: 'guide', title: 'Open the picture the drawing model receives for this frame, rendered by the studio', onclick: () => H.showGuide() });
   const insp = button('Inspector', { ico: 'panel', cls: 'toggle', title: 'Show or hide the side inspector', onclick: () => H.toggleInspector() });
 
-  const root = el('div', { class: 'rg-toolbar' }, views, camPick, bLook, bAdd, orbitGroup, setCam, guides, onion, el('div', { class: 'rg-seg' }, joints, paths), legend, el('span', { class: 'rg-spacer' }), guide, insp);
+  const root = el('div', { class: 'rg-toolbar' }, views, camPick, bLook, bAdd, orbitGroup, setCam, guides, motionBtn, onion, el('div', { class: 'rg-seg' }, joints, paths), legend, el('span', { class: 'rg-spacer' }), guide, insp);
   let camSig = '';
   return {
     el: root,
@@ -65,6 +66,7 @@ export function buildToolbar(S, H) {
       setCam.title = picked ? `Make ${picked.name} look exactly as this view does, as a camera key at the current frame (its lens is kept)` : SET_TITLE;
       orbitGroup.hidden = look; setCam.hidden = look; guides.hidden = !look;
       guides.classList.toggle('on', S.guides);
+      motionBtn.classList.toggle('on', !!H.motion?.tool);
       onionBtn.classList.toggle('on', S.onion.on);
       onionSel.value = S.onion.mode === 'keys' ? 'keys' : String(S.onion.n);
       onionSel.disabled = !S.onion.on;
