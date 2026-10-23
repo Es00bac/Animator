@@ -67,12 +67,13 @@ export function createRange(ctx, S, redraw) {
 }
 
 // The floating action over the timeline: "Note on frames A–B" and a way to let go of the selection.
-export function createRangeAction(ctx, S, side, onNote, onClear) {
+export function createRangeAction(ctx, S, side, onNote, onClear, onReview) {
   const label = el('span', {});
   const primary = el('span', { class: 'tl-range-p' });
   const note = el('button', { type: 'button', class: 'primary sm tl-range-note', title: 'Write a note about these frames for the director', onclick: () => onNote(), onmousedown: (e) => e.preventDefault() }, icon('note', 14), label);
+  const review = el('button', { type: 'button', class: 'sm tl-range-review', title: 'Play these frames together and see what the numbers find in the drawings: pops, colour changes, sliding feet, size drift', onclick: () => onReview?.(), onmousedown: (e) => e.preventDefault() }, icon('eye', 14), el('span', {}, 'Review'));
   const clear = el('button', { type: 'button', class: 'ghost sm tl-range-x', title: 'Clear the selected frames (Esc)', 'aria-label': 'Clear the selected frames', onclick: () => onClear(), onmousedown: (e) => e.preventDefault() }, '×');
-  const box = el('div', { class: 'tl-range', role: 'group', 'aria-label': 'Selected frames', hidden: true }, note, primary, clear);
+  const box = el('div', { class: 'tl-range', role: 'group', 'aria-label': 'Selected frames', hidden: true }, note, review, primary, clear);
   return {
     node: box,
     update() {

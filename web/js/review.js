@@ -215,6 +215,12 @@ export async function mount(container, ctx) {
     } catch (e) { ctx.toast(e.message, 'error'); }
   }
 
+  // The frames around a drawing, looked at together: in its shot (opening it first), on its layer.
+  async function sequenceAround(job) {
+    await gotoShot(ctx, job.shot_id, job.frame);
+    if (ctx.state.shot?.id === job.shot_id) ctx.showSequence({ layerId: job.layer_id, frame: job.frame });
+  }
+
   // A drawing that this result would replace, shown as an extra picture to compare against.
   function replaces(job) {
     const a = job.asset_id && ctx.state.assets.find((x) => x.id === job.asset_id);
@@ -288,7 +294,8 @@ export async function mount(container, ctx) {
         el('span', { class: 'rv-notewrap' },
           el('select', { 'aria-label': 'Note type', onchange: (e) => { s.verdict = e.target.value; } }, ['fix', 'good', 'idea', 'question'].map((v) => el('option', { value: v, selected: v === s.verdict }, v))),
           btn('Add note', '', addNote, noShot ? 'Notes are pinned to a shot; use Reject & redraw to comment on a reference sheet.' : 'Pin your note to this frame of the shot', noShot)),
-        job.shot_id ? el('button', { class: 'ghost sm', onclick: (e) => { e.stopPropagation(); gotoShot(ctx, job.shot_id, job.frame); } }, `Show in shot${job.frame != null ? ` (f${job.frame})` : ''}`) : null));
+        job.shot_id ? el('button', { class: 'ghost sm', onclick: (e) => { e.stopPropagation(); gotoShot(ctx, job.shot_id, job.frame); } }, `Show in shot${job.frame != null ? ` (f${job.frame})` : ''}`) : null,
+        job.shot_id && job.layer_id && job.frame != null ? el('button', { class: 'ghost sm', title: 'Play the frames around this drawing together and see what the numbers find in them', onclick: (e) => { e.stopPropagation(); sequenceAround(job); } }, 'In sequence') : null));
     return c;
   }
 
@@ -309,7 +316,9 @@ export async function mount(container, ctx) {
     const j = ctx.state.overview?.jobs || {};
     const busy = [j.running ? `${j.running} being drawn` : '', j.queued ? `${j.queued} in line` : '', j.waiting ? `${j.waiting} waiting on earlier drawings` : ''].filter(Boolean).join(' · ');
     head.replaceChildren(
-      el('div', { class: 'rv-line' }, el('b', {}, all.length ? `${all.length} waiting for review` : 'Nothing to review'), el('span', { class: 'p-hint' }, busy ? ` · coming up: ${busy}` : '')),
+      el('div', { class: 'rv-line' }, el('b', {}, all.length ? `${all.length} waiting for review` : 'Nothing to review'), el('span', { class: 'p-hint' }, busy ? ` · coming up: ${busy}` : ''), el('span', { class: 'spacer' }),
+        el('button', { class: 'sm ghost', title: 'Play a run of the open shot’s drawings together and see what the numbers find in them: pops, colour changes, sliding feet, size drift. It uses the frames you selected on the timeline, or the ones around the playhead.',
+          onclick: () => ctx.showSequence({ range: ctx.state.range, layerId: ctx.state.range?.layerId || undefined }) }, 'Review a sequence')),
       el('div', { class: 'p-chips' }, [['all', 'All', all.length], ...Object.keys(CLASS_LABEL).map((k) => [k, CLASS_LABEL[k], counts[k]])].map(([k, label, n]) =>
         el('button', { class: `p-chip${S.cls === k ? ' on' : ''}`, title: CLASS_HINT[k] || 'Everything', onclick: () => { S.cls = k; S.sigBody = ''; draw(); } }, `${label} `, el('span', { class: 'n' }, n)))),
       el('div', { class: 'p-hint' }, el('kbd', {}, 'A'), ' approve  ', el('kbd', {}, 'R'), ' reject  ', el('kbd', {}, 'J'), '/', el('kbd', {}, 'K'), ' next/previous  ', el('kbd', {}, 'F'), ' flip  ', el('kbd', {}, 'P'), ' play a sound'));

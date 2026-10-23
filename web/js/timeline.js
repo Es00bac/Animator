@@ -81,7 +81,7 @@ export function mount(container, ctx) {
   ctx.timeline = { geo, state: S, canvas, get model() { return M; } };   // handy for debugging in the console
 
   // The selected range of frames (shift-drag) and the floating "Note on frames A–B" action that belongs to it.
-  const rangeAct = createRangeAction(ctx, S, side, () => openRangeNote(), () => range.clear());
+  const rangeAct = createRangeAction(ctx, S, side, () => openRangeNote(), () => range.clear(), () => openRangeReview());
   main.append(rangeAct.node);
   const range = createRange(ctx, S, () => { rangeAct.update(); draw(); });
   async function openRangeNote() {
@@ -89,6 +89,15 @@ export function mount(container, ctx) {
     if (ctx.state.playing) { ctx.state.playing = false; ctx.emit('playing', false); syncTransport(); }
     closeMenu(); hideTip();
     if (await noteOnRange(ctx, { ...S.range })) range.clear();   // a note that was not saved keeps its selection
+  }
+
+  // The selected frames, looked at together (sequence.js): the layer the range was made on, else the selected drawing layer.
+  function openRangeReview() {
+    if (!S.range) return;
+    if (ctx.state.playing) { ctx.state.playing = false; ctx.emit('playing', false); syncTransport(); }
+    closeMenu(); hideTip();
+    const cel = (id) => ctx.state.shot?.layers.find((l) => l.id === id && l.kind === 'cel');
+    ctx.showSequence({ layerId: cel(S.range.layerId)?.id || cel(ctx.state.selection.layerId)?.id, range: { ...S.range } });
   }
 
   // Model, sizes and painting -----------------------------------------------------------------------------
@@ -284,6 +293,7 @@ export function mount(container, ctx) {
     if (row.type === 'cel') {
       const span = act.fillSpan(row, f);
       items.push({ label: row.byFrame.has(f) ? `Redraw key at frame ${f}` : `Draw key at frame ${f}`, hint: 'a new key drawing of this pose', run: () => act.drawKey(row, f) },
+        { label: `Review a sequence around frame ${f}`, hint: 'play the frames around it together and see what the numbers find in the drawings', run: () => ctx.showSequence({ layerId: row.layer.id, frame: f }) },
         { label: span ? `Fill in-betweens, frames ${span.start} → ${span.end}` : 'Fill in-betweens', hint: span ? `${span.count} slot${span.count === 1 ? '' : 's'} on ${cadenceName(span.step)}, middle first` : 'put the playhead between two drawings', disabled: !span || span.count < 1, run: () => act.fillInbetweens(row, f) },
         { sep: true },
         ...[1, 2, 3].map((n) => ({ label: `Draw on ${cadenceName(n)}${row.layer.step === n ? '  ✓' : ''}`, hint: n === 1 ? 'every frame' : `every ${n === 2 ? '2nd' : '3rd'} frame`, run: () => act.setCadence(row.layer, n) })));
@@ -597,6 +607,16 @@ export function mount(container, ctx) {
         const v = hp.get('sound');
         if (v.startsWith('add-')) sound.add(v.slice(4), ctx.state.frame); else if (a.cues[Number(v)]) sound.edit(a.cues[Number(v)].id);
       }, 400);
+    });
+  }
+  // Dev hook for screenshots: #range=4-9 selects those frames on the selected drawing layer, as a shift-drag would.
+  const sel = /^(\d+)-(\d+)$/.exec(hp.get('range') || '');
+  if (sel) {
+    ctx.on('shot', () => {
+      if (S.range || !ctx.state.shot || +sel[2] >= ctx.state.shot.duration) return;
+      const cel = ctx.state.shot.layers.find((l) => l.kind === 'cel');
+      S.range = { start: +sel[1], end: +sel[2], primary: Math.round((+sel[1] + +sel[2]) / 2), layerId: cel?.id || null };
+      ctx.state.range = S.range; ctx.emit('range', S.range); rangeAct.update(); draw();
     });
   }
   rebuild();

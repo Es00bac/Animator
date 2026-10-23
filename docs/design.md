@@ -776,6 +776,92 @@ In animatic mode a cel drawing held from frame d is not shown at frame f when it
 head, wrists, elbows, knees and ankles projected at d (carried to f by `carry_matrix` when the layer carries) and at f,
 error = max |J_d − J_f| / (vertical span of J_f); above `STALE_POSE` = 0.12 the moving mannequin stands in instead.
 Final renders always show the drawings.
+The review of a run of drawn frames, which reads their pixels, is "Sequence review" below.
+
+## Sequence review: a run of frames judged from the drawn pixels (`sequence.py`, `web/js/sequence*.js`)
+`shot_qa` (`qa.py`) compares the mannequin's poses and the drawings' bounding boxes; it never reads a drawing's pixels. An outside review
+found that a stable red rectangle and an identical one that alternates red and blue reported the same: zero pops, zero error. The sequence
+review reads the pixels of the drawings a cel layer actually shows over a range of frames and judges them together, against each other and
+against the rig. **Numbers cannot certify good acting, appeal or timing**: a flag is a place to look, an empty list means only that these
+checks found nothing, and the person (or the director, looking at the sheet) decides.
+- **What it reads.** For each frame of the range, the drawing shown is the one `compose.render_frame` shows (`timing.exposure`: the latest
+  approved drawing, cycles re-exposing others), placed in frame space exactly as the compositor places it: `compose.layer_rgba` runs the
+  compositor's own placement (`compose._place`, now shared with `render_frame`) for the one layer, with carry, layer transform, camera move
+  and shake, on a working canvas where the figure is about 220 px tall (scale 0.25-0.75 of the frame). `compose.frame_matrix` is the same
+  placement for a point (shot-frame pixels to composition pixels, carry aside), so the rig is measured in the same space: its silhouette
+  is its bones drawn as capsules and the head as an ellipse (`rig.bones`, radii by focal length over depth), its soles are
+  `rig.sole_corners`. A drawing's silhouette is its alpha above one half with thin features opened away (`imaging.solid`, width 1.2 % of
+  the figure, at least 3 px).
+- **Silhouette continuity (a pop).** At every change of drawing: the drawn silhouette's centroid and bottom move, its height changes, and
+  its outline overlaps the last one's, each *beyond what the rig's silhouette does between the same two frames*. Limits: centroid or bottom
+  5 % of the figure's height (the bound `shot_qa`'s `jump_bound` has always used), height 5 %, and 20 % of overlap lost (IoU measured with the
+  two outlines lined up by their centroids, so a shift is not counted twice: a thin figure's IoU falls to 0.6 with a shift of 2 % of its
+  height). The drawing that is the odd one is the one that strays most from what the run does (its place against the rig and its height over
+  the rig's, against the run's medians), so a glitch between two good drawings is named once, not as two pops. A held drawing that has
+  wandered off the rig and jumps back when the next is drawn is said so, and the answer is a new drawing in the hold, not a redraw of the
+  good one.
+- **Palette flicker.** The figure's dominant colours per distinct drawing: nearly opaque pixels only, dark line art left out (a dark pixel
+  that is not part of a fill three pixels wide), in CIE Lab, grouped by a cheap leader clustering (within delta E 10 is one colour; colours
+  under 1.5 % dropped), with their weight and mean height on the figure (head and hair, upper body, legs and feet, for the words).
+  Between consecutive distinct drawings it is a flicker when a colour has no colour of the other drawing within 20 delta E, in each
+  direction, and covers 4 % or more (one colour *swapped* for another: a jacket that turns blue); or when the weighted mean distance from
+  each colour to the nearest of the other is at least 12 (a whole figure visibly another shade), or at least 5 and at least 4 times the
+  run's median change (floored at 1.2), so a step that is small in itself but sudden in a steady run counts. The drawing the others are
+  judged by is the one nearest the approved front sheet, else the one most like all the rest; the drawings that depart from it, and the
+  stretch they run for (an alternation, one glitch, a change that stays), are named. No ML models: delta E 2.3 is a just noticeable
+  difference, so 12 over a whole figure is plainly another colour.
+- **Design drift.** The same palette of the approved front sheet (the cast member's asset; an opaque sheet has its border colour keyed out).
+  A drawing colour covering 6 % or more with no sheet colour within 26 delta E is off-model (more tolerant than flicker: the sheet and the
+  scene are lit differently); a sheet colour covering 25 % or more that is gone from the drawing is said too. Without an approved front sheet
+  the check is skipped.
+- **Contact slips.** A foot is *planted* where all four corners of `rig.sole_corners` are within 1 cm of the floor (the sole is flat on it)
+  and its centre moves less than 1.5 cm a frame, for three frames or more (a heel strike and a toe-off are not counted: the rig itself rolls
+  then). For each planted frame the lowest drawn pixels in a window around the foot (the mean x of the lowest rows, and the bottom edge) are
+  compared with the sole polygon's, projected through the same camera, in the same window, and the *difference* is followed from the first
+  drawing made for that planting (a drawing held and carried from another frame is not evidence of where the foot was), so camera motion is
+  the rig's projection and a drawn shoe's own shape cancels. The slip is the largest drift in frame pixels, flagged from 3 % of the figure's
+  height (about 5 cm of a 1.7 m figure; two good drawings of one planted foot differ by under 1 % once registered). A slip on a held frame
+  (a carry dragging the foot along while the body moves) is answered with a new drawing there; when both feet slide together it is one flag.
+- **Scale drift.** Each drawing's drawn height over the mannequin's projected height, against the run's median: 8 % off, or a log-linear
+  trend of 10 % over the run (registration, `imaging.register`, holds the ratio within about 3 %, so these are what it skipped). A size pop
+  and a size fault on the same drawing are one flag.
+- **Frames with no drawing** are flagged too (medium at least, high from twelve frames).
+- **A flag** is `{id, kind (silhouette, palette, contact, scale, design, missing), label, severity (high, medium, low: its score, the measure
+  over its limit, is at least 2.6, 1.6, 1), score, layer_id, layer, cast, frames [first, last], frame (where to look), text (a plain
+  sentence: "The colour of Bob's legs and feet is blue instead of orange from frame 7 to 9"), action {do: redraw | draw, frame (the
+  drawing's own frame), also (the other drawings with the same fault), layer_id, job_id (the job whose approval made it, when there is
+  one), pending ({job_id, status} of a newer attempt at that drawing still waiting, queued, running or in review), note (what to tell the
+  image worker, in plain words)}, numbers}`. A redraw goes through `job_redraw` of that job, else `draw_key` with the note as its direction;
+  the review never changes a drawing.
+- **The answer** (`sequence.review(store, shot, layer_id, start, end)`, at most 240 frames; every character layer when none is named):
+  `{start, end, frames, layers: [{id, name, cast, carry, sheet (there was a front sheet), window (the part of the frame to show), rows [{f,
+  shown, held, cycle, blob}], drawings {frame: {id, blob, job_id, placement, candidates [{kind earlier|redraw, label, blob, job_id,
+  placement, note}]}}}], flags, counts, summary, limits, thresholds}`. A drawing's candidates are its earlier approved versions
+  (`drawing.history`) and the redraws waiting for review (jobs in `review` for that drawing), with the window each was drawn for. Answers
+  are kept (six, under a digest of the shot, its drawings, front sheets and waiting redraws), so the interface's and the director's requests
+  share one run.
+- **Pictures.** `sequence.cell` is one frame of the layers over the shot's backgrounds (or a plain ground), cut to the figure's window, with
+  the mannequins over it when asked (`render_frame`'s rig overlay), or with a candidate in place of a drawing; `sequence.sheet` is the contact
+  sheet: the frames side by side in order (at most 48), each numbered ("f12", and "d9" when it shows the drawing of frame 9, held), flagged
+  frames outlined in the colour of their worst flag and tagged with its kind. Neither changes anything.
+- **Routes** (all read-only): `GET /api/shots/{id}/sequence?layer&start&end` (the answer), `GET .../sequence.png?layer&start&end&overlay=1&backdrop=plain&w`
+  (the sheet), `GET .../sequence/frame.png?layer&f&w&win=x,y,w,h&overlay=1&backdrop=plain&use=<blob>&at=<drawing frame>` (one frame; `use` only
+  takes the drawing's own pictures: an earlier version, or a redraw waiting). The MCP tool `review_sequence` (at most 48 frames) returns the
+  sheet as image content and the flags in words, each with the `job_redraw` or `draw_key` that answers it.
+- **In the interface** (`web/js/sequence.js`, arithmetic in `sequence-math.js`, tested by `tests/test_sequence_ui.py`): the dialog *Sequence
+  review* opens from the timeline's selected frames (**Review**, beside *Note on frames*; a layer's right-click menu has *Review a sequence
+  around frame N*) and from the Review tab (**Review a sequence** in its head, **In sequence** on a drawing's card). It has the player (the
+  frames as the sheet draws them, play and loop at a quarter, a half or full speed, step, a slider, the switches *Guide over the drawing* and
+  *Plain ground*), the strip of every frame (flagged ones outlined by severity, held ones in italics, the one on screen marked), the flags (a
+  sentence; its frames as a button that jumps there; **Note on these frames**, the timeline's range note started with the flag's words and an
+  intent that fits it; **Redraw frame N with this note**, which shows the note to change, then sends it to `job_redraw` or the key-drawing
+  route, the old drawing staying until the new one is approved) and, for the drawing on screen, its candidates: click one to see it in place
+  of the drawing in the player and the strip, click the picture or press B to flip A/B, and open a waiting redraw in Review. The studio's
+  own playhead follows the review. A review takes at most 96 frames here; a longer selection is cut around its primary frame.
+- **What was measured.** These limits were set with synthetic drawings (renders of the mannequin itself, put in the store as approved
+  drawings; flat colours, an outline and random placement jitter added): a clean 24-frame walk gives no flags up to a jitter of 0.9 % of the
+  figure's height, and low ones from 1.3 %. They have not been measured on real image-model drawings yet: expect to move them once a library
+  of approved runs exists, and read `thresholds` in the answer for the values in use.
 
 ## Depth sort (`compose.plate_order`, `web/js/compositor-plate.js` plateOrder)
 With `shot.depth_sort`, the cast's cel layers and the set pieces' cut-out layers (image layers with `object_id`) are

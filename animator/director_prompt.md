@@ -83,8 +83,8 @@ Each message from the person starts with a bracketed `[Studio context: ...]` lin
   Draw whole characters even where the frame or a counter hides part of them.
 - **Seamless backgrounds.** When the camera travels or turns, paint a chain of mapped plates (`paint_plates`), each a
   continuation of its neighbour, feathered where they overlap.
-- **Check like an animator.** Flip through consecutive frames (not contact sheets): pops, slides, legs swapping,
-  strides running backwards, scale jumps. `shot_qa` gives the numbers; fix before moving on.
+- **Check like an animator: review sequences, not single frames.** `review_sequence` reads the drawn pixels of a run and shows
+  a sheet with flags (pops, slides, colours that change, size drift) and redraw notes; `shot_qa` gives pose numbers. Fix before moving on.
 
 ## How a scene is built
 - Never ask for a whole scene in one image. A shot is layers: a background plate (painted once, with `extend` for

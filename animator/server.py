@@ -422,6 +422,51 @@ def _qa(s, a, q, b, by):
     return qa.report(s.store, s.shot(a["id"]), float(q.get("pose_bound") or 0.06), float(q.get("jump_bound") or 0.05))
 
 
+# Sequence review (docs/design.md "Sequence review"): the drawn pixels of a run of frames judged together. Read-only.
+def _sequence_args(s, a, q):
+    from . import sequence
+
+    shot = s.shot(a["id"])
+    return shot, sequence.review(s.store, shot, q.get("layer") or None, _int(q, "start", 0), _int(q, "end"))
+
+
+@route("GET", "/api/shots/{id}/sequence")
+def _sequence(s, a, q, b, by):
+    return _sequence_args(s, a, q)[1]
+
+
+@route("GET", "/api/shots/{id}/sequence.png")
+def _sequence_sheet(s, a, q, b, by):
+    """The contact sheet: the frames side by side, flagged ones outlined. overlay=1 draws the mannequins over the drawings,
+    backdrop=plain leaves the shot's background out, w is its width in pixels."""
+    from . import sequence
+
+    shot, result = _sequence_args(s, a, q)
+    w = min(2048, max(480, _int(q, "w", 1280)))
+    return _png(sequence.sheet(s.store, shot, result, q.get("overlay") in ("1", "true"), q.get("backdrop") or "shot", w))
+
+
+@route("GET", "/api/shots/{id}/sequence/frame.png")
+def _sequence_frame(s, a, q, b, by):
+    """One frame of the review as the sheet draws it (layer: one layer, else every character layer). win=x,y,w,h is the part of
+    the frame to show (the review's `window`); use=<blob>&at=<drawing frame> shows an earlier version or a redraw in place of
+    that drawing, to compare it."""
+    from . import sequence
+
+    shot = s.shot(a["id"])
+    layers = sequence.cel_layers(shot, q.get("layer") or None)
+    win = [float(x) for x in q["win"].split(",")] if q.get("win") else None
+    if win and (len(win) != 4 or win[2] < 8 or win[3] < 8):
+        raise StudioError("win is x,y,w,h in frame pixels")
+    f = _int(q, "f", 0)
+    if not 0 <= f < int(shot["duration"]):
+        raise StudioError(f"frames run from 0 to {int(shot['duration']) - 1} in this shot")
+    swap = sequence.swap_for(s.store, shot, layers[0]["id"], _int(q, "at", 0), q["use"]) if q.get("use") else None
+    w = min(1600, max(120, _int(q, "w", 640)))
+    return _png(sequence.cell(s.store, shot, layers, f, win, w, q.get("backdrop") or "shot",
+                              0.5 if q.get("overlay") in ("1", "true") else 0.0, swap))
+
+
 @route("POST", "/api/shots/{id}/layers/{lid}/reregister")
 def _reregister(s, a, q, b, by):
     return s.reregister(a["id"], a["lid"], by, bool(b.get("refit")))
