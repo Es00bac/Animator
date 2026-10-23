@@ -243,6 +243,7 @@ class AudioMixin:
         asset = self.asset(asset_id)
         if asset["kind"] not in ("character", "composite"):
             raise StudioError("only characters speak")
+        was = (asset.get("voice") or {}).get("voice_id")
         client = self._eleven()
         added = False
         try:
@@ -284,13 +285,30 @@ class AudioMixin:
         voice = self._check_voice({"voice_id": voice_id, "name": name, "model": model or "", "settings": merged,
                                    "description": description, "preview_url": (found or {}).get("preview_url")})
         self.update_asset(asset_id, {"voice": voice}, by)
+        retired = self._retire_takes(was, by) if was != voice["voice_id"] else 0
         self.bus.publish("voice.assigned", f"“{voice['name']}” {'was added to the ElevenLabs account and ' if added else ''}"
-                                           f"is now the voice of {asset['name']}", by, asset_id=asset_id,
-                         voice_id=voice["voice_id"], added=added)
-        return {"voice": voice, "asset": self.asset(asset_id), "added": added}
+                                           f"is now the voice of {asset['name']}"
+                                           + (f"; {retired} take{'s' if retired != 1 else ''} in the old voice withdrawn" if retired else ""),
+                         by, asset_id=asset_id, voice_id=voice["voice_id"], added=added, retired=retired)
+        return {"voice": voice, "asset": self.asset(asset_id), "added": added, "retired": retired}
 
     def clear_voice(self, asset_id: str, by: str = "user") -> dict:
-        return self.update_asset(asset_id, {"voice": None}, by)
+        was = (self.asset(asset_id).get("voice") or {}).get("voice_id")
+        out = self.update_asset(asset_id, {"voice": None}, by)
+        self._retire_takes(was, by)
+        return out
+
+    def _retire_takes(self, voice_id: str | None, by: str) -> int:
+        """Withdraw (cancel) the takes still to be made or judged in a voice that no character speaks with any longer, after a
+        recast or a voice taken away: the person is never asked to judge a performance in a voice the film no longer has.
+        Approved takes stay in their cues, and a voice another character still has keeps its takes. Returns how many."""
+        if not voice_id or any((a.get("voice") or {}).get("voice_id") == voice_id for a in self.store.list("assets")):
+            return 0
+        old = [j for j in self.store.list("jobs", type="audio") if j["status"] in ("queued", "running", "review")
+               and ((j.get("frozen") or {}).get("voice") or {}).get("voice_id") == voice_id]
+        for job in old:
+            self.cancel(job["id"], by)
+        return len(old)
 
     # Cues ------------------------------------------------------------------------------------------------------------
     @staticmethod

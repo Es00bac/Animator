@@ -391,6 +391,29 @@ class VoiceTest(SoundCase):
             s.assign_voice(bob["id"], design_id=design["id"], index=0)
         self.assertNotIn("voice", s.clear_voice(bob["id"]))
 
+    def test_a_recast_withdraws_the_takes_waiting_in_the_old_voice(self):
+        """The person is never asked to judge a performance in a voice no character has any longer; approved takes stay,
+        and a voice another character still speaks with keeps its takes."""
+        s = self.s
+        bob, _p, shot, _cast = self.studio_with_bob()
+        a = s.add_cue(shot["id"], "dialog", "First line.", 0)
+        b = s.add_cue(shot["id"], "dialog", "Second line.", 40)
+        ja, jb = s.queue_take(shot["id"], a["id"])[0], s.queue_take(shot["id"], b["id"])[0]
+        self.drain()
+        s.approve(ja["id"])
+        ann = s.create_asset("character", "Ann", "friend")
+        s.assign_voice(ann["id"], "voiceBella0000000001")            # Bob's voice, Ann's as well
+        self.assertEqual(s.assign_voice(bob["id"], "voiceRoger0000000002")["retired"], 0)
+        self.assertEqual(s._get("jobs", jb["id"])["status"], "review")
+        out = s.assign_voice(ann["id"], "voiceRoger0000000002")      # now nobody speaks with Bella
+        self.assertEqual(out["retired"], 1)
+        self.assertEqual([s._get("jobs", j["id"])["status"] for j in (ja, jb)], ["approved", "cancelled"])
+        self.assertIn("1 take in the old voice withdrawn", [e for e in s.bus.since(0, 10000) if e["type"] == "voice.assigned"][-1]["message"])
+        jc = s.queue_take(shot["id"], b["id"])[0]
+        self.drain()
+        s.clear_voice(bob["id"]), s.clear_voice(ann["id"])
+        self.assertEqual(s._get("jobs", jc["id"])["status"], "cancelled")
+
     def test_bad_voice_requests_are_explained(self):
         s = self.s
         bob = s.create_asset("character", "Bob", "courier")
