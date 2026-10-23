@@ -913,7 +913,10 @@ Without a look, colours or lights the animatic is the grey guide of "Mannequin l
 - Opaque blocks are painted far to near as polygons into an id picture at twice the resolution by Pillow (a topological order, since a comparison sort
   loses a lamp behind a wall; blocks that cut through each other are resolved by a z-buffer where they meet). Characters are triangle meshes rasterized into a
   z-buffer at the same resolution (an entry per pixel: a pixel whose four samples agree is shaded once, an edge pixel per sample). The floor and the sky are
-  worked out at half the resolution and brought up bilinearly; glass, the outline and the bloom follow. Arrays are worked on in chunks that stay in the cache.
+  worked out at half the resolution and brought up bilinearly; glass, the outline and the bloom follow. Arrays are worked on in chunks that stay in the cache,
+  and what does not depend on the rest runs on threads (numpy and Pillow let go of the interpreter lock in their loops): the floor and the sky and the characters'
+  z-buffer while the blocks are painted, the characters' shading while the blocks are shaded. The picture is the same on one thread and on several
+  (`lit_render.THREADS`, tested); on a machine with free cores the threads take about a fifth off the time.
 - `scene=False` draws the characters alone on transparency (blocks in front of them hide them, what they hold is drawn): the stand-in over a painted background.
 - **In a composite** (`compose.lit_plan`, `_layout_image`, `_stand_in`; the browser's `compositor-lit.js` `litPlan` and `compositor.js`): the cast members
   whose cel layer shows a mannequin (no drawing is exposed for them, or the held one is stale) are *standing*. When every cast member in view is standing, none of their
@@ -921,15 +924,19 @@ Without a look, colours or lights the animatic is the grey guide of "Mannequin l
   a painted one, the layout stand-in is **one lit picture of the whole scene with the characters in it** (`unified`: fog, glow, pools and glass then work across
   them) and their layers add nothing; otherwise the layout is lit without characters and each standing character is a lit RGBA layer of its own
   (moved and faded like any layer). In the browser a character's layer in the unified case still has its hit box (it can be clicked and moved).
-- **Speed**: a lit 1280×720 frame of 6 mannequins and 60 blocks (a back wall, a lamp, glass, 56 boxes; fog, glow, a rim and a practical light), best of 7,
-  is **0.44–0.55 s on a quiet 16-core desktop** (single thread; about 0.7 s while other builds load the machine). By stage (loaded machine): figure meshes 85 ms, block polygons 50, figure z-buffer 120, floor and sky 90, block shading 65, figure shading 105, glass 40, bloom 50.
-  `tests/test_lit.py` asserts it (below 0.6 s when the machine is quiet, 1 s when it is busy, printing the time either way).
+- **Speed**: a lit 1280×720 frame of 6 mannequins and 60 blocks (a back wall, a lamp, a glass pane, 56 boxes; fog, glow, a rim and a practical light) takes
+  **0.50 s at best and 0.55 to 0.65 s as a rule on the laptop this was built on** (a Ryzen 7 5825U, 8 cores at 2 GHz, best of 14 runs while the studio, a browser and other
+  builds kept 6 to 9 of its 16 threads busy; on one thread the best is 0.59 s and the usual 0.65 to 0.8). With 2 mannequins and the same blocks it takes 0.37 s, with none
+  0.32 s: a mannequin costs about 45 ms (mesh 7, z-buffer 15, shading 13, the rest in what it adds to the pixels), the floor and sky 80, the blocks 150, the glow 45.
+  `tests/test_lit.py` asserts the frame (below 0.6 s when the machine is quiet, 1 s when it is busy) and prints the time either way. A frame in the browser takes about
+  30 ms at that size on the software GL of a headless Firefox, and a few milliseconds on a GPU.
 
 **In the browser** (the same picture, by WebGL2)
 - `lit-gl.js` draws a frame on the GPU: one full-screen pass for the sky and the floor (it writes their depth), the opaque meshes (blocks, characters; per-pixel
   material rows in a texture) into a 4× multisampled RGBA16F target with a second output (character coverage, emissive amount), the glass blended over it, a
   resolve, the outline from the coverage, the bloom (source, two blurs, composite) and the square root to the canvas. It needs WebGL2 with
-  `EXT_color_buffer_float`. `lit-cpu.js` is the same arithmetic in plain loops, at twice the resolution per sample; it is what runs without WebGL (at about 60 000
+  `EXT_color_buffer_float`. A picture is at most 2.4 million pixels and 4096 on a side (a bigger one is drawn smaller and stretched), the dark pools under characters are
+  drawn for the first 12 of them, and a shot's first 8 lights are used. `lit-cpu.js` is the same arithmetic in plain loops, at twice the resolution per sample; it is what runs without WebGL (at about 60 000
   pixels, a bit over half a second, never while playing) and what `tests/test_lit.py` compares Python with. `lit-geom.js`, `lit-shade.js` and `lit-data.js` follow
   `lit_geom.py`, `lit_render.py` and `lit.py` step for step (the figures' triangles agree with Python's to 1e-9).
 - `lit-view.js` keeps the pictures (a signature of the view, look, lights, blocks and characters at the frame: a hover or a selection draws nothing again), and the
@@ -942,7 +949,9 @@ Without a look, colours or lights the animatic is the grey guide of "Mannequin l
   overlays; the floor tone, grid, shadows, blocks and mannequins are walked through on a canvas nothing shows of, to know where they are for picking. The selected
   character's halo is the ring outside its silhouette; ghosts, paths, cones and tags are as before.
 - Measured by hand in headless Firefox (software GL) against `lit_render.py` on the night scene of the tests: mean difference 0.9 of 255 over 640×360
-  (the share of pixels more than 16 levels off 1.3 %, more than 40 levels 0.3 %); the characters alone at 641×363 0.4 (alpha along their edges differs by sample pattern).
+  (the share of pixels more than 16 levels off 1.3 %, more than 40 levels 0.3 %); the characters alone at 641×363 0.4 (alpha along their edges differs by sample pattern);
+  the Composite's whole path (`web/frame-test.html?lit=1`, the layout and the characters in one picture) against `compose.render_frame(look="lit")` on a street of 50 blocks
+  at 960×540: 0.7. The edges differ because the GPU's multisampling and the CPU's 2×2 samples are laid out differently; colors, light, fog, glow and glass agree.
   Drawing and reading it back takes about 30 ms a frame at that size in software GL.
 
 **Tests**: `tests/test_lit.py`: the data and its checks, the studio and tool routes, cut overrides, the previs digest, each ingredient of the picture (colours, lights,

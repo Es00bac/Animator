@@ -9,6 +9,7 @@
     context, and it is the same arithmetic as lit-cpu.js (its measured difference from Python is in docs/design.md)."""
 
 import base64
+import concurrent.futures
 import json
 import math
 import os
@@ -749,6 +750,19 @@ class RenderTest(unittest.TestCase):
         head = figure_box(shot, 0)
         self.assertTrue(inside(moved(a, b, 3), (head[0], head[1], head[2], head[1] + (head[3] - head[1]) // 4)))   # in the head
         self.assertTrue(inside(moved(b, c, 3), (head[0], head[1], head[2], head[1] + (head[3] - head[1]) // 4)))
+
+    def test_the_picture_is_the_same_on_one_thread_and_on_several(self):
+        shot = night(160, 90)                                              # (every ingredient: figures, glass, glow, fog, a held block)
+        for scene in (True, False):
+            several = np.asarray(draw(shot, scene=scene))
+            with unittest.mock.patch.object(lit_render, "THREADS", False):
+                one = np.asarray(draw(shot, scene=scene))
+            self.assertTrue((several == one).all(), scene)
+        # and renders on several threads at once do not trouble one another
+        want = np.asarray(draw(shot))
+        with concurrent.futures.ThreadPoolExecutor(4) as ex:
+            got = list(ex.map(lambda _: np.asarray(draw(shot)), range(6)))
+        self.assertTrue(all((g == want).all() for g in got))
 
     def test_a_character_is_outlined_on_the_inside_of_its_silhouette(self):
         shot = stage(cast=[person(0, "Mara", 0, 2.5, 0, {**RED, "body": "#e8e8e8"})])

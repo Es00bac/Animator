@@ -16,8 +16,12 @@ How it is made (so that a 1280 x 720 frame of six characters and sixty blocks ta
     per pixel (the floor and the sky at half the resolution); the hard-edged steps (rim, highlights) per sample.
   * Arrays are worked on in chunks that stay in the processor's cache, and what a pixel needs of its face is fetched with one row
     of a table, not a dozen lookups: together that is several times faster than the plain way.
+  * What does not depend on the rest runs on threads (numpy and Pillow let go of the interpreter lock in their loops): the floor and the sky
+    and the characters' z-buffer while the blocks are painted, the characters' shading while the blocks are shaded. The same picture comes
+    out whether it is done on one thread or on several (THREADS); on a machine with free cores that is a fifth of the time.
 """
 
+import concurrent.futures
 import math
 
 import numpy as np
@@ -75,7 +79,11 @@ def _dot3(a, b):
 
 
 def _rows(table, idx):
-    """Rows of a table for many indices, as (columns, K) contiguous arrays: one take instead of a lookup per column."""
+    """Rows of a table for many indices, as (columns, K) contiguous arrays: one take instead of a lookup per column. When there are many
+    more lookups than rows the table is turned on its side first, and each column is gathered along its own row (several times faster than
+    taking whole rows and turning the answer over)."""
+    if len(idx) >= len(table):
+        return np.take(np.ascontiguousarray(table.T), idx, axis=1)
     return np.take(table, idx, axis=0).T.copy()
 
 
@@ -823,9 +831,9 @@ def _raster(zb, ib, u, v, iz, ylo, yhi, W, budget=1 << 19):
         r0 = r1
 
 
-def _figure_samples(sc, figures, blocks, faces, ids2):
-    """Rasterize the characters into a z-buffer at SS x the resolution. Returns the visible samples (those no block is in front of)
-    and what shading needs of them, or None when nothing shows."""
+def _figure_raster(sc, figures):
+    """Rasterize the characters into a z-buffer at SS x the resolution (they do not look at the blocks: that is _figure_cull). Returns the
+    visible samples and what shading needs of them, or None when nothing shows."""
     cam, ss = sc.cam, SS
     w, h = sc.w, sc.h
     tri, nrm, sph, mat, tabs = [], [], [], [], []
@@ -884,20 +892,32 @@ def _figure_samples(sc, figures, blocks, faces, ids2):
     sx, sy = col + ox, row + oy
     flat = sy * (w * ss) + sx
     rays = sc.rays_xy(*(a.astype(np.float32) for a in (((sx + 0.5) / ss - cam.cx) / cam.focal, -((sy + 0.5) / ss - cam.cy) / cam.focal)))
-    sel = np.arange(len(t))
-    if len(faces.kind):
-        bid = ids2.reshape(-1)[flat]
-        hit = np.flatnonzero(bid >= 0)
-        if len(hit):
-            zb2, _ = _block_hits(sc, blocks, faces, bid[hit], tuple(a[hit] for a in rays))
-            ok = np.ones(len(t), bool)
-            ok[hit[zb2 < z[hit] * np.float32(1.0 - 1e-5)]] = False
-            sel = np.flatnonzero(ok)
-            if not len(sel):
-                return None
     per_tri = np.concatenate([nrm.reshape(len(nrm), 9), mat[:, None]], axis=1).astype(np.float32)
-    return {"t": t[sel], "q": q[:, sel], "z": z[sel], "flat": flat[sel], "rflat": vis[sel], "region": (x0, y0, x1, y1),
-            "rays": tuple(a[sel] for a in rays), "tri": per_tri, "sph": sph.reshape(len(sph), 9).astype(np.float32), "table": table}
+    return {"t": t, "q": q, "z": z, "flat": flat, "rflat": vis, "region": (x0, y0, x1, y1), "rays": rays, "tri": per_tri,
+            "sph": sph.reshape(len(sph), 9).astype(np.float32), "table": table}
+
+
+def _figure_cull(sc, s, blocks, faces, ids2):
+    """The samples of _figure_raster that no block is in front of (None when none is left)."""
+    if s is None or not len(faces.kind):
+        return s
+    z, flat, rays = s["z"], s["flat"], s["rays"]
+    bid = ids2.reshape(-1)[flat]
+    hit = np.flatnonzero(bid >= 0)
+    if not len(hit):
+        return s
+    zb2, _ = _block_hits(sc, blocks, faces, bid[hit], tuple(a[hit] for a in rays))
+    ok = np.ones(len(z), bool)
+    ok[hit[zb2 < z[hit] * np.float32(1.0 - 1e-5)]] = False
+    sel = np.flatnonzero(ok)
+    if not len(sel):
+        return None
+    return {**s, "t": s["t"][sel], "q": s["q"][:, sel], "z": z[sel], "flat": flat[sel], "rflat": s["rflat"][sel], "rays": tuple(a[sel] for a in rays)}
+
+
+def _figure_samples(sc, figures, blocks, faces, ids2):
+    """The characters' visible samples: _figure_raster, without the ones a block is in front of."""
+    return _figure_cull(sc, _figure_raster(sc, figures), blocks, faces, ids2)
 
 
 def _paint_figures(sc, s, ss=SS):
@@ -907,18 +927,24 @@ def _paint_figures(sc, s, ss=SS):
     H2, W2 = (y1 - y0) * ss, (x1 - x0) * ss
     col = np.zeros((4, H2 * W2), np.float32)
     t_all = s["t"]
+    tri_t = np.ascontiguousarray(s["tri"].T)                          # (10, T): the 3 corner normals (9) and the material row's index, a row each
     for lo in range(0, len(t_all), CH):
         sl = slice(lo, lo + CH)
         t, q, z = t_all[sl], s["q"][:, sl], s["z"][sl]
         rx, ry, rz, rn = (a[sl] for a in s["rays"])
-        r = np.take(s["tri"], t, axis=0)                              # (K, 10): the 3 normals and the material row's index
-        N = np.einsum("vk,kvc->ck", q, r[:, :9].reshape(-1, 3, 3)).astype(np.float32)
+        r = np.take(tri_t, t, axis=1)                                 # (10, K)
+        N = np.empty((3, len(t)), np.float32)
+        for c in range(3):                                            # the normal at the sample: the corners' by the barycentric weights
+            N[c] = q[0] * r[c] + q[1] * r[3 + c] + q[2] * r[6 + c]
         N /= np.maximum(np.sqrt((N * N).sum(axis=0)), np.float32(1e-9))
-        rows = _rows(s["table"], r[:, 9].astype(np.int32))
+        rows = _rows(s["table"], r[9].astype(np.int32))
         A, sp = rows[0:3].copy(), rows[4].copy()
         head = np.flatnonzero(rows[5] > 0.5)
         if len(head):
-            sv = np.einsum("vk,kvc->ck", q[:, head], np.take(s["sph"], t[head], axis=0).reshape(-1, 3, 3)).astype(np.float32)
+            sph = _rows(s["sph"], t[head])                            # (9, heads): the sphere direction of the corners
+            sv = np.empty((3, len(head)), np.float32)
+            for c in range(3):
+                sv[c] = q[0, head] * sph[c] + q[1, head] * sph[3 + c] + q[2, head] * sph[6 + c]
             sv /= np.maximum(np.sqrt((sv * sv).sum(axis=0)), np.float32(1e-9))
             A[:, head], sp[head] = head_paint(A[:, head], sp[head], sv, rows[:, head])
         P = np.stack([np.float32(sc.E[0]) + rx * z, np.float32(sc.E[1]) + ry * z, np.float32(sc.E[2]) + rz * z])
@@ -982,6 +1008,33 @@ def _bloom(rgb, emissive, amount):
 
 
 # The render --------------------------------------------------------------------------------------------------------------
+_POOL = None
+
+
+THREADS = True     # False: a render does everything on its own thread (to measure what the threads give)
+
+
+def _pool():
+    """Threads for what a render can do while it does something else (numpy lets go of the interpreter lock in its loops)."""
+    global _POOL
+    if _POOL is None:
+        _POOL = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="lit")
+    return _POOL
+
+
+class _Done:
+    def __init__(self, value):
+        self.value = value
+
+    def result(self):
+        return self.value
+
+
+def _later(fn, *args):
+    """fn(*args) on another thread: an object whose result() waits for it."""
+    return _pool().submit(fn, *args) if THREADS else _Done(fn(*args))
+
+
 STAGES = None      # a dict: render() adds how long each of its stages took (seconds), for measuring
 _LAP = [0.0]
 
@@ -1025,14 +1078,18 @@ def render(shot, f, size, cast_ids=None, scene=True, window=None, camera=None, m
     figures = [lit_geom.Figure(c, f, cast.index(c), (mouths or {}).get(c["id"]) if mouths is not None else _mouth(shot, c, f),
                                bool((eyes or {}).get(c["id"]) if eyes is not None else _blink(c, f))) for c in chosen]
     _lap("setup + figure meshes")
+    # the floor and the sky need nothing of the blocks or the characters' pixels: they are worked out while those are painted
+    bg_job = _later(background, sc, figures) if scene else None
+    fig_job = _later(_figure_raster, sc, figures) if figures else None   # (and so is the characters' z-buffer)
     faces = Faces()
     ids2 = _painter(sc, solid, faces) if solid else np.full((h * SS, w * SS), -1, np.int32)
     faces.finish(sc.E)
     _lap("block polygons")
     # the characters: samples in the z-buffer; the ones a block is in front of are taken out
-    samples = _figure_samples(sc, figures, solid, faces, ids2) if figures else None
+    samples = _figure_cull(sc, fig_job.result(), solid, faces, ids2) if figures else None
     if samples is not None:
         ids2.reshape(-1)[samples["flat"]] = -2
+    paint_job = _later(_paint_figures, sc, samples) if samples is not None else None   # (the characters are shaded while the blocks are)
     _lap("figure z-buffer")
     ent = Entries(ids2)
     _lap("entries")
@@ -1041,8 +1098,8 @@ def render(shot, f, size, cast_ids=None, scene=True, window=None, camera=None, m
     emap = np.zeros(h * w, np.float32) if (scene and sc.look["bloom"] > 0) else None
     base_cover = None
     if scene:
-        bgimg = background(sc, figures)
-        _lap("floor + sky")
+        bgimg = bg_job.result()
+        _lap("floor + sky (what is left to wait for)")
         _paint_base(sc, solid, faces, ent, acc, zmap, emap, bgimg)
         _lap("blocks shading")
     else:   # a stand-in over a painted background: of the set only what the characters hold is drawn
@@ -1059,7 +1116,7 @@ def render(shot, f, size, cast_ids=None, scene=True, window=None, camera=None, m
     cov_f = np.zeros((h, w), np.float32)
     zfig = None
     if samples is not None:
-        (x0, y0, x1, y1), col, cov, zs = _paint_figures(sc, samples)
+        (x0, y0, x1, y1), col, cov, zs = paint_job.result()
         rgb[:, y0:y1, x0:x1] += col
         cov_f[y0:y1, x0:x1] = cov
         if scene and glass:
