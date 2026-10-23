@@ -270,66 +270,28 @@ def carry_matrix(shot: dict, member: dict, d: float, f: float):
     return _T(cx1, cy1) @ np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]], float) @ _T(-cx0, -cy0)
 
 
-def face_matrix(shot: dict, member: dict, part: str, d: float, f: float):
-    """Similarity (3x3, shot-frame pixels) that carries a face part (rig.FACE_PARTS: eyes, mouth) drawn for frame d to frame f
-    by the rig's head alone: from the part's face frame at d onto its face frame at f (rig.face_similarity: the anchor on the
-    head, the pixels per meter there and the head's roll). None when the part is behind the camera at d or f. This is the
-    head layer's absence: with a head (or whole-figure) layer the part is glued to the drawing that shows (face_glue)."""
+def face_stand(shot: dict, member: dict, layer: dict, base, bframes, on, f: float, animatic: bool = False, cache=None):
+    """What a face layer's drawing, cut from the base drawing of frame `on` (None for one that says nothing of it), does at frame f.
+    A mouth or eyes drawing is a region edit of its base drawing (the head layer's, else the whole figure's): its picture is in that
+    drawing's pixels and has its placement, so it is shown on that drawing only and moves exactly as that drawing does. None when it
+    is not shown: no base drawing shows, the one that shows is not the one it was cut from, in the animatic a mannequin stands in for
+    that drawing (held too far from the rig, `_stale`), or the face points away from the lens in it. Else (hf, carry, clip): the
+    frame of the base drawing that shows, the 3x3 matrix that carries it from there to f when its layer carries (the identity
+    otherwise), and the base layer the part is cut to (None when it is hidden). bframes: the sorted frames of the base layer that
+    have pixels."""
     W, H = int(shot.get("width", 1920)), int(shot.get("height", 1080))
-    a, b = rig.face_at(shot, member, part, d, W, H), rig.face_at(shot, member, part, f, W, H)
-    if a is None or b is None:
+    if base is None:
         return None
-    return np.array(rig.face_similarity(a["frame"], b["frame"]), float)
-
-
-def face_glue(shot: dict, member: dict, part: str, base, on, hf, d: float, f: float):
-    """Where a face part's drawing goes at frame f, as a similarity (3x3, shot-frame pixels) from where it was drawn: glued to the
-    base drawing (the head layer's, else the whole figure's) that shows, not to the rig's head. With
-        h(x) the frame of the base drawing shown at x (`hf` is h(f); `on` is h(d), the drawing the part was drawn on),
-        C(h -> x) the transform that drawing gets at x (carry_matrix when the base layer carries, else the identity),
-        FS the rig's face similarity (rig.face_similarity) between the face frames of two frames,
-    M(f) = C(h(f) -> f) . FS(face(h(d)) -> face(h(f))) . C(h(d) -> d)^-1.
-    FS is the identity when h(f) = h(d): a head drawing that holds keeps the part where it was drawn on it (moved only as
-    the layer carries it), whatever the rig's head does; a new head drawing takes the part to its face. With no base drawing
-    (None for `hf`, or for `on`) the rig's head stands in for it: h(f) = f, h(d) = d. None when the part is behind the camera at
-    either of the two head frames."""
-    W, H = int(shot.get("width", 1920)), int(shot.get("height", 1080))
-    ho, hx = d if on is None else on, f if hf is None else hf
-    carries = base is not None and bool(base.get("carry"))
-
-    def carried(h, x):
-        if not carries or h == x:
-            return np.eye(3)
-        C = carry_matrix(shot, member, h, x)
-        return np.eye(3) if C is None else C
-    FS = np.eye(3)
-    if ho != hx:
-        a, b = rig.face_at(shot, member, part, ho, W, H), rig.face_at(shot, member, part, hx, W, H)
-        if a is None or b is None:
-            return None
-        FS = np.array(rig.face_similarity(a["frame"], b["frame"]), float)
-    return carried(hx, f) @ FS @ np.linalg.inv(carried(ho, d))
-
-
-def face_stand(shot: dict, member: dict, layer: dict, base, bframes, d: float, on, f: float, animatic: bool = False, cache=None):
-    """What a face layer's drawing (made for frame d, on the base drawing of frame `on`, else the one that shows at d) does at frame f: None when the face is
-    turned away from the lens (not seen on the base drawing that shows, or on the rig's head where none does); else
-    (hf, matrix, clip): the frame of the base drawing that shows, the face_glue matrix, and the base layer the part is clipped to
-    (None when no drawing of it shows, it is hidden, or in the animatic, where the mannequin stands in for a base drawing that
-    is too far from the rig). bframes: the sorted frames of the base layer that have pixels."""
-    W, H = int(shot.get("width", 1920)), int(shot.get("height", 1080))
-    hf = None if base is None else timing.exposure(bframes, f, base.get("cycle"))
-    if on is None and base is not None:
-        on = timing.exposure(bframes, d, base.get("cycle"))   # a drawing that does not say what it was drawn on: what shows at d
-    if hf is not None and animatic and hf != f and base.get("cast_id") and _stale(shot, base, hf, f, cache):
-        hf = None   # the animatic shows the mannequin there, and the part follows the mannequin
-    v = rig.face_at(shot, member, layer["part"], f if hf is None else hf, W, H)
+    hf = timing.exposure(bframes, f, base.get("cycle"))
+    if hf is None or on is None or hf != on:
+        return None
+    if animatic and hf != f and base.get("cast_id") and _stale(shot, base, hf, f, cache):
+        return None
+    v = rig.face_at(shot, member, layer["part"], hf, W, H)
     if v is None or v["seen"] < rig.FACE_SEEN:
         return None
-    M = face_glue(shot, member, layer["part"], base, on, hf, d, f)
-    if M is None:
-        return None
-    return hf, M, (base if hf is not None and base.get("visible", True) else None)
+    C = carry_matrix(shot, member, hf, f) if base.get("carry") and hf != f else None
+    return hf, np.eye(3) if C is None else C, (base if base.get("visible", True) else None)
 
 
 def block_grid(shot: dict, objects: list, f: float, ow: int, oh: int, grow: float = 0.0, window=None):
@@ -449,9 +411,9 @@ def job_placement(job: dict, W: int = 1920, H: int = 1080):
 
 
 def _candidates(store, shot, layer_id: str, cache):
-    """{frame: (blob, placement, job id, (made_for, on) or None)} of the drawings of a cel layer waiting for review (the newest job wins
-    a frame): what render_frame(candidates=True) shows in place of the layer's own. The last is what a new mouth or eyes drawing says it
-    was made for and drawn on (face_notes); None for any other, which is what the approved drawing at its frame says."""
+    """{frame: (blob, placement, job id, face or None)} of the drawings of a cel layer waiting for review (the newest job wins a frame):
+    what render_frame(candidates=True) shows in place of the layer's own. The last is what a new mouth or eyes drawing says it shows and
+    which base drawing it is cut from (its job's `face`); None for any other, which is what the approved drawing at its frame says."""
     key = ("candidates", shot.get("id"), layer_id)
     if cache is not None and key in cache:
         return cache[key]
@@ -461,25 +423,18 @@ def _candidates(store, shot, layer_id: str, cache):
     for j in jobs:
         blob = (j.get("result") or {}).get("blob")
         if j.get("type") in ("key", "inbetween", "edit") and j.get("frame") is not None and blob and store.has_blob(blob):
-            face = (j.get("frozen") or {}).get("face")
-            on = (face or {}).get("on")
-            out[int(j["frame"])] = (blob, job_placement(j, W, H), j["id"], (int(j["frame"]), None if on is None else int(on)) if face else None)
+            out[int(j["frame"])] = (blob, job_placement(j, W, H), j["id"], (j.get("frozen") or {}).get("face"))
     if cache is not None:
         cache[key] = out
     return out
 
 
 def _face_notes(store, shot_id: str, layer_id: str, cache):
-    """{frame: (made_for, on)} for the drawings of a face layer: the frame each picture was drawn for (a mouth shape drawn once and
-    used again shows a picture made for another frame) and the frame of the base drawing it was drawn on (None when not said)."""
+    """{frame: face} for the drawings of a face layer that have pixels: what each says it shows and the base drawing it is cut from."""
     key = ("face_notes", shot_id, layer_id)
     if cache is not None and key in cache:
         return cache[key]
-    out = {}
-    for d in store.list("drawings", shot_id=shot_id, layer_id=layer_id):
-        if d.get("blob"):
-            on = (d.get("face") or {}).get("on")
-            out[int(d["frame"])] = (int(d["frame"]) if d.get("made_for") is None else int(d["made_for"]), None if on is None else int(on))
+    out = {int(d["frame"]): d.get("face") for d in store.list("drawings", shot_id=shot_id, layer_id=layer_id) if d.get("blob")}
     if cache is not None:
         cache[key] = out
     return out
@@ -579,23 +534,28 @@ def _source(store, shot, layer, f, mode, scale, cache, candidates=False, marks=N
             frames = sorted(set(frames) | set(cand))
             blobs = {**blobs, **{n: (b, p) for n, (b, p, _j, _f) in cand.items()}}
         shown = timing.exposure(frames, f, layer.get("cycle"))
-        if layer.get("part") in FACE_PARTS and layer.get("cast_id"):   # eyes or mouth laid on the head (never a stand-in)
+        if layer.get("part") in FACE_PARTS and layer.get("cast_id"):   # eyes or mouth cut from the head (never a stand-in)
             member = next((c for c in shot.get("cast") or [] if c["id"] == layer["cast_id"]), None)
             if member is None or shown is None:
                 return None                      # nothing drawn
             base = faces.base_layer(shot, layer)
-            bframes = _drawings(store, shot.get("id"), base["id"], cache)[0] if base is not None else []
-            made, on = (cand[shown][3] if cand and shown in cand and cand[shown][3] else
-                        _face_notes(store, shot.get("id"), layer["id"], cache).get(shown, (shown, None)))
+            bframes, bblobs = _drawings(store, shot.get("id"), base["id"], cache) if base is not None else ([], {})
+            bcand = _candidates(store, shot, base["id"], cache) if candidates and base is not None else None
+            if bcand:   # (a head drawing waiting for review shows where it will, and the parts are cut from the one that shows)
+                bframes = sorted(set(bframes) | set(bcand))
+                bblobs = {**bblobs, **{n: (b, p) for n, (b, p, _j, _f) in bcand.items()}}
+            face = (cand[shown][3] if cand and shown in cand and cand[shown][3] else
+                    _face_notes(store, shot.get("id"), layer["id"], cache).get(shown)) or {}
             if cand and shown in cand and marks is not None:
                 marks[layer["id"]] = cand[shown][2]
-            glued = face_stand(shot, member, layer, base, bframes, made, on, f, animatic, cache)
+            glued = face_stand(shot, member, layer, base, bframes, face.get("on") if face.get("cut") else None, f, animatic, cache)
             if glued is None:
-                return None                      # the face is turned away from the lens
-            blob, rect = blobs[shown]
+                return None                      # not on the drawing it was cut from, or the face is turned away from the lens
+            blob, own = blobs[shown]
+            rect = bblobs[glued[0]][1] or own    # its picture is in the pixels of the base drawing, and goes where that drawing goes
             img = _blob_image(store, blob)
             src = placed(img, rect) if rect else plain(img)
-            if src and rect:                     # glued to the base drawing that shows, and cut to its outline
+            if src and rect:                     # carried as the base drawing is, and cut to its outline
                 src = (*src, glued[1], glued[2])
             return src
         if shown is not None and animatic and shown != f and layer.get("cast_id") and \

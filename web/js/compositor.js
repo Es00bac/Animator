@@ -378,30 +378,33 @@ export function createCompositor(options = {}) {
     return src;
   }
 
-  // A mouth or eyes drawing (docs/design.md "Face layers"): a patch glued to the base drawing that shows (the head layer's, else the whole
-  // figure's), not to the rig's head: it stays where it was drawn on that drawing while the drawing holds, and goes to the face of the next
-  // one (compositor-plate.js faceStand / faceGlue, compose.face_stand / face_glue). It is cut to that drawing's outline (src.clipBase,
-  // see clipOf). Hidden while the face points away from the lens, and never replaced by a stand-in (the layers under it show the mannequin).
+  // A mouth or eyes drawing (docs/design.md "Face layers"): a region edit of the base drawing it is cut from (the head layer's, else the whole
+  // figure's). Its picture is in that drawing's pixels, so it is shown on that drawing only (face.on), where that drawing goes (its placement,
+  // carried as its layer carries it) and cut to its outline (src.clipBase, see clipOf): compositor-plate.js faceStand, compose.face_stand.
+  // Hidden while the face points away from the lens, and never replaced by a stand-in (the layers under it show the mannequin). A drawing
+  // made before parts were cut from the head drawing (no face.cut) is a patch on a canvas of its own and is not shown.
   function faceSource(env, layer, entry, ef) {
     const rig = env.rig || rigDef();
     const member = (env.shot.cast || []).find((c) => c.id === layer.cast_id);
     if (ef == null || !member || !rig?.face) return null;
     const base = baseLayer(env.shot, layer), baseEntry = base ? env.index.get(base.id) : null;
-    const d = entry.byFrame.get(ef), src = drawingSource(env, layer, d);
+    const d = entry.byFrame.get(ef);
     let stand = null;
     try {
-      stand = faceStand(rig, env.shot, member, layer, base, baseEntry ? baseEntry.frames : [], d.made_for ?? ef, d.face?.on ?? null,
+      stand = faceStand(rig, env.shot, member, base, baseEntry ? baseEntry.frames : [], d.face?.cut ? d.face.on ?? null : null,
         env.f, env.W, env.H, env.mode === 'animatic' && !!env.rig);
     } catch (e) { console.warn('face', layer.id, e); }
     if (!stand) return null;
-    if (src.ready && src.box) {
-      src.carry = stand.matrix;
+    const where = baseEntry?.byFrame.get(stand.hf)?.placement;   // (where the base drawing it is cut from is placed)
+    const src = drawingSource(env, layer, where ? { ...d, placement: where } : d);
+    if (src?.ready && src.box) {
+      if (stand.matrix) src.carry = stand.matrix;
       if (stand.clip) src.clipBase = stand.clip;
     }
     return src;
   }
 
-  // The picture of the base drawing a face part is laid on, placed as it is shown now, on a canvas of the frame's size (compose.render_frame
+  // The picture of the base drawing a face part is cut from, placed as it is shown now, on a canvas of the frame's size (compose.render_frame
   // multiplies the part by its alpha). null when it is not there to cut by.
   function clipOf(env, base) {
     const src = celSource(env, base);

@@ -651,7 +651,7 @@ tool("plan_inbetweens", "In-betweens between two requested key drawings (`start`
 tool("fill_motion", "Time a cel layer from its rig: plan drawings wherever the shown drawing strays more than `bound` "
      "(default 0.03 of figure height) from the rig; in-betweens midpoint first, keys at run ends drawn from neighbours. "
      "Then shot_qa, and review_sequence once drawn. Mouth and eyes layers get a drawing where the shape, blink, expression "
-     "or head drawing changes; one drawn for the same shape is reused (`reused`, no job).",
+     "or head drawing changes; one cut from the same head drawing for the same shape is reused (`reused`, no job).",
      {"shot_id": SHOT, "layer_id": LAYER, "bound": NUM(), "direction": DIRECTION,
       "every": INT("Longest hold while the rig moves (default 2: at least twos)"), "key_every": INT("Extra keys this often in a run (default 0: only at its end)")},
      ["shot_id", "layer_id"], http=("POST", "/api/shots/{shot_id}/layers/{layer_id}/fill"))
@@ -712,8 +712,8 @@ tool("scene_cuts", "Set a scene's edit: [{camera_id, start, end}] scene frames i
      http=("PUT", "/api/scenes/{scene_id}/cuts"))
 tool("depth_order", "Stack cast and set-piece layers by camera depth at `frame` (farthest first).",
      {"shot_id": SHOT, "frame": FRAME}, ["shot_id"], http=("POST", "/api/shots/{shot_id}/depth-order"))
-tool("part_layer", "Split a cast member into cels: a head over the body, then eyes (with brows) and a mouth: small drawings "
-     "laid on the head, the only ones redrawn to talk, blink and emote. Draw the head first; fill_motion plans each layer.",
+tool("part_layer", "Split a cast member into cels: a head over the body, then eyes (with brows) and a mouth: edits of the head "
+     "drawing laid on it, the only ones redrawn to talk, blink and emote. Draw the head first; fill_motion plans each layer.",
      {"shot_id": SHOT, "cast_id": CAST, "part": STR("Default head", enum=["head", "eyes", "mouth"])}, ["shot_id", "cast_id"],
      http=("POST", "/api/shots/{shot_id}/cast/{cast_id}/part-layer"))
 tool("clear_drawings", "Remove drawings from a cel layer (all, `frames`, except `keep`) after re-animating it.",

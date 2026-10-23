@@ -6,6 +6,10 @@ scaled to the crop, aligned to the drawing and pasted in under a feathered copy 
 than the feather reaches is copied from the drawing byte for byte (`composite`). Two fixes need no model at all and use the same
 paste: recolouring the part from the character's sheet (`match_colors`) and taking the part from another drawing (`take`).
 
+A face part (a mouth or eyes drawing, docs/design.md "Face layers") is the same edit with a mark the studio makes itself, from the rig:
+what is kept of the model's answer is only the picture under the feathered mark (`cutout`), which is laid over the drawing it was made
+from instead of replacing it.
+
 Everything here is numpy and Pillow; masks are "L" images the size of the drawing (255 inside the mark).
 """
 
@@ -21,6 +25,8 @@ MARGIN = 0.45            # context cut around the mark, as a fraction of its lar
 MIN_CROP = 0.22          # the crop is at least this fraction of the drawing's larger side (a hand alone says too little)
 FEATHER = 0.006          # the soft edge's sigma, as a fraction of the crop's larger side
 SIGMA_MIN, SIGMA_MAX = 1.5, 6.0
+FACE_FEATHER, FACE_SIGMA_MAX = 0.016, 12.0   # a face part's mark is generous (its features are well inside it): its edge can be as soft as
+                                              # the model's drift needs, so that a shade a little off does not end in a line
 LINE_LUMA = 0.30         # darker than this (0..1) is line art, which a recolouring leaves alone
 OUTLINE = (255, 0, 255)  # the colour the region is outlined in on the whole drawing the model is shown
 
@@ -129,9 +135,9 @@ def outlined(img: Image.Image, mask: Image.Image, color=OUTLINE, width: int = 3,
 
 
 # ---- The soft edge ------------------------------------------------------------------------------------------------------------
-def sigma_for(window) -> float:
+def sigma_for(window, feather: float = FEATHER, top: float = SIGMA_MAX) -> float:
     """The feather's sigma (pixels of the drawing) for a crop window: a small fraction of the crop, never a smear and never a seam."""
-    return float(min(SIGMA_MAX, max(SIGMA_MIN, FEATHER * max(window[2], window[3]))))
+    return float(min(top, max(SIGMA_MIN, feather * max(window[2], window[3]))))
 
 
 def radius(sigma: float) -> int:
@@ -195,6 +201,27 @@ def composite(base: Image.Image, new: Image.Image, mask: Image.Image, sigma: flo
     keep = (wb <= 0) | ((a <= 1e-6) & (ab <= 1e-6))   # untouched, or nothing there before and nothing after: the base's own bytes
     out = B.copy()
     out[sub] = np.where(keep, B[sub], res)
+    return Image.fromarray(out, "RGBA"), band
+
+
+def cutout(new: Image.Image, mask: Image.Image, sigma: float, valid: np.ndarray | None = None):
+    """Only the part of `new` (the size of the drawing it was made for) under the feathered mark: the picture a face part is
+    (docs/design.md "Face layers"). Its pixels are `new`'s, its alpha is `new`'s alpha times the feather's weight (times `valid`,
+    where `new` has pixels at all), and it is transparent from `radius(sigma)` pixels outside the mark on. Laid over the drawing the
+    mark was made on it gives what `composite` gives (where `new` is opaque): the drawing's own pixels outside the feather, byte for
+    byte, and inside it `new`. Returns (image, band): `band` is [x0, y0, x1, y1) around every pixel that is not transparent (None
+    for an empty mark)."""
+    N = np.asarray(new.convert("RGBA")).copy()
+    w, band = weights(mask, sigma)
+    out = np.zeros_like(N)
+    if band is not None:
+        x0, y0, x1, y1 = band
+        sub = (slice(y0, y1), slice(x0, x1))
+        k = w[sub] if valid is None else w[sub] * valid[sub]
+        piece = N[sub].copy()
+        piece[..., 3] = np.clip(np.rint(piece[..., 3] * k), 0, 255).astype(np.uint8)
+        piece[piece[..., 3] == 0] = 0   # (nothing is stored under a transparent pixel)
+        out[sub] = piece
     return Image.fromarray(out, "RGBA"), band
 
 

@@ -20,7 +20,7 @@ import { loadRig } from '/js/rig3d.js';
 
 const q = new URLSearchParams(location.search);
 const get = async (path) => (await fetch(path)).json();
-const rig = await loadRig({ get });   // (a mouth or eyes cel is placed by the head's face frame, which needs the rig, as in the Composite tab)
+const rig = await loadRig({ get });   // (a mouth or eyes cel is hidden while its head drawing's face points away, which needs the rig, as in the Composite tab)
 const shot = await get(`/api/shots/${q.get('shot')}`);
 const drawings = await get(`/api/shots/${shot.id}/drawings`);
 const w = Number(q.get('w')) || shot.width, h = Math.round((w * shot.height) / shot.width);

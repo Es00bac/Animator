@@ -460,15 +460,14 @@ def _cast(shot, cast_ids):
 
 
 def render_pose_guide(shot: dict, f: float, size=(1536, 1024), cast_ids=None, onion=(), others="hide",
-                      window=None, occlude: bool = True, shut: bool | None = None) -> Image.Image:
+                      window=None, occlude: bool = True) -> Image.Image:
     """The pose guide image for frame f from the staging camera (RGB, no text).
 
     cast_ids: cast members drawn solid (None = all). onion: other frames whose poses of those members are
     drawn first as faint desaturated ghosts. others: "ghost" draws unselected members as faint gray,
     "hide" omits them. window: the part of the shot frame to show ([x, y, w, h] frame pixels, see framing.py);
     by default the whole frame plus overscan. occlude=False draws the figures whole, in front of the layout blocks
-    (the guide for a cut-out drawing: set pieces are composited over it separately). shut: True or False puts the eyes of
-    the figures drawn solid shut or open whatever their `blinks` say (an eyes drawing asks for the state it is to show).
+    (the guide for a cut-out drawing: set pieces are composited over it separately).
     """
     chosen, rest = _cast(shot, cast_ids)
     cam = _camera(shot, f, size, window)
@@ -478,7 +477,7 @@ def render_pose_guide(shot: dict, f: float, size=(1536, 1024), cast_ids=None, on
     for of in onion or ():
         if of != f:
             figures += [guide_mesh.Figure(c, of, cam, "onion") for c in chosen]
-    figures += [guide_mesh.Figure(c, f, cam, mouth=_mouth(shot, c, f), eyes=_eyes(c, f, shut)) for c in chosen]
+    figures += [guide_mesh.Figure(c, f, cam, mouth=_mouth(shot, c, f), eyes=_eyes(c, f)) for c in chosen]
     return _render(shot, f, size, figures, floor=True, blocks=True, cam=cam, occlude=occlude)
 
 
@@ -489,12 +488,11 @@ def _mouth(shot: dict, member: dict, f: float):
     return audio.mouth_at(shot, member.get("id"), f)
 
 
-def _eyes(member: dict, f: float, shut: bool | None = None):
-    """"blink" while a cast member's eyes are shut at frame f (their `blinks`, docs/design.md "Face layers"; `shut` decides
-    instead when it is given), else None."""
+def _eyes(member: dict, f: float):
+    """"blink" while a cast member's eyes are shut at frame f (their `blinks`, docs/design.md "Face layers"), else None."""
     from . import faces
 
-    return "blink" if (faces.blinking(member, f) if shut is None else shut) else None
+    return "blink" if faces.blinking(member, f) else None
 
 
 LABEL_JOINTS = (("l_hand", "LEFT HAND", (40, 100, 215)), ("r_hand", "RIGHT HAND", (215, 55, 45)),
@@ -611,42 +609,6 @@ def render_pose_labeled(shot: dict, f: float, member: dict, size, window=None, m
         d.rectangle([6, y, 6 + fs, y + fs], fill=col)
         d.text((12 + fs, y - 1), text, fill=(20, 20, 20), font=small)
         y += fs + 6
-    return img
-
-
-FACE_AREA_COLOR = (214, 36, 150)
-FACE_AREA_NAME = {"mouth": "MOUTH AREA", "eyes": "EYES AND BROWS AREA"}
-
-
-def render_face_area(shot: dict, f: float, member: dict, part: str, size, window, base=None) -> Image.Image:
-    """The pose guide close-up of a face part's window with the patch the part's drawing covers outlined by a dashed line and
-    named, for reading only: the drawing is laid over the head drawing exactly there, at that size and tilt. base: that
-    close-up, when the caller has rendered it already."""
-    from PIL import ImageDraw
-    from . import vector
-
-    img = (base if base is not None else render_pose_guide(shot, f, size=size, cast_ids=[member["id"]], window=window,
-                                                         occlude=False)).convert("RGB")
-    cam = _camera(shot, f, size, window)
-    world = rig.solve(rig.evaluate(member.get("keys") or [], f), member.get("body"))
-    pts = [cam.project(c) for c in rig.face_geometry(world, member.get("body"), part)["corners"]]
-    if any(p is None for p in pts):
-        return img
-    quad = [(p[0], p[1]) for p in pts]
-    d = ImageDraw.Draw(img)
-    width = max(3, round(size[0] / 300))
-    for a, b in zip(quad, quad[1:] + quad[:1]):   # dashed: 14-pixel dashes with 9-pixel gaps (scaled with the canvas)
-        length = math.dist(a, b)
-        dash, gap = 14 * size[0] / 1024, 9 * size[0] / 1024
-        t = 0.0
-        while t < length:
-            u, v = t / length, min(length, t + dash) / length
-            d.line([(a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u), (a[0] + (b[0] - a[0]) * v, a[1] + (b[1] - a[1]) * v)],
-                   fill=FACE_AREA_COLOR, width=width)
-            t += dash + gap
-    font = vector._font(max(16, round(size[0] / 40)))
-    x, y = min(p[0] for p in quad), min(p[1] for p in quad) - getattr(font, "size", 16) * 1.4
-    d.text((max(4, x), max(4, y)), FACE_AREA_NAME[part], fill=FACE_AREA_COLOR, font=font)
     return img
 
 

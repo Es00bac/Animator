@@ -1099,68 +1099,112 @@ def screen_bounds(shot: dict, member: dict, f: float, W: int, H: int, part: str 
 
 
 # Face parts (docs/design.md "Face layers") ----------------------------------------------------------------------------
-# The eyes (with the brows) and the mouth (with a little skin around it) are small flat patches of the head drawing. A part
-# is glued to the head (or whole-figure) drawing that shows (compose.face_glue): while that drawing holds, the part stays
-# where it was drawn on it; where another shows, a 2D similarity (move, turn, scale: face_similarity) takes it from the
-# part's *face frame* at the frame of the drawing it was drawn on to its face frame at the frame of the one that shows. A
-# flat drawing cannot follow a head turning: it serves while the head drawing under it faces within FACE_YAW and FACE_PITCH
-# degrees of the one it was drawn on (face_turned), and the face is hidden while that drawing's face points away from the lens.
-#   face frame = (x, y, ppm, theta): the part's anchor on the head projected to the shot frame (pixels), the pixels per
-#   meter at the anchor, and the angle (radians, clockwise on screen) the head's own up axis makes with the screen's.
-# AGENT-CONTRACT: web/js/rig3d.js faceView/faceBox repeat these steps; change both sides together (tests/test_face_layers.py).
-# Where each part sits on the head ellipsoid, as the box [x0, y0, x1, y1] its drawing covers in the unit-sphere coordinates
-# the mannequin's face is drawn in (guide_mesh EYES and _mouth_mask: x across, + toward the character's left, y up, the
-# face out along z). The box's center is the part's anchor.
-FACE_SPEC = {"eyes": (-0.80, 0.0, 0.80, 0.56), "mouth": (-0.50, -0.72, 0.50, -0.28)}
-FACE_YAW, FACE_PITCH = 15.0, 12.0   # degrees a flat part may be carried away from the attitude it was drawn at
+# The eyes (with the brows) and the mouth are *regions of the head drawing*: a mouth or eyes drawing is the head (or whole-figure)
+# drawing's own pixels inside a generous mask, redrawn by the image model (Studio._freeze_face), and nothing else. The mask is made
+# here, from where the mannequin's face is at the frame of the head drawing, and laid on that drawing through its placement. The
+# image model draws a face with its features at slightly different heights than the mannequin's (anime proportions put the eyes
+# well below it), so the regions are far more generous than the features: the eyes' one band runs from above the brows to below
+# the lower lids across both eyes and a little beyond, the mouth's ellipse from under the nose to above the chin and 1.5 times as
+# wide as the mannequin's resting mouth. A flat drawing cannot follow a head turning, so a part is made for one head drawing and
+# shown on that drawing only; the head layer is drawn again when the head turns past FACE_YAW and FACE_PITCH degrees from the
+# drawing shown (face_turned), and a part is hidden while its head drawing's face points away from the lens (FACE_SEEN).
+# AGENT-CONTRACT: web/js/rig3d.js faceView repeats the yaw, pitch and seen steps; change both sides together (tests/test_face_layers.py).
+# Where each part's region sits on the head ellipsoid, as the box [x0, y0, x1, y1] it covers in the unit-sphere coordinates the
+# mannequin's face is drawn in (guide_mesh EYES and _mouth_mask: x across, y up, the face out along z; the mannequin's eyes are at
+# (+-0.33, 0.14), its resting mouth line is 0.48 wide at y = -0.47, its nose tip is near y = -0.15 and its chin near y = -0.8).
+# The eyes' region is the box, the mouth's the ellipse inscribed in it. On a head that is turned, the region also reaches FACE_FLAT of the
+# way from where the mannequin's face is to the head's own center line: the image model draws a turned face less turned than the mannequin's
+# (measured on Mara's real drawings, a 15 degree turn: her mouth 24 and 62 pixels of the 66 the mannequin has it from the head's center
+# toward the way it faces, her eyes 13), so the region is the hull of the one on the mannequin's face and the same moved toward the center.
+FACE_SPEC = {"eyes": (-0.65, -0.40, 0.65, 0.40), "mouth": (-0.36, -0.72, 0.36, -0.28)}
+FACE_SHAPE = {"eyes": "band", "mouth": "ellipse"}
+FACE_EDGE, FACE_ARC = 8, 48         # points along each side of a band, and around an ellipse: the region follows the head's surface
+FACE_FLAT = 1.0                     # how far toward the head's center line the region reaches on a turned head (1: all the way)
+FACE_YAW, FACE_PITCH = 15.0, 12.0   # degrees the head may turn from the drawing shown before the head layer is drawn again
 FACE_SEEN = 0.2                     # a part shows while the cosine of the face's angle to the lens is at least this
-FACE_UP = 0.02                      # meters along the head's up axis whose projection gives the part's roll
-FACE_ROLL_MIN = 0.05                # ...and the share of that length that must remain on screen for the roll to mean anything
+
+
+def face_outline(part: str) -> list:
+    """The outline of a face part's region in the head's unit-sphere coordinates, [(x, y)] clockwise on a face looking at us."""
+    x0, y0, x1, y1 = FACE_SPEC[part]
+    if FACE_SHAPE[part] == "ellipse":
+        cx, cy, ax, ay = (x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) / 2, (y1 - y0) / 2
+        return [(cx + ax * math.cos(2 * math.pi * i / FACE_ARC), cy + ay * math.sin(2 * math.pi * i / FACE_ARC)) for i in range(FACE_ARC)]
+    n = FACE_EDGE
+    return ([(x0 + (x1 - x0) * i / n, y1) for i in range(n)] + [(x1, y1 - (y1 - y0) * i / n) for i in range(n)]
+            + [(x1 - (x1 - x0) * i / n, y0) for i in range(n)] + [(x0, y0 + (y1 - y0) * i / n) for i in range(n)])
 
 
 def face_geometry(world: dict, body: dict | None, part: str) -> dict:
-    """World points of a face part on the head: its anchor, the four corners of its box (a flat patch tangent to the head
-    at the anchor), the head's up axis and the center of the head."""
+    """World points of a face part on the head: the outline of its region laid on the head's surface and the middle of it, the
+    direction the face points, the head's own horizontal axis and the center of the head."""
     (cx, cy, cz), (rx, ry, rz) = head_local(body_shape(body))
     R, hp = world["head"]["rot"], world["head"]["pos"]
     x0, y0, x1, y1 = FACE_SPEC[part]
-    ax, ay = (x0 + x1) / 2, (y0 + y1) / 2
-    az = math.sqrt(max(0.05, 1.0 - ax * ax - ay * ay))
+    mx, my = (x0 + x1) / 2, (y0 + y1) / 2
 
     def at(x, y, z):
         d = _apply(R, [cx + rx * x, cy + ry * y, cz + rz * z])
         return [hp[i] + d[i] for i in range(3)]
-    return {"anchor": at(ax, ay, az), "corners": [at(x0, y0, az), at(x1, y0, az), at(x1, y1, az), at(x0, y1, az)],
-            "up": [R[i][1] for i in range(3)], "facing": [R[i][2] for i in range(3)], "center": at(0.0, 0.0, 0.0)}
+    return {"outline": [at(x, y, math.sqrt(max(0.05, 1.0 - x * x - y * y))) for x, y in face_outline(part)],
+            "mid": at(mx, my, math.sqrt(max(0.05, 1.0 - mx * mx - my * my))), "right": [R[i][0] for i in range(3)],
+            "facing": [R[i][2] for i in range(3)], "center": at(0.0, 0.0, 0.0)}
 
 
-def _turn(a: float) -> float:
-    """An angle in radians turned into -pi <= a < pi."""
-    return (a + math.pi) % (2 * math.pi) - math.pi
+def _hull(points: list) -> list:
+    """The convex hull of 2D points [(x, y)], counter-clockwise (Andrew's monotone chain)."""
+    pts = sorted(set(points))
+    if len(pts) < 3:
+        return pts
+
+    def half(seq):
+        out = []
+        for p in seq:
+            while len(out) >= 2 and (out[-1][0] - out[-2][0]) * (p[1] - out[-2][1]) - (out[-1][1] - out[-2][1]) * (p[0] - out[-2][0]) <= 0:
+                out.pop()
+            out.append(p)
+        return out
+    lower, upper = half(pts), half(pts[::-1])
+    return lower[:-1] + upper[:-1]
+
+
+def _toward_center_line(region: list, cam: dict, g: dict, W: int, H: int) -> list:
+    """A region on a turned head reaches toward the head's center line: the hull of the region and the same moved, along the head's own
+    horizontal axis as the screen sees it, by FACE_FLAT of the way from the middle of the region to the head's center (the head's
+    center projects onto the center line of a face that looks at the lens). A head that faces the lens moves it by nothing."""
+    c0, c1 = project(cam, g["center"], W, H), project(cam, g["mid"], W, H)
+    r = project(cam, [g["center"][i] + 0.05 * g["right"][i] for i in range(3)], W, H)
+    if c0[0] is None or c1[0] is None or r[0] is None:
+        return region
+    ux, uy = r[0] - c0[0], r[1] - c0[1]
+    n = math.hypot(ux, uy)
+    if n < 1e-9:
+        return region
+    ux, uy = ux / n, uy / n
+    d = ((c0[0] - c1[0]) * ux + (c0[1] - c1[1]) * uy) * FACE_FLAT
+    if abs(d) < 1.0:
+        return region
+    return _hull(region + [(x + d * ux, y + d * uy) for x, y in region])
 
 
 def face_view(cam: dict, world: dict, body: dict | None, part: str, W: int, H: int):
-    """A face part as the camera sees it: {"frame": (x, y, ppm, theta), "yaw", "pitch", "seen", "box"} or None when its anchor
-    is behind the camera. yaw and pitch (degrees) are where the face points, measured from the line from the lens to the head
-    (yaw + toward screen right, pitch + up); seen is the cosine of the angle between the face and the lens; box [x0, y0, x1, y1]
-    covers the part's patch on the screen (None when a corner is behind the camera)."""
+    """A face part as the camera sees it: {"yaw", "pitch", "seen", "region", "box"} or None when the head is behind the camera.
+    yaw and pitch (degrees) are where the face points, measured from the line from the lens to the head (yaw + toward screen
+    right, pitch + up); seen is the cosine of the angle between the face and the lens; region is the part's outline on the
+    screen, [(x, y)] in shot-frame pixels (reaching toward the head's center line where the head is turned: FACE_FLAT), and box
+    [x0, y0, x1, y1] its bounds (both None when a point of it is behind the camera)."""
     g = face_geometry(world, body, part)
-    ax, ay, az = project(cam, g["anchor"], W, H)
-    if ax is None:
+    if project(cam, g["center"], W, H)[0] is None:
         return None
-    ppm = pixels_per_meter(cam, az, H)
-    tx, ty, _z = project(cam, [g["anchor"][i] + FACE_UP * g["up"][i] for i in range(3)], W, H)
-    theta = 0.0
-    if tx is not None and math.hypot(tx - ax, ty - ay) > FACE_ROLL_MIN * FACE_UP * ppm:
-        theta = _turn(math.atan2(ty - ay, tx - ax) + math.pi / 2)
     right, up, fwd = camera_basis({"pos": cam["pos"], "target": g["center"], "roll": cam.get("roll", 0)})
     n = g["facing"]
     x, y, z = (sum(n[i] * v[i] for i in range(3)) for v in (right, up, fwd))
-    pts = [project(cam, c, W, H) for c in g["corners"]]
-    box = None if any(p[0] is None for p in pts) else [min(p[0] for p in pts), min(p[1] for p in pts),
-                                                        max(p[0] for p in pts), max(p[1] for p in pts)]
-    return {"frame": (ax, ay, ppm, theta), "yaw": math.degrees(math.atan2(x, -z)),
-            "pitch": math.degrees(math.atan2(y, math.hypot(x, z))), "seen": -z, "box": box}
+    pts = [project(cam, c, W, H) for c in g["outline"]]
+    region = None if any(p[0] is None for p in pts) else _toward_center_line([(p[0], p[1]) for p in pts], cam, g, W, H)
+    box = None if region is None else [min(p[0] for p in region), min(p[1] for p in region),
+                                       max(p[0] for p in region), max(p[1] for p in region)]
+    return {"yaw": math.degrees(math.atan2(x, -z)), "pitch": math.degrees(math.atan2(y, math.hypot(x, z))), "seen": -z,
+            "region": region, "box": box}
 
 
 def face_at(shot: dict, member: dict, part: str, f: float, W: int, H: int):
@@ -1169,26 +1213,9 @@ def face_at(shot: dict, member: dict, part: str, f: float, W: int, H: int):
     return face_view(camera_at(shot, f), world, member.get("body"), part, W, H)
 
 
-def face_bounds(shot: dict, member: dict, f: float, W: int, H: int, part: str):
-    """[x0, y0, x1, y1] in shot-frame pixels covering a face part's patch at frame f (None if it is unseen)."""
-    v = face_at(shot, member, part, f, W, H)
-    return v["box"] if v else None
-
-
 def face_turned(a: dict, b: dict) -> bool:
-    """Whether two attitudes ({"yaw", "pitch"} in degrees) differ by more than a flat part can be carried over."""
+    """Whether two attitudes ({"yaw", "pitch"} in degrees) differ by more than one flat drawing of a head can stand for the other."""
     return abs((a["yaw"] - b["yaw"] + 180.0) % 360.0 - 180.0) > FACE_YAW or abs(a["pitch"] - b["pitch"]) > FACE_PITCH
-
-
-def face_similarity(a: tuple, b: tuple) -> list:
-    """The 2D similarity [[s cos t, -s sin t, tx], [s sin t, s cos t, ty], [0, 0, 1]] (rows, shot-frame pixels, y down)
-    that takes a part drawn at face frame `a` onto face frame `b`: T(b.xy) . R(theta_b - theta_a) . S(ppm_b / ppm_a, within
-    1/4 and 4) . T(-a.xy)."""
-    (x0, y0, p0, t0), (x1, y1, p1, t1) = a, b
-    k = min(4.0, max(0.25, p1 / p0))
-    th = _turn(t1 - t0)
-    c, s = math.cos(th) * k, math.sin(th) * k
-    return [[c, -s, x1 - (c * x0 - s * y0)], [s, c, y1 - (s * x0 + c * y0)], [0.0, 0.0, 1.0]]
 
 
 # Layout blocks that move ----------------------------------------------------------------------------------------------

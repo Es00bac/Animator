@@ -572,17 +572,20 @@ class FixesWithoutTheModelTest(ReviewCase):
 
 
 class FaceCandidatesTest(FaceCase):
-    """Face layers (docs/design.md "Face layers"): a mouth or eyes drawing waiting for review is glued to the head drawing it is laid on, as
+    """Face layers (docs/design.md "Face layers"): a mouth or eyes drawing waiting for review is shown on the head drawing it is cut from, as
     it will be once approved, and an approved edit of one reaches the frames that show the same picture."""
 
     YELLOW = (230, 230, 30)
 
     def mouth_job(self, frame=0, on=0, status="review"):
+        """A mouth waiting for review: a picture as large as the head drawing's, in its pixels, with a 40 x 30 yellow patch (at (940, 430) of the frame)."""
         s = self.s
         shot = s.shot(self.sid)
         d = s._new_drawing(shot, s._layer(shot, self.mouth), frame, "key")
-        blob = s.store.put_blob_image(Image.new("RGBA", (256, 192), self.YELLOW + (255,)))
-        window = [940, 340, 40, 30]
+        img = Image.new("RGBA", (300, 300), (0, 0, 0, 0))
+        img.paste(Image.new("RGBA", (40, 30), self.YELLOW + (255,)), (140, 180))
+        blob = s.store.put_blob_image(img)
+        window = list(self.HEAD)
         job = s._new_job("key", "claude", shot_id=self.sid, layer_id=self.mouth, drawing_id=d["id"], frame=frame, review_class="key", status=status,
                          title=f"Mara · mouth f{frame}", result={"blob": blob, "placement": window},
                          frozen={"placement": window, "images": [], "prompt": "", "size": [256, 192], "face": self.face("mouth", frame, on=on)})
@@ -596,7 +599,7 @@ class FaceCandidatesTest(FaceCase):
         d, job = self.mouth_job()
         plain, shown = self.render(), self.render(candidates=True)
         self.assertEqual(int(color_mask(plain, self.YELLOW).sum()), 0, "nothing of it without the flag")
-        self.assertGreater(int(color_mask(shown, self.YELLOW).sum()), 900, "40 x 30 pixels, cut to the outline of the head it is on")
+        self.assertGreater(int(color_mask(shown, self.YELLOW).sum()), 900, "40 x 30 pixels, cut to the outline of the head it is cut from")
         amber = (abs(np.asarray(shown).astype(int) - (255, 190, 40)).sum(axis=2) < 12)
         self.assertGreater(int(amber.sum()), 50, "outlined and marked like any candidate")
         s.approve(job["id"], "user")
@@ -626,7 +629,7 @@ class FaceCandidatesTest(FaceCase):
         s._reuse_drawing(shot, next(l for l in shot["layers"] if l["id"] == self.mouth), shot["cast"][0], 6, root)
         again = next(x for x in s.drawings(self.sid, self.mouth) if x["frame"] == 6)
         self.assertEqual((again["reuse_of"], again["blob"]), (root["id"], root["blob"]), "frame 6 shows the picture drawn for frame 0")
-        edit = s.redraw(job["id"], "a wider smile", "user", {"x": 944, "y": 344, "w": 30, "h": 20})
+        edit = s.redraw(job["id"], "a wider smile", "user", {"x": 944, "y": 434, "w": 30, "h": 20})
         drain(s.engine)
         edit = s._get("jobs", edit["id"])
         self.assertEqual(edit["status"], "review", edit.get("error"))

@@ -46,8 +46,8 @@ class ReportError(StudioError):
 
 # The sequence criterion -----------------------------------------------------------------------------------------------------------------------
 def body_layers(shot: dict, who=None) -> list:
-    """The cel layers of a shot the pixel review reads: every character layer but the mouth and eyes patches, which are small pictures
-    laid on the head (their own report is faces.report)."""
+    """The cel layers of a shot the pixel review reads: every character layer but the mouth and eyes, which are cut from the head drawing
+    and laid on it (their own report is faces.report)."""
     return [l for l in shot.get("layers") or [] if l.get("kind") == "cel" and l.get("cast_id") and l.get("visible", True)
             and l.get("part") not in FACE and (who is None or l["cast_id"] == who["id"])]
 
