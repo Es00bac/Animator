@@ -65,9 +65,11 @@ LINE = "Okay. Maybe we should have brought a map."
 LINE_DIRECTION = "wry, a little amused"
 
 # How the drawings between the keys are timed (Studio.fill_motion): on twos, the cadence of a cel layer, which is how limited animation is
-# drawn; a drawing is added in between only where a held one would stray from the rig by more than 15% of the figure's height. (The
-# studio's own default, 0.03, draws a walk and a jump on ones where the legs fly: about a quarter more pictures for the same shots.)
-FILL = {"bound": 0.15, "every": 2}
+# drawn; a drawing is added in between only where a held one would stray from the rig by more than 5% of the figure's height. That is
+# under the 6% (sequence.HOLD_POSE) at which the sequence review calls a held drawing a fault, so that a complete run is never flagged for
+# its own timing: a bound of 0.15 would draw about an eighth fewer pictures and leave the walk, the jump and the pillar shot flagged as holds.
+# (The studio's own default, 0.03, draws about a fifth more pictures than this: the walk on ones where the legs fly.)
+FILL = {"bound": 0.05, "every": 2}
 
 
 # Staging helpers ---------------------------------------------------------------------------------------------------------------

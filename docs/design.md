@@ -1507,13 +1507,15 @@ refuses a tmpfs, a disk with under 2 GB free, and a directory drawn with another
   approves each shot's previs as the sandbox's own person; asks for the library's missing sheets, a background per shot (camera-mapped plates for
   the pillar shot, drawn without the pillar), the cut-outs of the props, then for each character layer a **chain of key drawings** (each waits
   for the one before, so it is drawn from it; a head waits for the body) at the frames the shot names, and `fill_motion` for the in-betweens
-  and, on a split character, the mouths and eyes by their own plan. The in-betweens are timed on twos (`reel_shots.FILL`: bound 0.15, every 2;
-  the dialogue's body and head, which hold, have a timing of their own; `--fill-bound 0.03` is the studio's own finer default, which draws a
-  walk and a jump on ones where the legs fly and about a quarter more pictures). The engine draws everything; a failed picture is asked for
+  and, on a split character, the mouths and eyes by their own plan. The in-betweens are timed on twos (`reel_shots.FILL`: bound 0.05, every 2: a held
+  drawing never strays from the rig by more than 5% of the figure's height, under the 6% (`sequence.HOLD_POSE`) at which the sequence review
+  flags a hold, so a complete run is not flagged for its own timing; a bound of 0.15 draws an eighth fewer pictures and leaves the walk, the jump
+  and the pillar shot flagged; the dialogue's body and head, which hold, have a timing of their own; `--fill-bound 0.03` is the studio's own
+  finer default, about a fifth more pictures, the walk on ones where the legs fly). The engine draws everything; a failed picture is asked for
   again `--retries` times (default 1) after the queue has settled; `--max-minutes` stops and reports what is there; Ctrl-C does the same. It
   then exports the reel as `reel.mp4` (the project export, with the sound) and writes `report.json` and `report.md`. A full run draws about
-  190 pictures per strategy (the walk, the jump and the pillar shot about 45 each) besides the library: plan on an hour or two with 4 or 5
-  workers, and on about 0.6 GB of disk for one strategy (measured in a live run: a drawing keeps about 2.5 MB under `lean`, the model's picture
+  215 pictures per strategy (the walk 65, the pillar shot 56, the jump 44, the head turn 21, the mug 19 and the dialogue 9) besides the library
+  (17 sheets) and 8 backgrounds and cut-outs: plan on an hour or two with 4 or 5 workers, and on about 0.7 GB of disk for one strategy (measured in a live run: a drawing keeps about 2.5 MB under `lean`, the model's picture
   1.4 MB, the cut-out 0.5 MB and the guide and neighbours it was shown 0.6 MB, and about 3 MB under `full`, whose strip, overlays, labeled copy,
   light study and turnaround add half a megabyte or so; a library sheet is about 2 MB; and a local worker's own copy of each picture, another
   1.4 MB, stays in Codex's `~/.codex/generated_images`, which the reel never touches). `run` refuses to start with under 2 GB free, stops
@@ -1524,7 +1526,7 @@ refuses a tmpfs, a disk with under 2 GB free, and a directory drawn with another
   whole-figure cels; the small mouth and eyes patches have their own report, `faces.report`) passes with no high flag and at most two medium
   ones, and says "cannot tell" while frames have no drawing. A plain studio opened on a reel's data directory still reads it as not measurable.
 - **The report** (`reel_report.measure`): per shot the sequence review's flags by kind (pop, colour flicker, foot slip, size drift, off-model
-  colours, pose off the guide, no drawing) and severity with their sentences; the acceptance criteria as measured, each with its sentence;
+  colours, pose off the guide, a drawing held while the pose moves on, no drawing) and severity with their sentences; the acceptance criteria as measured, each with its sentence;
   **pose agreement**, how much each drawing's outline overlaps its pose guide's (1 is perfect; `sequence`'s `overlap`, the median of the shot);
   **design drift**, how far the colours of each drawing are from the approved front sheet (`sequence.compare`'s shift in delta E, averaged over the
   shot's drawings; 2 is a just noticeable difference, 12 plainly another colour); drawings made, shown again, never drawn and failed (every job

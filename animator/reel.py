@@ -871,8 +871,8 @@ def add_parsers(parser: argparse.ArgumentParser):
     x.add_argument("--retries", type=_retries, default=1, help="how often a failed picture is asked for again (default 1)")
     x.add_argument("--max-minutes", type=_minutes, help="stop after this long and report what is there")
     x.add_argument("--fill-bound", type=_bound, help="fill_motion's bound: how far a held drawing may stray from the rig, as a fraction of the "
-                   f"figure's height, before another is drawn (default {RS.FILL['bound']}, which draws on twos; the studio's own is 0.03, "
-                   "which draws about a quarter more pictures)")
+                   f"figure's height, before another is drawn (default {RS.FILL['bound']}, under the 0.06 at which the sequence review flags a "
+                   "hold, drawn on twos; the studio's own is 0.03, which draws about a fifth more pictures)")
     x.add_argument("--fill-every", type=_every, help=f"fill_motion's longest hold while the rig moves, in frames (default {RS.FILL['every']}: "
                    "at least twos)")
     x.add_argument("--allow-tmpfs", action="store_true", help="allow a data directory on a tmpfs (only for tests)")

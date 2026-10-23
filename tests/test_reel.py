@@ -307,6 +307,30 @@ class BuildTest(unittest.TestCase):
             self.assertNotIn("plain, neutral gray base layer", text, a["name"])
         self.assertNotIn("base", self.s.list_assets("prop")[0], "only a character has one")
 
+    def test_the_timing_leaves_no_drawing_held_past_what_the_sequence_review_flags(self):
+        """A complete run must not be flagged for its own timing: with the keys and the planner's in-betweens (the reel's fill), no held
+        drawing is further from the rig than the review's own limit for a hold."""
+        from animator import qa, sequence
+        self.assertLess(RS.FILL["bound"], sequence.HOLD_POSE)
+        s, seen = self.s, 0
+        for key, sid in self.project["reel"]["shots"].items():
+            shot = s.shot(sid)
+            meta = s.store.get("shots", sid)["reel"]
+            for role, parts in meta["keys"].items():
+                for part, frames in parts.items():
+                    layer = s._layer(shot, meta["layers"][role][part])
+                    member = s._cast(shot, layer["cast_id"])
+                    own = {**RS.FILL, **((meta.get("fill") or {}).get(part) or {})}
+                    drawn = sorted(set(frames) | set(qa.needed_frames(s.store, shot, layer, member, own["bound"], extra=frames, every=own["every"])))
+                    rig, worst = qa._Rig(shot, member), 0.0
+                    for f in range(int(shot["duration"])):
+                        shown = [d for d in drawn if d <= f]
+                        if shown and shown[-1] != f:
+                            worst = max(worst, qa.pose_error(rig, shot, layer, member, shown[-1], f) or 0.0)
+                    self.assertLess(worst, sequence.HOLD_POSE, (key, part, round(worst, 3)))
+                    seen += 1
+        self.assertGreaterEqual(seen, 7, "every figure layer of every shot was looked at")
+
     def test_the_shots_are_the_hard_cases(self):
         d = self.shot("dialogue")
         member = d["cast"][0]

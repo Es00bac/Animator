@@ -3,7 +3,7 @@
 `write` measures a data directory's reel with the studio's own checks and writes report.json and report.md:
 
   per shot   the sequence review's flags by kind and severity (pop, colour flicker, foot slip, size drift, off-model colours, pose off the
-             guide, frames with no drawing), the plan's acceptance criteria as measured, how well each drawing's outline follows its pose
+             guide, a drawing held while the pose moves on, frames with no drawing), the plan's acceptance criteria as measured, how well each drawing's outline follows its pose
              guide (pose agreement), how far its colours stray from the approved front sheet (design drift), what was drawn and what failed,
              and how long it took
   overall    the same added up, and the wall time
@@ -33,9 +33,9 @@ LIMITS = ("These numbers find faults: drawings that disagree with each other, wi
           "They cannot judge acting, appeal or timing, and a run with fewer flags is not therefore better. The person's eyes decide: "
           "watch the reel, and the side-by-side video when there are several.")
 SEVERITIES = ("high", "medium", "low")
-KINDS = ("silhouette", "palette", "contact", "scale", "design", "pose", "missing")
+KINDS = ("silhouette", "palette", "contact", "scale", "design", "pose", "hold", "missing")
 KIND_WORDS = {"silhouette": "pop", "palette": "colour flicker", "contact": "foot slip", "scale": "size drift", "design": "off-model colours",
-              "pose": "pose off the guide", "missing": "no drawing"}
+              "pose": "pose off the guide", "hold": "held while the pose moves on", "missing": "no drawing"}
 FACE = tuple(rig.FACE_PARTS)
 SEQUENCE_MEDIUM = 2     # a sequence criterion passes with no high flag and at most this many medium ones
 
