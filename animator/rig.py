@@ -1058,18 +1058,23 @@ def pixels_per_meter(cam: dict, depth: float, height: int) -> float:
     return (height / 2) / math.tan(math.radians(cam.get("fov", 35)) / 2) / max(depth, 1e-4)
 
 
-# Split cels: a cast member can be drawn as a held body plus a separately animated head (head, hair, face and neck).
-PARTS = ("head", "body")
+# Split cels: a cast member can be drawn as a held body plus a separately animated head (head, hair, face and neck), and
+# on the head small face parts: the eyes (with the brows) and the mouth, which are the only drawings that change while
+# someone talks or blinks. PART_ORDER is how they stack: body below head below eyes below mouth.
+FACE_PARTS = ("eyes", "mouth")
+PARTS = ("head", "body") + FACE_PARTS
+PART_ORDER = ("body", "head") + FACE_PARTS
 PART_JOINTS = {"head": ("head",), "body": tuple(j for j in ("l_wrist", "r_wrist", "l_elbow", "r_elbow", "l_ankle",
                                                          "r_ankle", "l_knee", "r_knee"))}
 
 
 def in_part(item: dict, part: str | None) -> bool:
-    """Whether a drawable item of bones() belongs to a part: the head part is the head and the neck bone."""
+    """Whether a drawable item of bones() belongs to a part: the head part is the head and the neck bone (so are the face
+    parts, which live on it)."""
     if not part:
         return True
     head = item["kind"] == "head" or item.get("joint") == "head"
-    return head if part == "head" else not head
+    return head if part in ("head", *FACE_PARTS) else not head
 
 
 def screen_bounds(shot: dict, member: dict, f: float, W: int, H: int, part: str | None = None):
@@ -1091,6 +1096,99 @@ def screen_bounds(shot: dict, member: dict, f: float, W: int, H: int, part: str 
             xs += [x - rp, x + rp]
             ys += [y - rp, y + rp]
     return [min(xs), min(ys), max(xs), max(ys)] if xs else None
+
+
+# Face parts (docs/design.md "Face layers") ----------------------------------------------------------------------------
+# The eyes (with the brows) and the mouth (with a little skin around it) are small flat patches of the head drawing. A part
+# is glued to the head (or whole-figure) drawing that shows (compose.face_glue): while that drawing holds, the part stays
+# where it was drawn on it; where another shows, a 2D similarity (move, turn, scale: face_similarity) takes it from the
+# part's *face frame* at the frame of the drawing it was drawn on to its face frame at the frame of the one that shows. A
+# flat drawing cannot follow a head turning: it serves while the head drawing under it faces within FACE_YAW and FACE_PITCH
+# degrees of the one it was drawn on (face_turned), and the face is hidden while that drawing's face points away from the lens.
+#   face frame = (x, y, ppm, theta): the part's anchor on the head projected to the shot frame (pixels), the pixels per
+#   meter at the anchor, and the angle (radians, clockwise on screen) the head's own up axis makes with the screen's.
+# AGENT-CONTRACT: web/js/rig3d.js faceView/faceBox repeat these steps; change both sides together (tests/test_face_layers.py).
+# Where each part sits on the head ellipsoid, as the box [x0, y0, x1, y1] its drawing covers in the unit-sphere coordinates
+# the mannequin's face is drawn in (guide_mesh EYES and _mouth_mask: x across, + toward the character's left, y up, the
+# face out along z). The box's center is the part's anchor.
+FACE_SPEC = {"eyes": (-0.80, 0.0, 0.80, 0.56), "mouth": (-0.50, -0.72, 0.50, -0.28)}
+FACE_YAW, FACE_PITCH = 15.0, 12.0   # degrees a flat part may be carried away from the attitude it was drawn at
+FACE_SEEN = 0.2                     # a part shows while the cosine of the face's angle to the lens is at least this
+FACE_UP = 0.02                      # meters along the head's up axis whose projection gives the part's roll
+FACE_ROLL_MIN = 0.05                # ...and the share of that length that must remain on screen for the roll to mean anything
+
+
+def face_geometry(world: dict, body: dict | None, part: str) -> dict:
+    """World points of a face part on the head: its anchor, the four corners of its box (a flat patch tangent to the head
+    at the anchor), the head's up axis and the center of the head."""
+    (cx, cy, cz), (rx, ry, rz) = head_local(body_shape(body))
+    R, hp = world["head"]["rot"], world["head"]["pos"]
+    x0, y0, x1, y1 = FACE_SPEC[part]
+    ax, ay = (x0 + x1) / 2, (y0 + y1) / 2
+    az = math.sqrt(max(0.05, 1.0 - ax * ax - ay * ay))
+
+    def at(x, y, z):
+        d = _apply(R, [cx + rx * x, cy + ry * y, cz + rz * z])
+        return [hp[i] + d[i] for i in range(3)]
+    return {"anchor": at(ax, ay, az), "corners": [at(x0, y0, az), at(x1, y0, az), at(x1, y1, az), at(x0, y1, az)],
+            "up": [R[i][1] for i in range(3)], "facing": [R[i][2] for i in range(3)], "center": at(0.0, 0.0, 0.0)}
+
+
+def _turn(a: float) -> float:
+    """An angle in radians turned into -pi <= a < pi."""
+    return (a + math.pi) % (2 * math.pi) - math.pi
+
+
+def face_view(cam: dict, world: dict, body: dict | None, part: str, W: int, H: int):
+    """A face part as the camera sees it: {"frame": (x, y, ppm, theta), "yaw", "pitch", "seen", "box"} or None when its anchor
+    is behind the camera. yaw and pitch (degrees) are where the face points, measured from the line from the lens to the head
+    (yaw + toward screen right, pitch + up); seen is the cosine of the angle between the face and the lens; box [x0, y0, x1, y1]
+    covers the part's patch on the screen (None when a corner is behind the camera)."""
+    g = face_geometry(world, body, part)
+    ax, ay, az = project(cam, g["anchor"], W, H)
+    if ax is None:
+        return None
+    ppm = pixels_per_meter(cam, az, H)
+    tx, ty, _z = project(cam, [g["anchor"][i] + FACE_UP * g["up"][i] for i in range(3)], W, H)
+    theta = 0.0
+    if tx is not None and math.hypot(tx - ax, ty - ay) > FACE_ROLL_MIN * FACE_UP * ppm:
+        theta = _turn(math.atan2(ty - ay, tx - ax) + math.pi / 2)
+    right, up, fwd = camera_basis({"pos": cam["pos"], "target": g["center"], "roll": cam.get("roll", 0)})
+    n = g["facing"]
+    x, y, z = (sum(n[i] * v[i] for i in range(3)) for v in (right, up, fwd))
+    pts = [project(cam, c, W, H) for c in g["corners"]]
+    box = None if any(p[0] is None for p in pts) else [min(p[0] for p in pts), min(p[1] for p in pts),
+                                                        max(p[0] for p in pts), max(p[1] for p in pts)]
+    return {"frame": (ax, ay, ppm, theta), "yaw": math.degrees(math.atan2(x, -z)),
+            "pitch": math.degrees(math.atan2(y, math.hypot(x, z))), "seen": -z, "box": box}
+
+
+def face_at(shot: dict, member: dict, part: str, f: float, W: int, H: int):
+    """face_view of a cast member's part at frame f of a shot (the staging camera and the pose of that frame)."""
+    world = solve(evaluate(member.get("keys") or [], f), member.get("body"))
+    return face_view(camera_at(shot, f), world, member.get("body"), part, W, H)
+
+
+def face_bounds(shot: dict, member: dict, f: float, W: int, H: int, part: str):
+    """[x0, y0, x1, y1] in shot-frame pixels covering a face part's patch at frame f (None if it is unseen)."""
+    v = face_at(shot, member, part, f, W, H)
+    return v["box"] if v else None
+
+
+def face_turned(a: dict, b: dict) -> bool:
+    """Whether two attitudes ({"yaw", "pitch"} in degrees) differ by more than a flat part can be carried over."""
+    return abs((a["yaw"] - b["yaw"] + 180.0) % 360.0 - 180.0) > FACE_YAW or abs(a["pitch"] - b["pitch"]) > FACE_PITCH
+
+
+def face_similarity(a: tuple, b: tuple) -> list:
+    """The 2D similarity [[s cos t, -s sin t, tx], [s sin t, s cos t, ty], [0, 0, 1]] (rows, shot-frame pixels, y down)
+    that takes a part drawn at face frame `a` onto face frame `b`: T(b.xy) . R(theta_b - theta_a) . S(ppm_b / ppm_a, within
+    1/4 and 4) . T(-a.xy)."""
+    (x0, y0, p0, t0), (x1, y1, p1, t1) = a, b
+    k = min(4.0, max(0.25, p1 / p0))
+    th = _turn(t1 - t0)
+    c, s = math.cos(th) * k, math.sin(th) * k
+    return [[c, -s, x1 - (c * x0 - s * y0)], [s, c, y1 - (s * x0 + c * y0)], [0.0, 0.0, 1.0]]
 
 
 # Layout blocks that move ----------------------------------------------------------------------------------------------

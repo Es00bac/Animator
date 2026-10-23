@@ -23,7 +23,7 @@ import math
 import numpy as np
 from PIL import Image
 
-from . import audio, compose, rig, timing
+from . import audio, compose, faces, rig, timing
 
 JOINTS = ("head", "face", "l_wrist", "r_wrist", "l_elbow", "r_elbow", "l_ankle", "r_ankle", "l_knee", "r_knee")
 # Which points time a split cel (rig.PARTS): the head layer follows the head and where the face points; the body all
@@ -191,6 +191,9 @@ def report(store, shot: dict, pose_bound=0.06, jump_bound=0.05) -> dict:
             continue
         rows = layer_frames(store, shot, layer, member, cache=cache)
         out[layer["name"]] = summarize(rows, W, H, pose_bound, jump_bound)
+        for part in faces.member_layers(shot, member["id"]):   # a split character's mouth and eyes: do the frames show the right ones?
+            if part.get("part") in rig.FACE_PARTS and part.get("visible", True):
+                out[part["name"]] = faces.report(store, shot, part, member)
     return out
 
 
@@ -202,8 +205,14 @@ def needed_frames(store, shot: dict, layer: dict, member: dict, bound=0.04, extr
     every: also no drawing is held longer than this many frames while the rig moves at all (pose error above
     `still`): every=2 animates all motion at least on twos. Frames re-exposed by a cycle are left to the cycle.
     Faces count too: where the expression changes (pose keys) or, while the character speaks, the lip-sync mouth
-    changes, a drawing goes there even if the body holds still (except on a split body layer, which has no face: split
-    the head off with part_layer so a talking shot redraws only heads)."""
+    changes, a drawing goes there even if the body holds still (except on a split body layer, which has no face).
+    A face split off onto its own layers (part_layer mouth / eyes) is theirs to redraw: the mouth layer asks for a
+    drawing where the mouth shape changes, the eyes layer where the expression changes or at a blink (faces.needed, in
+    both: wherever the head layer shows a drawing at another attitude, past FACE_YAW / FACE_PITCH, than the one the part
+    shown was drawn on), and the head or whole-figure layer then holds through all of that, being redrawn only for the pose
+    and for the head turning that far (the parts stay glued to the head drawing that holds)."""
+    if layer.get("part") in rig.FACE_PARTS:
+        return faces.needed(store, shot, layer, member, extra)
     _f, by = compose._drawings(store, shot["id"], layer["id"], None)
     have = set(by) | set(int(x) for x in extra)
     r = _Rig(shot, member)
@@ -212,11 +221,20 @@ def needed_frames(store, shot: dict, layer: dict, member: dict, bound=0.04, extr
     cur = None  # the drawing shown at the frame being examined (walking forward)
     face = layer.get("part") != "body"
     keys = member.get("keys") or []
+    own = faces.parts_of(shot, member["id"]) & set(rig.FACE_PARTS) if face else set()   # parts with layers of their own
+    watch = next(iter(sorted(own)), None)   # (the head turns the same for every part)
+    looks = {}
+
+    def attitude(f):
+        if f not in looks:
+            looks[f] = faces.attitude(shot, member, watch, f)
+        return looks[f]
 
     def face_at(f):
         if not face:
             return None
-        return (rig.evaluate(keys, f).get("expression") or "", audio.mouth_at(shot, member["id"], f))
+        pose = rig.evaluate(keys, f)
+        return ("" if "eyes" in own else pose.get("expression") or "", None if "mouth" in own else audio.mouth_at(shot, member["id"], f))
     all_frames = list(range(int(shot["duration"]) + 1))
     for f in range(int(shot["duration"])):
         if f in have:
@@ -233,6 +251,10 @@ def needed_frames(store, shot: dict, layer: dict, member: dict, bound=0.04, extr
             continue
         if face and face_at(f) != face_at(cur):   # a new expression or mouth: the face must be drawn again
             need.append(f)
+            cur = f
+            continue
+        if watch and attitude(f) and attitude(cur) and rig.face_turned(attitude(f), attitude(cur)):
+            need.append(f)   # the head has turned past where the parts drawn on this drawing match it
             cur = f
             continue
         e = pose_error(r, shot, layer, member, cur, f)

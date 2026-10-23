@@ -43,6 +43,12 @@ assert.equal(idx.byFrame.get(12).candidate, 'j12');
 // a candidate takes the place of the approved drawing it would replace
 const redo = RM.withCandidates(drawings, [cand('r', 'L1', 24, { blob: 'cr' })]);
 assert.deepEqual(redo.filter((x) => x.layer_id === 'L1' && x.frame === 24).map((x) => x.blob), ['cr']);
+// a mouth or eyes drawing is glued to its head drawing by what it was made for and drawn on: the candidate carries both to the compositor
+const onHead = { part: 'mouth', on: 0 };
+const mouth = RM.withCandidates(drawings, [cand('m', 'L1', 12, { face: onHead, made_for: 12 }), cand('n', 'L1', 18)]);
+assert.deepEqual([mouth.find((x) => x.candidate === 'm').face, mouth.find((x) => x.candidate === 'm').made_for], [onHead, 12]);
+assert.equal(mouth.find((x) => x.candidate === 'n').face, undefined, 'a drawing that is not a face part says nothing of it');
+assert.equal(RM.withCandidates(drawings, [cand('m', 'L1', 12, { face: onHead, made_for: 12 })], { before: 'm' }).some((x) => x.frame === 12), false);
 // two for one frame: the newest (listed last) stands
 assert.equal(RM.withCandidates(drawings, [cand('a', 'L1', 12), cand('b', 'L1', 12, { blob: 'cb' })]).find((x) => x.frame === 12).blob, 'cb');
 // A/B: "before" is what the candidate would replace, or nothing there

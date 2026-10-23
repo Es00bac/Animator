@@ -3,7 +3,7 @@
 import math
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageFilter
 
 
 def hex_rgb(color: str):
@@ -63,6 +63,20 @@ def prepare(path, *, cutout: bool, key_color: str, size=None, fit: str = "contai
     if size:
         img = fit_canvas(img, size, fit)
     return img
+
+
+def soften_edges(img: Image.Image, width: float = 0.012) -> Image.Image:
+    """Fade the edge of a cut-out patch into transparency (a mouth or eyes drawing laid over a head, docs/design.md "Face
+    layers"), so that it blends into the drawing under it instead of ending in a hard line. The alpha is eroded and blurred by
+    `width` of the canvas's shorter side and never grown, so no pixel shows a color the drawing did not have there; an edge
+    on the border of the canvas is left alone."""
+    px = max(1, round(width * min(img.size)))
+    a = np.asarray(img.getchannel("A"), np.uint8)
+    eroded = _slide(_slide(a, px, 0, np.minimum), px, 1, np.minimum)
+    soft = np.asarray(Image.fromarray(eroded).filter(ImageFilter.GaussianBlur(px)), np.uint8)
+    out = img.convert("RGBA")
+    out.putalpha(Image.fromarray(np.minimum(a, soft)))
+    return out
 
 
 def _slide(a: np.ndarray, r: int, axis: int, fn) -> np.ndarray:

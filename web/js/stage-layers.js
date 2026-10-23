@@ -84,7 +84,7 @@ export function createPalette(ctx) {
     return l.matte ? null : l.blob || null;
   }
   function subOf(l) {
-    if (l.kind === 'cel') { const n = approved(l.id); return `${n} drawing${n === 1 ? '' : 's'}`; }
+    if (l.kind === 'cel') { const n = approved(l.id); return `${l.part ? `${l.part} · ` : ''}${n} drawing${n === 1 ? '' : 's'}`; }   // (a character split into cels: body, head, eyes, mouth)
     if (l.title) return `Title · ${l.title.template.replace(/_/g, ' ')}`;
     if (l.kind === 'vector') { const n = (l.shapes || []).length; return `${n} shape${n === 1 ? '' : 's'}`; }
     if (l.matte) return 'Holdout';
@@ -143,7 +143,7 @@ export function createPalette(ctx) {
       return;
     }
     if (dragging) { pending = true; return; }
-    const s = JSON.stringify([shot.id, ctx.state.selection.layerId, shot.layers.map((l) => [l.id, l.name, l.kind, l.visible !== false, l.cast_id || 0, isLocked(shot.id, l.id),
+    const s = JSON.stringify([shot.id, ctx.state.selection.layerId, shot.layers.map((l) => [l.id, l.name, l.kind, l.visible !== false, l.cast_id || 0, l.part || 0, isLocked(shot.id, l.id),
       l.kind === 'cel' ? approved(l.id) : (l.shapes || []).length, !!l.matte, !!l.projection])]);
     count.textContent = String(shot.layers.length);
     if (s !== sig) { sig = s; rebuild(shot); applyPos(); return; }

@@ -67,7 +67,7 @@ class Previews:
     def signature(self, shot: dict) -> str:
         from . import audio, scenes
         shot = scenes.resolve(self.store, shot)
-        drawings = sorted(f"{d['id']}:{d.get('blob')}:{d.get('placement')}"
+        drawings = sorted(f"{d['id']}:{d.get('blob')}:{d.get('placement')}:{d.get('made_for')}"
                           for d in self.store.list("drawings", shot_id=shot["id"]))
         # previews are pictures: of the sound only the mouths that move on stand-in mannequins matter, and the person's
         # approval of the previs (docs/design.md "Previs") changes no pixel, nor does the time the document was written

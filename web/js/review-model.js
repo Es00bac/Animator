@@ -25,7 +25,8 @@ export function withCandidates(drawings, cands, { show = true, before = null, mo
   if (show) {
     for (const c of cands || []) {   // (frame order, so the newest of two for one frame comes last and wins)
       if (before === c.job_id) { over.set(key(c.layer_id, c.frame), c.base?.blob ? { ...c, blob: c.base.blob, placement: c.base.placement, candidate: null, id: c.drawing_id } : null); continue; }
-      over.set(key(c.layer_id, c.frame), { id: c.drawing_id, layer_id: c.layer_id, frame: c.frame, blob: c.blob, placement: c.placement, candidate: c.job_id, origin: c.origin, status: 'review' });
+      over.set(key(c.layer_id, c.frame), { id: c.drawing_id, layer_id: c.layer_id, frame: c.frame, blob: c.blob, placement: c.placement, candidate: c.job_id, origin: c.origin, status: 'review',
+        ...(c.face ? { face: c.face, made_for: c.made_for ?? c.frame } : {}) });   // (a mouth or eyes drawing is glued to its head drawing by what it was made for)
     }
   }
   if (moved) {   // the window being dragged: a candidate's, else an approved drawing's

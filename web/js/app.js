@@ -182,7 +182,7 @@ function onEvent(ev) {
   const t = ev.type;
   const shotId = ctx.state.shot?.id;
   if (t.startsWith('asset.')) schedule('assets');
-  if (t.startsWith('job.') || t === 'plan.inbetweens') {
+  if (t.startsWith('job.') || t === 'plan.inbetweens' || t === 'plan.faces') {
     schedule('jobs'); schedule('overview');
     // A take (job_type audio) changes the sound only: no drawing or frame state moves, and the frame states are the costly refresh.
     if (ev.data.job_type === 'audio') { if (!ev.data.shot_id || ev.data.shot_id === shotId) schedule('audio'); }

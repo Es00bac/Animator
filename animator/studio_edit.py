@@ -44,8 +44,9 @@ class EditMixin:
 
     def candidates(self, shot_id: str) -> list:
         """The drawings of a shot waiting for review: [{job_id, type, mode, drawing_id, layer_id, frame, origin, blob, placement,
-        title, who, attempt, review_class, since, base, note, feedback, from_frame}], in frame order. `base` is the picture this one would replace
-        ({blob, placement, label}: the approved drawing, or what an edit was made from) or None. The interface shows each one in place."""
+        title, who, attempt, review_class, since, base, note, feedback, from_frame, face, made_for}], in frame order. `base` is the picture this
+        one would replace ({blob, placement, label}: the approved drawing, or what an edit was made from) or None. `face`, `made_for`: what a
+        mouth or eyes drawing shows and the frame it is for, which the compositor glues it by. The interface shows each one in place."""
         from . import compose
 
         shot = self.shot(shot_id)
@@ -67,6 +68,8 @@ class EditMixin:
             elif d.get("blob") and d["blob"] != blob:
                 base = {"blob": d["blob"], "placement": d.get("placement"), "label": "the current drawing"}
             ev = next((e for e in reversed(j.get("events") or []) if e.get("status") == "review"), None)
+            fz = j.get("frozen") or {}
+            face, made_for = (fz["face"], j.get("frame")) if fz.get("face") else (d.get("face"), d.get("made_for"))   # (an edit is what its drawing was made for)
             out.append({"job_id": j["id"], "type": j["type"], "mode": req.get("mode") if j["type"] == "edit" else None,
                         "from_frame": req.get("from_frame") if j["type"] == "edit" else None,
                         "drawing_id": d["id"], "layer_id": j["layer_id"], "frame": j.get("frame"),
@@ -75,7 +78,7 @@ class EditMixin:
                         "who": member["name"] if member else None, "attempt": j.get("attempt", 1),
                         "review_class": j.get("review_class"), "since": (ev or {}).get("ts") or j.get("updated"),
                         "base": base, "note": req.get("note") or "", "feedback": j.get("feedback") or [],
-                        "by": j.get("requested_by")})
+                        "by": j.get("requested_by"), "face": face, "made_for": made_for})
         return sorted(out, key=lambda c: (c["frame"] if c["frame"] is not None else -1, order[c["layer_id"]], c["since"] or 0))
 
     # ---- The words the person said were wrong -------------------------------------------------------------------------------------
@@ -401,6 +404,8 @@ class EditMixin:
         if replaces:   # made from what the candidate was made from (an edit of an approved drawing keeps the drawing's own record)
             d["made_from"] = (src.get("frozen") or {}).get("made_from")
         self.store.put("drawings", d)
+        if d.get("face"):   # a mouth or eyes drawing: the frames that show its picture again follow it
+            self._sync_reuse(d)
         if replaces:   # the candidate this edit was made from is replaced by it
             src["review"] = {"by": by, "verdict": "rejected", "note": "Replaced by its edited version", "ts": now()}
             self.set_job(src, "rejected", by, f"Replaced by its edited version: {job['title']}")

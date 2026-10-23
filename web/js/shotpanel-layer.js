@@ -3,6 +3,7 @@ import { el } from './ui.js';
 import { track } from './rig3d.js';
 import { numInput, selectInput, textInput, row, note, btn, fmt, EASE_OPTIONS, pngBlob, section } from './shotpanel-ui.js';
 import { shapesEditor } from './shotpanel-shapes.js';
+import { PART_HINT, PART_NAME, SPLIT_HINT, isFace, partsOf } from './faces.js';
 
 const KIND_NAME = { background: 'Background', cel: 'Character drawings', vector: 'Vector effects', image: 'Still image', guide: 'Guide' };
 const DEFAULTS = { x: 0, y: 0, scale_x: 1, scale_y: 1, rotation: 0, skew_x: 0, skew_y: 0, opacity: 1 };
@@ -226,6 +227,39 @@ function image(kit, layer) {
   ];
 }
 
+// A character drawn as cels (docs/design.md "Face layers"): the head over the body, and over the head the eyes and the mouth, small
+// drawings that are the only ones redrawn while someone talks, blinks or emotes. Split a character here; the blinks of its eyes too.
+function faceLayers(kit, layer) {
+  const shot = kit.shot(), cast = shot.cast.find((c) => c.id === layer.cast_id);
+  if (!cast) return [note('Only a character’s own drawing layers can be split into body, head, eyes and mouth.')];
+  const have = partsOf(shot, cast.id), url = `/api/shots/${shot.id}/cast/${cast.id}`;
+  const add = async (part) => {
+    const made = await kit.run(() => kit.api.post(`${url}/part-layer`, { part }), `${PART_NAME[part]} layer added`);
+    if (made?.id) kit.ctx.select('layerId', made.id);
+  };
+  const where = { head: 'a head over the body', eyes: 'the eyes and brows over the head', mouth: 'the mouth over the head' };
+  const buttons = ['head', 'eyes', 'mouth'].map((part) => {
+    const b = btn(have.has(part) ? `${PART_NAME[part]} ✓` : `+ ${PART_NAME[part]}`, () => add(part), 'sp-mini', have.has(part) ? `${PART_NAME[part]} cel exists: ${PART_HINT[part]}` : `Add ${where[part]}: ${PART_HINT[part]}`);
+    b.disabled = have.has(part);
+    return b;
+  });
+  const blinks = [...(cast.blinks || [])].filter((b) => b >= 0 && b < shot.duration).sort((a, b) => a - b);
+  const setBlinks = (list, msg) => kit.run(() => kit.api.patch(url, { blinks: list }), msg);
+  const chips = blinks.slice(0, 24).map((b) => el('span', { class: `sp-chip${b === kit.frame() ? ' now' : ''}`, dataset: { f: b } },
+    el('button', { type: 'button', class: 'sp-chip-go', title: `Go to frame ${b}`, onclick: () => kit.ctx.setFrame(b) }, `f${b}`),
+    el('button', { type: 'button', class: 'sp-chip-x', title: `Take the blink at frame ${b} away`, 'aria-label': `Remove blink at frame ${b}`, onclick: () => setBlinks(blinks.filter((x) => x !== b)) }, '×')));
+  return [
+    note(SPLIT_HINT + ' Each cel is drawn on the one under it, so draw the body and the head first; the studio then plans the few mouth and eye drawings a line of speech and its blinks need, and draws each shape once.'),
+    row('Cels', 'Split this character the way animators do: a body, a head over it, and over the head the eyes and the mouth', ...buttons),
+    row('Blinks', 'When the eyes shut. The eyes layer gets a drawing of them shut for the first blink and shows it again for the rest.',
+      btn('Natural blinks', () => kit.run(() => kit.api.patch(url, { auto_blinks: true }), 'Natural blinks scheduled'), 'sp-mini', 'Blink every 2 to 5 seconds, and when the head turns'),
+      btn('Blink here', () => setBlinks([...blinks, kit.frame()], `Blink at frame ${kit.frame()}`), 'sp-mini', 'Blink at the playhead frame'),
+      blinks.length ? btn('Clear', () => setBlinks([], 'Blinks cleared'), 'sp-mini', 'Take every blink away') : null),
+    blinks.length ? el('div', { class: 'sp-chips' }, chips, blinks.length > 24 ? el('small', {}, `+${blinks.length - 24} more`) : null) : note('No blinks yet.'),
+    isFace(layer) ? note(PART_HINT[layer.part]) : null,
+  ].filter(Boolean);
+}
+
 export function layerInspector(kit) {
   const layer = kit.layer();
   if (!layer) return section('layer', 'Selected layer', '', note('Pick a layer in the list above to change how it looks and moves.'));
@@ -234,6 +268,7 @@ export function layerInspector(kit) {
   if (layer.kind === 'vector' && !layer.title) kids.push(sub('shapes', `Shapes (${(layer.shapes || []).length})`, shapesEditor(kit, layer), true));
   if (['background', 'image', 'guide'].includes(layer.kind)) kids.push(sub('image', 'Picture', image(kit, layer), true));
   kids.push(sub('effects', `Effects (${(layer.effects || []).length})`, effects(kit, layer)));
+  if (layer.kind === 'cel' && layer.cast_id) kids.push(sub('face', `Body, head, eyes and mouth${layer.part ? ` (${PART_NAME[layer.part].toLowerCase()})` : ''}`, faceLayers(kit, layer), !!layer.part));
   if (layer.kind === 'cel') kids.push(sub('cycle', `Drawing loop${layer.cycle ? ' (on)' : ''}`, cycle(kit, layer)));
   if (layer.title) kids.unshift(note('This layer is a title. Change its words, look and timing in Titles above; here you can fade it, key it to slide or zoom, or shake it like any layer.'));
   return section('layer', `Layer · ${layer.name}`, layer.title ? 'Title' : KIND_NAME[layer.kind] || layer.kind, el('div', { class: 'sp-groups' }, kids));

@@ -67,7 +67,8 @@ class OutdatedMixin:
             shot = self._staged(key)
             kept["map"] = {
                 "cast": {c["id"]: {"name": c.get("name") or "the character", "asset_id": c.get("asset_id")} for c in shot.get("cast") or []},
-                "layers": {l["id"]: {"name": l.get("name"), "cast_id": l.get("cast_id"), "kind": l.get("kind")} for l in shot.get("layers") or []},
+                "layers": {l["id"]: {"name": l.get("name"), "cast_id": l.get("cast_id"), "kind": l.get("kind"), "part": l.get("part")}
+                           for l in shot.get("layers") or []},
                 "duration": int(shot.get("duration") or 0), "fps": float(shot.get("fps") or 24)}
         return kept["map"]
 

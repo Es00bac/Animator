@@ -11,9 +11,11 @@ import { createPlan } from './shotpanel-plan.js';
 import { hasPlan } from './plan-model.js';
 import { voiceOfAsset } from './sound-math.js';
 import { heldNote, previsBanner } from './previs.js';
+import { PART_NAME, PART_HINT, SPLIT_HINT, isFace } from './faces.js';
 
 const KIND_TAG = { background: 'BG', cel: 'CEL', vector: 'VEC', image: 'IMG', guide: 'GUIDE', title: 'TITLE' };
 const kindOf = (l) => (l.title ? 'title' : l.kind);   // a title is a vector layer made from words
+const PART_TAG = { body: 'BODY', head: 'HEAD', eyes: 'EYES', mouth: 'MOUTH' };   // a character split into cels (docs/design.md "Face layers")
 const CAM_FIELDS = [
   ['pan_x', 'Pan X', 'slide sideways', 'Slide the view sideways, in pixels — positive moves the view right', 1],
   ['pan_y', 'Pan Y', 'slide up or down', 'Slide the view up or down, in pixels — positive moves the view down', 1],
@@ -168,12 +170,12 @@ export function mount(container, ctx) {
         onkeydown: (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) { e.preventDefault(); ctx.select('layerId', l.id); } },
       },
       iconBtn(l.visible === false ? 'eyeOff' : 'eye', l.visible === false ? 'Show this layer' : 'Hide this layer', () => kit.patchLayer(l, { visible: l.visible === false }), 'sp-eye'),
-      el('span', { class: `sp-kind k-${kindOf(l)}` }, KIND_TAG[kindOf(l)] || l.kind),
+      el('span', { class: `sp-kind k-${kindOf(l)}${l.part ? ` p-${l.part}` : ''}`, title: l.part ? PART_HINT[l.part] : '' }, (l.part && PART_TAG[l.part]) || KIND_TAG[kindOf(l)] || l.kind),
       el('span', { class: 'sp-lname' }, l.name),
       l.kind === 'cel' ? el('small', { class: 'sp-lmeta', title: `${nDraw} approved drawings` }, `${nDraw} dr`) : null,
       Object.assign(iconBtn('up', 'Move up (in front of the others)', () => move(l, i + 1)), { disabled: i === layers.length - 1 }),
       Object.assign(iconBtn('down', 'Move down (behind)', () => move(l, i - 1)), { disabled: i === 0 }),
-      l.cast_id ? null : iconBtn('trash', 'Delete this layer', async () => {
+      l.cast_id && !isFace(l) ? null : iconBtn('trash', isFace(l) ? 'Delete this face layer and its drawings' : 'Delete this layer', async () => {
         const ok = await ctx.modal('Delete layer?', el('p', {}, `Delete “${l.name}”? Its keys and effects go with it.`), [{ label: 'Keep', value: false }, { label: 'Delete', value: true, primary: true }]);
         if (!ok) return;
         if (ctx.state.selection.layerId === l.id) ctx.select('layerId', null);
@@ -187,8 +189,10 @@ export function mount(container, ctx) {
       const layer = await kit.run(() => api.post(`/api/shots/${shot.id}/layers`, body), 'Layer added');
       if (layer) ctx.select('layerId', layer.id);
     };
+    const split = layers.some((l) => l.part);
     return section('layers', 'Layers', 'top of the list is in front', [
       el('div', { class: 'sp-list' }, rows),
+      split ? el('p', { class: 'sp-note sp-split', title: `${PART_NAME.body}: ${PART_HINT.body}\n${PART_NAME.head}: ${PART_HINT.head}\n${PART_NAME.eyes}: ${PART_HINT.eyes}\n${PART_NAME.mouth}: ${PART_HINT.mouth}` }, SPLIT_HINT) : null,
       el('div', { class: 'sp-actions sp-add' }, btn('+ Background', () => addLayer('background'), '', 'A painted backdrop (add several for depth)'),
         btn('+ Image', () => addLayer('image'), '', 'A still picture, like a prop or sign'), btn('+ Vector', () => addLayer('vector'), '', 'Shapes and effects: speed lines, flashes. For words use Titles below.'))]);
   }

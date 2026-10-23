@@ -18,6 +18,7 @@ from PIL import Image, ImageDraw, ImageFilter
 from animator import compose, framing, regions, server, sees
 from animator.studio import Forbidden, StudioError
 from tests.test_engine import FAKE, drain
+from tests.test_face_layers import FaceCase, mask as color_mask
 from tests.test_mcp import StudioCase
 
 VIEWS = ("front", "side", "back", "three_quarter_bust")
@@ -568,6 +569,73 @@ class FixesWithoutTheModelTest(ReviewCase):
         fix = s.fix_region(job["id"], "colors", self.hand_region(pad=12), "claude")
         self.assertEqual((fix["status"], fix["review"]["by"]), ("approved", "auto"))
         self.assertEqual(s._get("drawings", old["id"])["blob"], fix["result"]["blob"])
+
+
+class FaceCandidatesTest(FaceCase):
+    """Face layers (docs/design.md "Face layers"): a mouth or eyes drawing waiting for review is glued to the head drawing it is laid on, as
+    it will be once approved, and an approved edit of one reaches the frames that show the same picture."""
+
+    YELLOW = (230, 230, 30)
+
+    def mouth_job(self, frame=0, on=0, status="review"):
+        s = self.s
+        shot = s.shot(self.sid)
+        d = s._new_drawing(shot, s._layer(shot, self.mouth), frame, "key")
+        blob = s.store.put_blob_image(Image.new("RGBA", (256, 192), self.YELLOW + (255,)))
+        window = [940, 340, 40, 30]
+        job = s._new_job("key", "claude", shot_id=self.sid, layer_id=self.mouth, drawing_id=d["id"], frame=frame, review_class="key", status=status,
+                         title=f"Mara · mouth f{frame}", result={"blob": blob, "placement": window},
+                         frozen={"placement": window, "images": [], "prompt": "", "size": [256, 192], "face": self.face("mouth", frame, on=on)})
+        return d, job
+
+    def render(self, f=0, **kw):
+        return compose.render_frame(self.s.store, self.s.shot(self.sid), f, "final", **kw)
+
+    def test_a_mouth_waiting_for_review_is_glued_to_its_head_drawing_where_it_will_be_once_approved(self):
+        s = self.s
+        d, job = self.mouth_job()
+        plain, shown = self.render(), self.render(candidates=True)
+        self.assertEqual(int(color_mask(plain, self.YELLOW).sum()), 0, "nothing of it without the flag")
+        self.assertGreater(int(color_mask(shown, self.YELLOW).sum()), 900, "40 x 30 pixels, cut to the outline of the head it is on")
+        amber = (abs(np.asarray(shown).astype(int) - (255, 190, 40)).sum(axis=2) < 12)
+        self.assertGreater(int(amber.sum()), 50, "outlined and marked like any candidate")
+        s.approve(job["id"], "user")
+        after = self.render()
+        (ya, xa), (yb, xb) = np.nonzero(color_mask(after, self.YELLOW)), np.nonzero(color_mask(shown, self.YELLOW))
+        self.assertAlmostEqual(float(xa.mean()), float(xb.mean()), delta=1.0)
+        self.assertAlmostEqual(float(ya.mean()), float(yb.mean()), delta=1.0)
+        self.assertLess(int(color_mask(shown, self.YELLOW).sum()), int(color_mask(after, self.YELLOW).sum()), "(the outline and the label cover some of it)")
+        self.assertGreater(int(color_mask(shown, self.YELLOW).sum()), 0.6 * int(color_mask(after, self.YELLOW).sum()))
+
+    def test_the_candidates_say_what_a_face_drawing_was_made_for_and_what_it_is_drawn_on(self):
+        s = self.s
+        d, job = self.mouth_job(frame=0, on=0)
+        got = s.candidates(self.sid)
+        self.assertEqual(len(got), 1)
+        self.assertEqual((got[0]["face"]["part"], got[0]["face"]["on"], got[0]["made_for"]), ("mouth", 0, 0))
+        head = [c for c in got if c["layer_id"] == self.head]
+        self.assertEqual(head, [])
+
+    def test_an_approved_edit_of_a_mouth_reaches_the_frames_that_show_the_same_picture(self):
+        s = self.s
+        s.update_settings({"codex_command": FAKE, "queue_paused": False})
+        d, job = self.mouth_job()
+        s.approve(job["id"], "user")
+        shot = s.shot(self.sid)
+        root = s._get("drawings", d["id"])
+        s._reuse_drawing(shot, next(l for l in shot["layers"] if l["id"] == self.mouth), shot["cast"][0], 6, root)
+        again = next(x for x in s.drawings(self.sid, self.mouth) if x["frame"] == 6)
+        self.assertEqual((again["reuse_of"], again["blob"]), (root["id"], root["blob"]), "frame 6 shows the picture drawn for frame 0")
+        edit = s.redraw(job["id"], "a wider smile", "user", {"x": 944, "y": 344, "w": 30, "h": 20})
+        drain(s.engine)
+        edit = s._get("jobs", edit["id"])
+        self.assertEqual(edit["status"], "review", edit.get("error"))
+        self.assertEqual(s.candidates(self.sid)[0]["face"]["part"], "mouth", "an edit is what its drawing was made for")
+        s.approve(edit["id"], "user")
+        root, again = s._get("drawings", root["id"]), s._get("drawings", again["id"])
+        self.assertEqual(root["blob"], edit["result"]["blob"])
+        self.assertEqual(again["blob"], root["blob"], "the frame that shows it again follows")
+        self.assertEqual(again["history"][-1]["blob"], job["result"]["blob"])
 
 
 class OverTheWireTest(StudioCase):
