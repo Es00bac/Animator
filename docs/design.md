@@ -925,9 +925,10 @@ Without a look, colours or lights the animatic is the grey guide of "Mannequin l
   them) and their layers add nothing; otherwise the layout is lit without characters and each standing character is a lit RGBA layer of its own
   (moved and faded like any layer). In the browser a character's layer in the unified case still has its hit box (it can be clicked and moved).
 - **Speed**: a lit 1280×720 frame of 6 mannequins and 60 blocks (a back wall, a lamp, a glass pane, 56 boxes; fog, glow, a rim and a practical light) takes
-  **0.50 s at best and 0.55 to 0.65 s as a rule on the laptop this was built on** (a Ryzen 7 5825U, 8 cores at 2 GHz, best of 14 runs while the studio, a browser and other
-  builds kept 6 to 9 of its 16 threads busy; on one thread the best is 0.59 s and the usual 0.65 to 0.8). With 2 mannequins and the same blocks it takes 0.37 s, with none
-  0.32 s: a mannequin costs about 45 ms (mesh 7, z-buffer 15, shading 13, the rest in what it adds to the pixels), the floor and sky 80, the blocks 150, the glow 45.
+  **0.42 s at best and 0.50 s as a rule on the laptop this was built on** (a Ryzen 7 5825U, 8 cores at 2 GHz, best and median of 10 runs while the studio, a browser and other
+  builds kept about 8 of its 16 threads busy; it reaches 0.65 s when the machine is saturated, and on one thread the best is 0.58 s and the median 0.67). With 2 mannequins and
+  the same blocks it takes 0.36 s, with none 0.29 s: a mannequin costs about 30 to 40 ms (mesh 7, z-buffer 15, shading 13, the rest in what it adds to the pixels), the floor
+  and sky 80, the blocks 150, the glow 45.
   `tests/test_lit.py` asserts the frame (below 0.6 s when the machine is quiet, 1 s when it is busy) and prints the time either way. A frame in the browser takes about
   30 ms at that size on the software GL of a headless Firefox, and a few milliseconds on a GPU.
 
