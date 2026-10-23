@@ -788,7 +788,7 @@ const shot = { id: 'sht_1', name: 'S', duration: 60, fps: 24, width: 1920, heigh
 // 2. The timeline: a row for a block that moves, after the cameras; none for one that stands still
 {
   const M = TM.buildModel({ shot, jobs: [], drawings: [], selection: {}, scene: null });
-  assert.deepEqual(M.rows.map((r) => [r.id, r.type]), [['cam2d', 'cam2d'], ['cam3d', 'cam3d'], ['obj:o2', 'object']]);
+  assert.deepEqual(M.rows.filter((r) => r.type !== 'sound').map((r) => [r.id, r.type]), [['cam2d', 'cam2d'], ['cam3d', 'cam3d'], ['obj:o2', 'object']]);   // (the sound lanes come with every shot)
   const row = M.rows[2];
   assert.equal(row.h, TM.ROW_H.obj); assert.equal(row.object, cup); assert.deepEqual(row.keys.map((k) => k.f), [0, 30]); assert.equal(row.holds.length, 1);
   const geo = new TM.Geo(); geo.duration = 60; geo.ppf = 10; geo.viewW = 800; geo.viewH = 300;
@@ -806,7 +806,7 @@ const shot = { id: 'sht_1', name: 'S', duration: 60, fps: 24, width: 1920, heigh
   assert.match(keyTip.title, /^Key of Cup · frame 30/); assert.ok(keyTip.lines[0].includes('turned 90°'));
   assert.ok(TM.describe(TM.hitTest(M, geo, geo.cx(25), y), M, state).lines.join(' ').includes('left out of background pictures'));
   const none = TM.buildModel({ shot: { ...shot, objects: [counter] }, jobs: [], drawings: [], selection: {}, scene: null });
-  assert.deepEqual(none.rows.map((r) => r.type), ['cam2d', 'cam3d']);
+  assert.deepEqual(none.rows.map((r) => r.type).filter((t) => t !== 'sound'), ['cam2d', 'cam3d']);
 }
 
 // 3. The viewport's actions call the studio's routes and take its version of the shot afterwards

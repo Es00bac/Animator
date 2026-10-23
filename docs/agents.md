@@ -107,7 +107,7 @@ message (the studio's own state is unaffected).
 
 ## Tools
 
-97 tools; names are grouped by prefix, and each description teaches its conventions (rig angles, cheap motion before
+100 tools; names are grouped by prefix, and each description teaches its conventions (rig angles, cheap motion before
 drawn motion, "always `render_guide` before drawing", "references must be approved before use", review policy).
 
 | Group | Tools |

@@ -362,7 +362,7 @@ class DirectorMcpTest(DirectorBase):
 
     def test_claude_reaches_the_studio_through_mcp(self):
         done = self.check("claude")
-        self.assertRegex(done["messages"][-1]["text"], r"exposed \d\d tools")
+        self.assertRegex(done["messages"][-1]["text"], r"exposed \d+ tools")
 
     def test_codex_reaches_the_studio_through_mcp(self):
         self.check("codex")
