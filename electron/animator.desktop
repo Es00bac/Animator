@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Animator
+GenericName=Animation Studio
+Comment=Direct an animation by conversation: library, staging, drawings, review and export
+Exec=animator %U
+Icon=animator
+Terminal=false
+Categories=Graphics;Video;AudioVideo;
+Keywords=animation;animatic;cartoon;film;storyboard;
+StartupNotify=true
+# The window class main.cjs gives the window: app.setName('animator') and desktopName "animator.desktop" in package.json.
+StartupWMClass=animator
+SingleMainWindow=true

@@ -99,6 +99,7 @@ const ctx = {
   },
 };
 window.animator = ctx; // handy for debugging in the console
+if (window.animatorDesktop) import('./desktop.js').then((m) => m.mount(ctx)).catch((e) => console.error('desktop.js', e));   // inside the desktop app (electron/): its menus drive the page
 
 // Debounced refreshes driven by studio events.
 const pending = new Set();

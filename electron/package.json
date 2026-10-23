@@ -1,0 +1,9 @@
+{
+  "name": "animator",
+  "productName": "Animator",
+  "version": "0.1.0",
+  "description": "Desktop app for the Animator studio: an Electron window around the localhost studio, with its menus in the global menu bar",
+  "main": "main.cjs",
+  "desktopName": "animator.desktop",
+  "private": true
+}
