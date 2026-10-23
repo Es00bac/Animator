@@ -1,19 +1,21 @@
 // Animatic stand-in for a background with no painted image yet: the server's layout guide
 // (/api/shots/{id}/layout.png, same camera as the pose guides) or, if that route is unavailable,
 // a floor grid projected here with the same staging camera.
-import { cameraAt, cameraBasis } from './rig3d.js';
+import { cameraAt, cameraBasis, isAnimated, objectsAt } from './rig3d.js';
 
-// Short hash of whatever changes the layout picture (staging camera and layout blocks).
+// Short hash of whatever changes the layout picture (staging camera and layout blocks; a block held in a hand also follows the
+// holder's pose keys).
 export function layoutHash(shot) {
-  const s = JSON.stringify([shot.camera3d || null, shot.objects || null]);
+  const held = (shot.objects || []).some((o) => (o.holds || []).length);
+  const s = JSON.stringify([shot.camera3d || null, shot.objects || null, held ? (shot.cast || []).map((c) => [c.id, c.keys]) : null]);
   let h = 2166136261;
   for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
   return (h >>> 0).toString(36);
 }
 
-// A still staging camera needs one picture (f=0); a moving one needs one per frame.
+// A still staging camera and still blocks need one picture (f=0); a moving camera or a block that moves needs one per frame.
 export function layoutUrl(shot, f, size = [shot.width || 1920, shot.height || 1080]) {
-  const moving = (shot.camera3d?.keys || []).length > 1;
+  const moving = (shot.camera3d?.keys || []).length > 1 || (shot.objects || []).some(isAnimated);
   const fr = moving ? Math.round(f) : 0;
   return `/api/shots/${shot.id}/layout.png?f=${fr}&size=${size[0]}x${size[1]}&v=${layoutHash(shot)}`;
 }
@@ -45,7 +47,7 @@ export function drawGridFallback(g, shot, f, w, h) {
   g.stroke();
   g.strokeStyle = 'rgba(110,116,128,0.7)';
   g.beginPath();
-  for (const o of shot.objects || []) {
+  for (const o of objectsAt(shot, f)) {   // (a block that moves, where it is at f)
     const [px, py, pz] = o.pos || [0, 0, 0];
     const [sx, sy, sz] = o.size || [1, 1, 1];
     const c = [[-1, -1, -1], [1, -1, -1], [1, 1, -1], [-1, 1, -1], [-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1]]

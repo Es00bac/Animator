@@ -1091,3 +1091,137 @@ def screen_bounds(shot: dict, member: dict, f: float, W: int, H: int, part: str 
             xs += [x - rp, x + rp]
             ys += [y - rp, y + rp]
     return [min(xs), min(ys), max(xs), max(ys)] if xs else None
+
+
+# Layout blocks that move ----------------------------------------------------------------------------------------------
+# docs/design.md "Props that move". A block (a cup, a pot, a chair, a door) stands where its `pos` and `rot_y` say until
+# it is given `keys` ({f, pos, rot [x, y, z] degrees, ease}, evaluated like camera keys) and/or `holds` ({cast_id, joint,
+# from, to, offset, rot, land}: for frames from..to it follows that joint of that character, `offset` meters and `rot`
+# degrees in the joint's frame; `to` null = until it is let go; `land` {pos, rot}, when it has one, is the exact pose the
+# block is left in, where the hand only brings it, as when it is set down on a table). object_at is the one place that says
+# where a block is at a frame; every drawing of blocks, the viewport and the holdout mattes ask it.
+# AGENT-CONTRACT: web/js/rig3d.js objectAt repeats these steps; change both sides together (tests/test_props.py).
+def euler_matrix(rot) -> list:
+    """The rotation of a block turned `rot` = [x, y, z] degrees: Ry(y) · Rx(x) · Rz(z), the order of a joint's local
+    rotation. With only y it is Ry, the turn about the vertical that rot_y has always meant."""
+    x, y, z = (list(rot or []) + [0.0, 0.0, 0.0])[:3]
+    return _mul(_mul(rot_y(y), rot_x(x)), rot_z(z))
+
+
+def matrix_euler(m) -> list:
+    """[x, y, z] degrees whose euler_matrix is m (x within ±90; at x = ±90, where y and z turn the same way, z is 0)."""
+    s = max(-1.0, min(1.0, -m[1][2]))
+    if abs(s) > 0.9999999:
+        return [math.copysign(90.0, s), math.degrees(math.atan2(-m[2][0], m[0][0])), 0.0]
+    return [math.degrees(math.asin(s)), math.degrees(math.atan2(m[0][2], m[2][2])), math.degrees(math.atan2(m[1][0], m[1][1]))]
+
+
+def is_animated(obj: dict) -> bool:
+    """Whether a block moves: it has keys or holds."""
+    return bool(obj.get("keys") or obj.get("holds"))
+
+
+def block_matrix(obj: dict) -> list:
+    """The rotation of a block as it is drawn: its `rot` when it has one (a block from object_at), else its rot_y."""
+    rot = obj.get("rot")
+    if rot is not None:
+        return euler_matrix(rot)
+    return rot_y(float(obj.get("rot_y") or 0))
+
+
+def _held_pose(shot: dict, hold: dict, f: float):
+    """(pos, rot) of a held block's origin at frame f, or None when the holder or its joint is gone."""
+    member = next((c for c in shot.get("cast") or [] if c["id"] == hold.get("cast_id")), None)
+    if not member or hold.get("joint") not in JOINT_INDEX:
+        return None
+    j = solve(evaluate(member.get("keys") or [], f), member.get("body"))[hold["joint"]]
+    d = _apply(j["rot"], hold.get("offset") or [0.0, 0.0, 0.0])
+    return [j["pos"][i] + d[i] for i in range(3)], matrix_euler(_mul(j["rot"], euler_matrix(hold.get("rot"))))
+
+
+def _short(d: float) -> float:
+    """An angle difference turned into -180 <= d < 180: the short way round."""
+    return d - 360.0 * math.floor((d + 180.0) / 360.0)
+
+
+def _key_rot(key: dict, base_rot: list) -> list:
+    if key.get("rot") is not None:
+        return [float(c) for c in (list(key["rot"]) + [0.0, 0.0, 0.0])[:3]]
+    if key.get("rot_y") is not None:
+        return [0.0, float(key["rot_y"]), 0.0]
+    return list(base_rot)
+
+
+def _free_pose(shot: dict, obj: dict, f: float):
+    """(pos, rot) of a block that no hold has: its keys (the first holds before it, the last after it), with one more key
+    where each hold lets go (the pose it was let go in, which then holds until the next key), and no motion towards
+    the place where a hold takes it (it stays put until then). Without keys or holds, its own pos and rot_y."""
+    base_pos, base_rot = list(obj.get("pos") or [0.0, 0.0, 0.0]), [0.0, float(obj.get("rot_y") or 0), 0.0]
+    holds = [h for h in obj.get("holds") or [] if _held_pose(shot, h, h["from"]) is not None]
+    entries = []     # kind 0: where a hold takes the block (nothing moves towards it), 1: a key, 2: where a hold let go
+    for k in obj.get("keys") or []:
+        if not any(h["from"] <= k["f"] and (h.get("to") is None or k["f"] <= h["to"]) for h in holds):
+            entries.append({"f": k["f"], "pos": list(k.get("pos") or base_pos), "rot": _key_rot(k, base_rot),
+                            "ease": k.get("ease", "linear"), "kind": 1})
+    for h in holds:
+        entries.append({"f": h["from"], "kind": 0})
+        if h.get("to") is not None:
+            land = h.get("land")
+            if land:
+                pos, rot = [float(c) for c in land["pos"]], [float(c) for c in land["rot"]]
+            else:
+                pos, rot = _held_pose(shot, h, h["to"])
+            entries.append({"f": h["to"], "pos": pos, "rot": rot, "ease": "linear", "kind": 2})
+    if not entries:
+        return base_pos, base_rot
+    entries.sort(key=lambda e: (e["f"], e["kind"]))
+    if entries[0]["kind"] != 1:       # before its first hold lets go, it stands where it was set
+        entries.insert(0, {"f": -math.inf, "pos": base_pos, "rot": base_rot, "ease": "linear", "kind": 2})
+    i = -1
+    for n, e in enumerate(entries):
+        if e["f"] <= f:
+            i = n
+    if i < 0:
+        return list(entries[0]["pos"]), list(entries[0]["rot"])
+    while entries[i]["kind"] == 0 and i > 0:
+        i -= 1
+    a = entries[i]
+    b = entries[i + 1] if i + 1 < len(entries) else None
+    if b is None or b["kind"] == 0 or a["f"] == -math.inf:
+        return list(a["pos"]), list(a["rot"])
+    span = b["f"] - a["f"]
+    t = timing.ease(a["ease"], (f - a["f"]) / span if span else 1.0)
+    to_rot = list(b["rot"])
+    if a["kind"] == 2:   # from where it was let go, the short way round to the key's turn
+        to_rot = [a["rot"][c] + _short(to_rot[c] - a["rot"][c]) for c in range(3)]
+    return timing.lerp(list(a["pos"]), list(b["pos"]), t), timing.lerp(list(a["rot"]), to_rot, t)
+
+
+def object_at(shot: dict, obj: dict, f: float) -> dict:
+    """The block as it is at frame f: the block itself when it never moves, else a copy with `pos`, `rot` ([x, y, z]
+    degrees) and `rot_y` (= rot[1]) of that frame, and `held` ({cast_id, joint, from, to}) while a character holds it."""
+    if not is_animated(obj):
+        return obj
+    f = float(f)
+    for h in sorted(obj.get("holds") or [], key=lambda h: h["from"], reverse=True):   # the latest hold that covers f
+        if h["from"] <= f and (h.get("to") is None or f <= h["to"]):
+            pose = _held_pose(shot, h, f)
+            if pose:
+                return {**obj, "pos": pose[0], "rot": pose[1], "rot_y": pose[1][1],
+                        "held": {k: h.get(k) for k in ("cast_id", "joint", "from", "to")}}
+    pos, rot = _free_pose(shot, obj, f)
+    return {**obj, "pos": pos, "rot": rot, "rot_y": rot[1]}
+
+
+def objects_at(shot: dict, f: float) -> list:
+    """Every block of the shot as it is at frame f (the shot's own list when none of them moves)."""
+    objs = shot.get("objects") or []
+    if not any(is_animated(o) for o in objs):
+        return objs
+    return [object_at(shot, o, f) for o in objs]
+
+
+def block_center(obj: dict) -> list:
+    """The middle of a block's volume in the world (obj as returned by object_at)."""
+    d = _apply(block_matrix(obj), [0.0, float(obj["size"][1]) / 2, 0.0])
+    return [obj["pos"][i] + d[i] for i in range(3)]

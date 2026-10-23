@@ -32,7 +32,8 @@ export function mount(container, ctx) {
     geo, frame: 0, fps: 24, notes: [], noteHits: [], hover: null, selectedNote: null,
     cutDrag: null,   // a cut point being moved on the Cuts row: {index, to, from}
     get M() { return M; },
-    isSelected: (r) => !!r.layer && (ctx.state.selection.layerId === r.id || (!ctx.state.selection.layerId && !!r.cast && r.cast.id === ctx.state.selection.castId)),
+    isSelected: (r) => (r.type === 'object' ? ctx.state.selection.objectId === r.object.id : !!r.layer && (ctx.state.selection.layerId === r.id || (!ctx.state.selection.layerId && !!r.cast && r.cast.id === ctx.state.selection.castId))),
+    holder: (castId) => ctx.state.shot?.cast.find((c) => c.id === castId)?.name,   // who holds a block that moves, for its bar
   };
   let loop = load('loop', true), autoFit = true, theme = null, raf = 0, animTimer = 0, scrub = null, dpr = 1, titleDrag = null;
   ctx.state.loop = loop;
@@ -171,6 +172,7 @@ export function mount(container, ctx) {
 
   // Row headers ------------------------------------------------------------------------------------------------
   function selectRow(row) {
+    if (row.type === 'object') { if (ctx.state.selection.objectId !== row.object.id) ctx.select('objectId', row.object.id); return; }   // the viewport picks the block
     if (!row.layer) return;
     if (ctx.state.selection.layerId !== row.id) ctx.select('layerId', row.id);
     if (row.cast && ctx.state.selection.castId !== row.cast.id) ctx.select('castId', row.cast.id);
@@ -198,6 +200,14 @@ export function mount(container, ctx) {
       const title = is3 ? (cam ? `${cam.name}: the camera being worked on (picked in Rig & staging). Its keys over the whole scene are shown; the pose guides, and so the drawings of ${cam.own ? 'this shot' : 'the shots cut from it'}, are made from it` : 'Staging camera (3D): the viewpoint the pose guides, and so the drawings, are made from') : 'Camera move (2D): pans, zooms and roll applied over the finished layers';
       return el('div', { class: `tl-head cam ${is3 ? 'c3' : 'c2'}`, style, title },
         el('span', { class: 'tl-kind', style: cam ? { color: `var(--cam-${cam.index % 8})` } : null }, icon(is3 ? 'camera' : 'move', 15)), el('span', { class: 'tl-name' }, is3 ? (cam ? cam.name : 'Staging camera') : 'Camera move'), el('em', { class: 'tl-sub' }, is3 ? (cam ? (cam.own ? 'this shot’s camera' : 'picked camera') : '3D') : '2D'));
+    }
+    if (row.type === 'object') {
+      const ob = row.object, n = row.keys.length, hn = row.holds.length;
+      const sub = [n ? `${n} key${n === 1 ? '' : 's'}` : '', hn ? `${hn} hold${hn === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ');
+      return el('div', { class: `tl-head obj${S.isSelected(row) ? ' sel' : ''}`, style, role: 'button', tabindex: '0', title: `${ob.name}: a layout block that moves. ◆ marks where it is keyed; a bar is the stretch a character holds it. Click to select it (its inspector is in Rig & staging).`,
+        onclick: () => selectRow(row), onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); selectRow(row); } },
+        oncontextmenu: (e) => { e.preventDefault(); selectRow(row); showMenu(objectItems(row), e.clientX, e.clientY, ob.name); } },
+      el('span', { class: 'tl-kind' }, icon('block', 15)), el('span', { class: 'tl-text' }, el('span', { class: 'tl-name' }, ob.name), el('em', { class: 'tl-sub' }, sub || 'moves')));
     }
     const l = row.layer, hidden = l.visible === false, cel = row.type === 'cel';
     const sub = cel ? `${row.counts.approved} of ${row.counts.total} approved` : (KIND_LABEL[kindOf(l)] || l.kind);
@@ -261,6 +271,13 @@ export function mount(container, ctx) {
   }
 
   // Context menu and the selected-row toolbar ----------------------------------------------------------------
+  // A block that moves: key it where it is at the playhead, or let go of it there when a character holds it.
+  function objectItems(row) {
+    const ob = row.object, f = ctx.state.frame, held = row.holds.find((h) => h.from < f && (h.to == null || f <= h.to));
+    return [{ label: `Key it here, at frame ${f}`, hint: 'it stands where it is now at this frame, and moves between its keys', disabled: !!row.holds.find((h) => h.from <= f && (h.to == null || f <= h.to)), run: () => act.keyObject(ob, f) },
+      { label: held ? `Let go of it here, at frame ${f}` : 'Let go of it here', hint: held ? 'the character’s hand lets go; the block stays where it is' : 'only while a character holds it', disabled: !held, run: () => act.releaseObject(ob, f) }];
+  }
+
   function layerItems(row) {
     const items = [];
     const f = ctx.state.frame;
@@ -508,13 +525,13 @@ export function mount(container, ctx) {
     }
     selectRow(hit.row);
     if (!hit.outside) { ctx.state.playing = false; ctx.setFrame(hit.frame); }
-    const items = layerItems(hit.row);
+    const items = hit.row.type === 'object' ? objectItems(hit.row) : layerItems(hit.row);
     if (hit.diamond) items.unshift({ label: 'Delete this key', hint: 'same as Alt-click', run: () => act.deleteKey(hit.diamond, hit.row) }, { sep: true });
     const job = hit.row.type === 'cel' && !hit.diamond ? jobAt(hit.row, hit.frame) : null;
     if (job) items.push({ sep: true }, { label: 'What the model sees', hint: 'the pictures and words the image model is given', run: () => ctx.showModelSees(job) },
       { label: 'Show this drawing in Review', run: () => act.openInReview({ job_id: job }) });
     else if (hit.row.type === 'layer' && hit.row.job) items.push({ sep: true }, { label: 'What the model sees', hint: 'for the background picture', run: () => ctx.showModelSees(hit.row.job.id) });
-    const title = hit.row.layer ? `${hit.row.layer.name} · frame ${hit.frame}` : `frame ${hit.frame}`;
+    const title = hit.row.layer ? `${hit.row.layer.name} · frame ${hit.frame}` : hit.row.object ? `${hit.row.object.name} · frame ${hit.frame}` : `frame ${hit.frame}`;
     if (items.length) showMenu(items, e.clientX, e.clientY, title);
   });
 

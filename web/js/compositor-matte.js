@@ -9,21 +9,27 @@
 // (its outline seen from the camera, widened a little), and since the rays that hit a solid form a cone, so the pixels do, each
 // row of a block is filled between its first and last hit. Where compose.py's arithmetic differs from the geometry (a ray
 // along a cylinder's axis, which guide._quad turns away), the pixels are tried one by one so that the grid is still the same.
-import { cameraBasis } from './rig3d.js';
+import { blockMatrix, cameraBasis } from './rig3d.js';
 
 const rad = (d) => (d * Math.PI) / 180;
 const SHAPES = new Set(['box', 'cylinder', 'sphere']);
 
-// The blocks as guide._Block reads them, each enlarged by `grow` meters (size + 2 grow, its base lowered by grow).
+// The blocks as guide._Block reads them, each enlarged by `grow` meters (size + 2 grow, its base lowered by grow along its own
+// up axis). A block that moves comes from objectAt (rig3d.js), turned as its `rot` says; one that stands still, about the vertical
+// by rot_y: `m` is its rotation (rows), as rig.block_matrix.
 export function matteBlocks(objects, grow = 0) {
   const g = Number(grow) || 0;
   return (objects || []).map((o) => {
     let size = (o.size && o.size.length ? o.size : [1, 1, 1]).map(Number);
     let pos = (o.pos && o.pos.length ? o.pos : [0, 0, 0]).map(Number);
-    if (g) { size = size.map((c) => c + 2 * g); pos = [pos[0], pos[1] - g, pos[2]]; }
+    const m = blockMatrix({ rot: o.rot && o.rot.length ? o.rot.map(Number) : null, rot_y: Number(o.rot_y) || 0 });
+    if (g) {
+      size = size.map((c) => c + 2 * g);
+      pos = [pos[0] - m[0][1] * g, pos[1] - m[1][1] * g, pos[2] - m[2][1] * g];
+    }
     return {
       shape: SHAPES.has(o.shape) ? o.shape : 'box', pos,
-      size: size.map((c) => Math.max(Math.abs(c), 1e-3)), rotY: Number(o.rot_y) || 0,
+      size: size.map((c) => Math.max(Math.abs(c), 1e-3)), m,
     };
   });
 }
@@ -61,10 +67,11 @@ export function blockMask(blocks, cam, W, H, ow, oh) {
 function castBlock(out, bounds, grid, eye, right, up, fwd, b) {
   const { mw, mh, focal, cx, cy } = grid;
   const hx = b.size[0] / 2, hy = b.size[1] / 2, hz = b.size[2] / 2, top = 2 * hy;
-  const a = rad(b.rotY), c = Math.cos(a), s = Math.sin(a);
-  // To the block's own frame (rot_y(-angle)): the eye, and the camera axes the pixel directions are built from.
+  const m = b.m;   // the block's rotation; its transpose takes a world direction into the block's own frame
+  const toBlock = (x, y, z) => [m[0][0] * x + m[1][0] * y + m[2][0] * z, m[0][1] * x + m[1][1] * y + m[2][1] * z, m[0][2] * x + m[1][2] * y + m[2][2] * z];
+  // To the block's own frame: the eye, and the camera axes the pixel directions are built from.
   const dx = eye[0] - b.pos[0], dy = eye[1] - b.pos[1], dz = eye[2] - b.pos[2];
-  const ex = c * dx - s * dz, ey = dy, ez = s * dx + c * dz;
+  const [ex, ey, ez] = toBlock(dx, dy, dz);
   const shape = b.shape;
   // A ray that starts inside the block never "enters" it.
   if (shape === 'sphere') {
@@ -87,7 +94,8 @@ function castBlock(out, bounds, grid, eye, right, up, fwd, b) {
     for (let i = 0; i < 8; i++) pts.push([i & 1 ? hx : -hx, i & 2 ? top : 0, i & 4 ? hz : -hz]);
   }
   const cam = pts.map(([lx, ly, lz]) => {   // camera coordinates (right, up, forward) of each corner, from the eye
-    const wx = b.pos[0] + c * lx + s * lz - eye[0], wy = b.pos[1] + ly - eye[1], wz = b.pos[2] - s * lx + c * lz - eye[2];
+    const wx = b.pos[0] + m[0][0] * lx + m[0][1] * ly + m[0][2] * lz - eye[0], wy = b.pos[1] + m[1][0] * lx + m[1][1] * ly + m[1][2] * lz - eye[1],
+      wz = b.pos[2] + m[2][0] * lx + m[2][1] * ly + m[2][2] * lz - eye[2];
     return [wx * right[0] + wy * right[1] + wz * right[2], wx * up[0] + wy * up[1] + wz * up[2], wx * fwd[0] + wy * fwd[1] + wz * fwd[2]];
   });
   const NEAR = 1e-9;
@@ -119,9 +127,7 @@ function castBlock(out, bounds, grid, eye, right, up, fwd, b) {
   const xn = new Float64Array(x1 - x0 + 1);
   for (let i = x0; i <= x1; i++) xn[i - x0] = (i + 0.5 - cx) / focal;
   // the camera axes in the block's frame: a pixel (xn, yn) looks along xn R + yn U + F, scaled to a unit vector
-  const R = [c * right[0] - s * right[2], right[1], s * right[0] + c * right[2]];
-  const U = [c * up[0] - s * up[2], up[1], s * up[0] + c * up[2]];
-  const F = [c * fwd[0] - s * fwd[2], fwd[1], s * fwd[0] + c * fwd[2]];
+  const R = toBlock(right[0], right[1], right[2]), U = toBlock(up[0], up[1], up[2]), F = toBlock(fwd[0], fwd[1], fwd[2]);
   const ox = ex / hx, oy = ey / hy - 1, oz = ez / hz;
   const g = {
     out, bounds, mw, x0, x1, y0, y1, xn, cy, focal, R, U, F, ex, ey, ez, hx, hy, hz, top, ox, oy, oz,

@@ -114,5 +114,34 @@ export function createActions(ctx) {
       const url = `${base()}/objects/${id}`;
       return save('Could not remove the block', () => ctx.api.del(url));
     },
+
+    // Blocks that move (docs/design.md "Props that move"). The studio works out where a block is at each frame, and what a character's
+    // arm does to pick something up or put it down, so these wait for its answer and then take its version of the shot (and scene).
+    keyObject(id, f, patch) {   // patch: {pos, rot_y, rot, ease}; what is left out stays what the block is at that frame
+      const url = `${base()}/objects/${id}/keys`;
+      return save('Could not key the block', async () => { const key = await ctx.api.put(url, { f, ...patch }); await again(); return key; });
+    },
+    deleteObjectKey(id, f) {
+      const url = `${base()}/objects/${id}/keys/${f}`;
+      return save('Could not remove the key', async () => { await ctx.api.del(url); await again(); return true; });
+    },
+    releaseObject(id, f) {
+      const url = `${base()}/objects/${id}/release`;
+      return save('Could not let go of the block', async () => { const r = await ctx.api.post(url, { f }); await again(); return r; });
+    },
+    deleteHold(id, start) {
+      const url = `${base()}/objects/${id}/holds/${start}`;
+      return save('Could not remove the hold', async () => { await ctx.api.del(url); await again(); return true; });
+    },
+    pickUp(castId, objectId, f, side) {
+      const url = `${base()}/cast/${castId}/pick-up`;
+      return save('Could not pick it up', async () => { const r = await ctx.api.post(url, { object_id: objectId, f, ...(side ? { side } : {}) }); await again(); return r; });
+    },
+    putDown(castId, f, { objectId, onto } = {}) {
+      const url = `${base()}/cast/${castId}/put-down`;
+      return save('Could not put it down', async () => { const r = await ctx.api.post(url, { f, ...(objectId ? { object_id: objectId } : {}), ...(onto ? { onto } : {}) }); await again(); return r; });
+    },
   };
+
+  async function again() { await ctx.refresh('shot'); await ctx.refresh('scene'); }   // (a scene's shots share the action: its document changed too)
 }

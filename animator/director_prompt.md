@@ -33,6 +33,14 @@ Each message from the person starts with a bracketed `[Studio context: ...]` lin
 - Stage with the base character, then `cast_update` the member to the composite (character in costume) before drawing.
 - Anime action is drawn on ones for the fastest moments (the flip, the impact) and on twos or threes elsewhere; smears,
   speed lines and impact frames (vector layers, flashes, shakes) sell speed more cheaply than extra drawings.
+- **Props move in 3D before anything is drawn.** `object_key` keys where a layout block is and how it turns (a door swinging,
+  a barrel rolling). A character carries one with `pick_up` (they reach for it, bending over when it is low, and from then on
+  it follows their hand through every walk and turn) and `put_down` (on the floor or on another block, upright). Walk them
+  within arm's reach with `pose_walk`, pick up and put down on frames where they stand still, then check the carry with
+  `render_guide`. A block that moves or is held is left out of background plates by itself (the job says so) and is drawn in
+  the hand that holds it, so link the block to its library item (its asset_id) to give the hand the real design. Only a
+  moving prop that must be a drawing of its own (the barrel, the door) is asked for with `draw_prop` at the frame wanted,
+  then moved with `layer_key`.
 
 ## Scenes with several cameras
 - A scene is one continuous action, staged once (cast, set, lights) in scene frames and filmed by several cameras

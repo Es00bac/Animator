@@ -27,6 +27,7 @@ const ICONS = {
   fill: '<path d="M2.5 11.5h2.8M7 11.5h2.8M11.5 11.5H14"/><rect x="2.5" y="4" width="3.2" height="5" rx=".6"/><rect x="9.3" y="4" width="3.2" height="5" rx=".6"/>',
   note: '<path d="M2.6 3.4h10.8v7H8.6L5.6 13.2v-2.8H2.6z"/><path d="M5.2 6.9h5.6"/>',
   cuts: '<rect x="2" y="4" width="12" height="8" rx="1.4"/><path d="M6.4 4v8M10 4v8"/>',
+  block: '<path d="M8 2.2l5.4 2.8v6L8 13.8 2.6 11V5z"/><path d="M2.8 5.1L8 7.8l5.2-2.7M8 7.8v6"/>',
   cut: '<circle cx="4.4" cy="4.6" r="1.7"/><circle cx="4.4" cy="11.4" r="1.7"/><path d="M5.9 5.6L13.4 11.6M5.9 10.4L13.4 4.4"/>',
   scene: '<rect x="2" y="3" width="12" height="10" rx="1.6"/><path d="M6.6 5.8l3.6 2.2-3.6 2.2z" fill="currentColor" stroke="none"/>',
   stop: `<rect x="4" y="4" width="8" height="8" rx="1.2" ${SOLID}/>`,

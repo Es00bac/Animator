@@ -4,7 +4,7 @@
 // viewport-camera.js). "Look through camera" shows exactly what the shot camera sees at this frame, masked to the shot's frame.
 // "Set camera from view" turns the editor view into a camera key. Math and mannequin drawing come from rig3d.js.
 import { el } from './ui.js';
-import { cameraAt, cameraBasis, drawMannequins, evaluatePose, loadRig, project, rigDef, solve } from './rig3d.js';
+import { cameraAt, cameraBasis, drawMannequins, evaluatePose, isAnimated, loadRig, objectsAt, project, rigDef, solve } from './rig3d.js';
 import { mouthsAt } from './sound-math.js';
 import { createActions } from './viewport-actions.js';
 import { coneDepth, drawCone, drawConeWash, drawGuides, drawTrail, lookCamera, shotCameras } from './viewport-camera.js';
@@ -16,7 +16,7 @@ import { LOOK_DEG_PER_PX, createFlyKeys, dolly, eyePos, isFlyKey, lookAround, lo
 import { showGuide } from './viewport-guide.js';
 import { mountInspector } from './viewport-inspector.js';
 import { clamp, distToSegment, fitPoints, floorHit, inPoly, orbitCamera, panOrbit, v3 } from './viewport-math.js';
-import { blockOccluders, dotColor, drawAxes, drawBlock, drawBlocks, drawFloor, drawFloorTone, drawHalo, drawMotionPath, drawShadow, hexRgb, jointPoints, sortBlocks } from './viewport-scene.js';
+import { blockOccluders, dotColor, drawAxes, drawBlock, drawBlocks, drawFloor, drawFloorTone, drawHalo, drawMotionPath, drawObjectPath, drawShadow, hexRgb, jointPoints, objectPath, sortBlocks } from './viewport-scene.js';
 import { buildToolbar } from './viewport-toolbar.js';
 import { fmt, store } from './viewport-ui.js';
 
@@ -44,6 +44,14 @@ export async function mount(container, ctx) {
     flown: false,                       // Fly moved the camera since Orbit last chose its pivot
     pv: { cast: null, cam: null },   // local previews while a slider or the floor ring is being dragged
   };
+  // The picked block is shared with the timeline (a block that moves has a row there): picking one here selects its row, and picking its
+  // row picks it here.
+  let pickedObject = null;
+  Object.defineProperty(S, 'object', { enumerable: true, get: () => pickedObject, set: (id) => {
+    id = id || null;
+    if (id === pickedObject) return;
+    pickedObject = id; ctx.state.selection.objectId = id; ctx.emit('select', { kind: 'objectId', id });
+  } });
   if (!VIEWS.includes(S.view)) S.view = 'shot';
   if (S.view !== 'shot') S.nav = S.view;
   if (S.nav !== 'fly') S.nav = 'orbit';
@@ -69,6 +77,7 @@ export async function mount(container, ctx) {
     get view() { return S.view; },
     get joint() { return S.joint; },
     get object() { return S.object; },
+    selectedObject: () => (camShot()?.objects || []).find((o) => o.id === S.object) || null,
     setView(v) {
       if (v === S.view || !VIEWS.includes(v)) return;
       if (v === 'orbit') settle();   // turn about what Fly was looking at
@@ -263,6 +272,15 @@ export async function mount(container, ctx) {
     g.restore();
   }
 
+  // The path of each block that moves, worked out once per change of the shot (a held block needs its holder solved at every sample).
+  const pathCache = new Map();
+  function pathOf(shot, ob) {
+    let p = pathCache.get(ob.id);
+    if (!p) { p = objectPath(shot, ob, Math.max(1, shot.duration - 1), Math.max(2, Math.ceil(shot.duration / 90))); pathCache.set(ob.id, p); }
+    return p;
+  }
+  const hexCss = (hex) => { const c = hexRgb(hex).map((v) => Math.round(v * 0.55)); return `rgb(${c[0]},${c[1]},${c[2]})`; };
+
   function drawWorld(V, T, shot, scene, sel, f) {
     const px = 1 / V.s;
     const isShot = V.kind === 'shot';
@@ -289,8 +307,16 @@ export async function mount(container, ctx) {
       return { c, cam, o: { px, rgb: T.camsRgb[i], color: T.cams[i], halo: T.dark ? 'rgba(20,21,24,.85)' : 'rgba(255,255,255,.85)', live: c.live || !c.scene, selected: c.scene && c.selected, multi: list.length > 1, dim: 0.4, far: coneDepth(cam), aspect: GW / GH, duration: span.duration, first: span.first, offset: span.offset, unit: clamp(Math.hypot(...cam.pos.map((v, k) => v - V.cam.pos[k])) * 0.04, 0.1, 0.75) } };
     }).sort((a, b) => (a.o.live - b.o.live) || (a.o.selected - b.o.selected));   // the live camera is drawn last, over the others
     for (const { c, o } of cams) if (S.paths) drawTrail(g, V, c, o);
-    // Blocks next; a block that hides part of a figure is painted again at the right moment while the figure is drawn.
-    const ordered = sortBlocks(V, shot.objects || []);
+    // Where the blocks that move go (the selected one stronger), then the blocks as they are at the playhead; a block that hides part
+    // of a figure is painted again at the right moment while the figure is drawn.
+    if (S.paths) {
+      for (const ob of shot.objects || []) {
+        if (!isAnimated(ob)) continue;
+        const p = pathOf(shot, ob);
+        drawObjectPath(g, V, p.pts, p.keys, { px, color: hexCss(ob.color), alpha: ob.id === S.object ? 0.95 : 0.5, selected: ob.id === S.object });
+      }
+    }
+    const ordered = sortBlocks(V, objectsAt(shot, f));
     const bo = { px, accent: T.accent, selectedId: S.object };
     const blocks = drawBlocks(g, V, ordered, bo);
     for (const { cam, o } of cams) drawConeWash(g, V, cam, o);   // what the shot camera sees, under the figures
@@ -496,7 +522,10 @@ export async function mount(container, ctx) {
       const h = c.body?.height_m ?? 1.7;
       for (const k of c.keys) { pts.push([k.root.pos[0], k.root.pos[1], k.root.pos[2]], [k.root.pos[0], k.root.pos[1] + h, k.root.pos[2]]); }
     }
-    for (const o of shot.objects || []) pts.push(o.pos, [o.pos[0], o.pos[1] + o.size[1], o.pos[2]]);
+    for (const o of shot.objects || []) {
+      pts.push(o.pos, [o.pos[0], o.pos[1] + o.size[1], o.pos[2]]);
+      for (const k of o.keys || []) if (k.pos) pts.push(k.pos);   // where a block that moves goes
+    }
     if (withCamera) for (const k of sc ? sc.cameras.flatMap((c) => c.keys) : shot.camera3d?.keys || []) pts.push(k.pos);
     return pts;
   }
@@ -766,9 +795,10 @@ export async function mount(container, ctx) {
     const s = ctx.state.shot;
     if (s && !s.cast.some((c) => c.id === ctx.state.selection.castId) && s.cast.length) { ctx.state.selection.castId = s.cast[0].id; }
     if (kind === 'cameraId') { hudKey = ''; toolbar.sync(); }   // another camera is being worked on: the labels and the camera section follow
+    if (kind === 'objectId' && ctx.state.selection.objectId !== pickedObject) { pickedObject = ctx.state.selection.objectId; toolbar.sync(); }   // picked on the timeline
     schedule();
   });
-  ctx.on('scene', () => { sceneBox = undefined; hudKey = ''; toolbar.sync(); schedule(); });
+  ctx.on('scene', () => { sceneBox = undefined; pathCache.clear(); hudKey = ''; toolbar.sync(); schedule(); });
   ctx.on('overview', schedule);
   ctx.on('tab', (e) => {
     if (e.area !== 'center') return;
@@ -776,7 +806,7 @@ export async function mount(container, ctx) {
     else flyKeys.clear();
   });
   ctx.on('shot', (shot) => {
-    sceneBox = undefined;
+    sceneBox = undefined; pathCache.clear();
     if (shot?.id !== shotId) {
       // Another shot of the scene we are in is the same set and action, so the view, the picked joint and block stay (playing the whole
       // scene crosses shots all the time).

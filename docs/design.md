@@ -155,7 +155,8 @@ A **scene** is one continuous piece of action: `cast` (pose keys in scene frames
 `environment_id`, `duration`, a list of `cameras` ({id, name, keys}: staging-camera keys in scene frames) and `cuts`
 ([{camera_id, start, end}] in scene frames). A **shot linked to a scene** carries `scene: {id, camera_id, start}`, its
 own `duration`, `layers` and drawings, and `cast_layers` ({cast id: cel layer id}); it stores no cast, set, lights,
-environment or staging camera of its own.
+environment or staging camera of its own. A block's `keys` and `holds` (see "Props that move") are in scene frames in the
+scene and in shot frames in a resolved shot (shifted by `-start` and back by `+start`, `scenes._shift_objects`).
 - `scenes.resolve(store, shot)` is the shot as everything else sees it: the scene's cast with keys shifted by `-start`
   (each member's `layer_id` from `cast_layers`), objects, lights (keys shifted), environment, and `camera3d` = the linked
   camera's keys shifted by `-start`. `Studio.shot()` and every reader of shots use it.
@@ -265,6 +266,88 @@ until the person has watched that and approved it.
   Shot tab says so and the timeline line is hidden. The frame strip has the state **Waiting for previs** (dashed amber cell, in the legend and the cell's
   tooltip), the top bar says "N waiting for previs approval", the focus menu marks shots whose previs is not approved, the "queued" toasts say a drawing
   waits, and Settings has the toggle with its explanation.
+
+## Props that move (`rig.object_at`, `carry.py`, `web/js/props.js`)
+A layout block stands where its `pos` and `rot_y` say until it is given `keys` or `holds`; then it is somewhere at every
+frame, and `rig.object_at(shot, block, f)` (browser: `rig3d.objectAt`) says where: a copy of the block with its `pos`,
+`rot` ([x, y, z] degrees) and `rot_y` (= rot[1]) of that frame, and `held` ({cast_id, joint, from, to}) while a character
+holds it. A block that never moves is returned as it is, so everything made before props could move is unchanged.
+`rig.objects_at(shot, f)` is the shot's blocks at f. **Everything that draws or uses blocks asks it**: the pose, layout,
+motion-strip, turnaround and labeled guides, the mannequin stand-ins (`guide._render`), `guide.block_bounds`, the
+holdout matte (`compose.block_grid` / `block_matte`), the depth sort (`compose.depth_keys`, `Studio.depth_order`), the
+layout stand-in of a background without a picture (`compose._layout_image`), `breakdown`, `Studio._target_point` (reach,
+look, sit at a block's place at that frame), and in the browser the viewport, the holdouts and depth sort of the
+compositor (`compositor-matte.js` takes a block's whole rotation), `stage-layout.js` and the stand-ins
+(`compositor-held.js`).
+- **keys** `[{f, pos [x, y, z], rot [x, y, z] (or rot_y), ease}]` are evaluated like the staging camera's (`timing.segment`
+  and `ease`: before the first key the first holds, after the last the last; the ease of the earlier key shapes its
+  segment, `hold` keeps its value until the next key). A key without `pos` keeps the block's own, one without `rot` its own
+  `rot_y`. A block with several keys that stood still before gets a key at frame 0 where it stood (`set_object_key`).
+- **`rot`** is `Ry(y)·Rx(x)·Rz(z)` (the order of a joint's local rotation); with only y it is the turn about the vertical
+  that `rot_y` has always meant, so a block that is not tilted is drawn exactly as before. `rig.matrix_euler` inverts
+  it (x within ±90, z = 0 at x = ±90). The guides and mattes take the whole rotation (`guide._Block`, `meshes.fit`).
+- **holds** `[{cast_id, joint, from, to, offset [x, y, z], rot [x, y, z], carry?, land?}]`: for from ≤ f ≤ to (`to` null: until
+  it is let go) the block's origin is the joint's world position plus `offset` turned by the joint's world rotation, and its
+  rotation is the joint's times `euler(rot)`. It goes where the hand (or head, chest, pelvis) goes, whatever the character
+  does, so walks and turns carry it. The latest hold that covers f wins; a hold whose holder or joint is gone is ignored.
+- **After a hold** the block stays where it was let go: its pose at `to` (or `land` {pos, rot}, the exact pose a put-down
+  means, so a cup rests exactly on the table and upright; the hand only brings it there) holds until the next key,
+  towards which it then moves (turning the short way round, `rig._short`). Keys inside a hold are ignored, and a block
+  does not move *towards* the place a hold takes it: until it is picked up it stays at its last key.
+- `tests/test_props.py` keeps the two sides together: `objectAt` and the matte's ray grid are run under node against
+  random blocks, holds, keys, tilts and bodies and must agree with Python to 1e-9 (the matte's grid in all but 0.05 % of
+  its pixels).
+
+### Picking up and putting down (`carry.py`; `Studio.pick_up`, `put_down`, `object_key`, `release_object`)
+- **pick_up(cast, block, f)**: the hand nearer the block (or `side`) takes it at frame f. The hand is turned level toward
+  the block (its palm toward it, fingers wrapping its side: `carry.grasp`), the wrist is where that puts it and the arm is
+  solved with `rig.reach` (the elbow natural, the wrist within its range). If the arm does not get there standing, the body
+  bends over as little as it takes (`carry.STOOPS`: a hinge at the hips with the spine and head following, arms hanging
+  from the shoulders, then knees folding with the feet planted: `transitions._legs`); a block out of reach even then is
+  refused with how far it is and the advice to walk them closer. The reach starts 8 frames before (`frames`), the hold
+  begins at f with the relation the hand and block have there (no jump), and a carry pose follows 6 frames later (forearm
+  level in front of the chest, the block turned with the body). The hold stores that pose (`carry`): `Studio._carrying`
+  puts the arm back in it on every key of a later walk or turn while the block is held (the other arm swings), so the block
+  rides along and never drifts off the hand. Pick up standing: a walk or turn that overlaps the reach replaces its keys.
+- **put_down(cast, f, onto/at)**: onto the floor in front of them (or `at` [x, z] / [x, y, z]) or the top of block `onto`
+  (the nearest point of it that is within reach and clear of its edge). The same reach brings the block there upright over
+  the frames before f (at most `frames`, 8), the hold ends at f with `land` = that exact place, and the arm goes back to
+  rest 6 frames later. Another character's `pick_up` of a block takes it from the first one's hand: that hold ends where
+  the new one begins.
+- **object_key(block, f, pos?, rot?)** keys a block that is not held; **release** lets go of a held block where the hand is
+  (the interface's *Let go here*; `land` is dropped); removing a cast member removes the holds it had.
+- A person's changes to keys and holds, and to pick up and put down, need a reason like other edits of a shot's content.
+  `update_object` refuses `pos` and `rot_y` for a block with keys, and `fit_object` for a block that moves.
+
+### What props that move do to drawings
+- **Background plates never contain a block that moves or is held** (`Studio.freeze`, `background`): it is left out of the
+  layout guide, the prompt gets a paragraph naming it and saying not to paint it anywhere (`prompts.background`
+  `moving`), and `GET /api/jobs/{id}/inputs` says so in plain words (`left_out`, and the note: "Left out of the layout
+  guide and the words, because a background is one still picture: “Cup” is held by Mara (right hand) from frame 90 to
+  204. They are drawn with the character that holds them, or as their own layer (draw_prop)"). `paint_plates` and the
+  mapped plates leave them out the same way.
+- **The character that holds a block draws it**: its pose guide (and the motion strip, labeled copy and turnaround) shows
+  the block in the hand, a gray solid that hides the parts of the hand behind it and is hidden by the fingers in front
+  (`guide._render`: `hiding`), the cut-out canvas grows to hold it (`cel_window`), the registration target includes it, the
+  prompt has a `HELD:` paragraph ("the Cup (a cylinder) in the right hand … never draw the gray block itself") and, when the
+  block is linked to a library item with an approved hero view, that design is attached ("Design of the held Cup … draw it in
+  the hand exactly like this"). In `sees.py` these are the kind `held_design` and the paragraph "What the character holds".
+- A moving block that must be drawn on its own layer (a door that swings, a barrel that rolls) is asked for with `draw_prop`
+  at the frame wanted (the guide shows it where it is then) and moved with layer keys.
+- The animatic shows the held block with the mannequin stand-in (`guide.render_mannequins` `show`, `compositor-held.js`), and
+  the layout stand-in of a background with no picture shows every block where it is at the frame.
+
+### In the interface
+- The timeline gives a block that moves a **row** after the cameras: a diamond at each key (Alt-click deletes it, a
+  tooltip says where it is then), a bar for each hold ("held by Mara"; dashed to the end of the shot while it is not let
+  go), a right-click menu (**Key it here**, **Let go of it here**); clicking the row picks the block (`selection.objectId`,
+  shared with the viewport's picked block).
+- Rig & staging draws the blocks at the playhead (`objectsAt`), the path each takes (dashed in the block's colour, a diamond
+  at each key; the picked one stronger) and, in the **Layout blocks** section, the picked block's **Movement** box: what it
+  does in plain words ("Held by Mara (right hand) from 90 until it is put down", "Moves between frame 0 and frame 40"), its
+  keys and holds as lists with a remove button each, **Key it here** and **Let go here**. A block's position fields key it at
+  the playhead when it moves, and are locked while it is in a hand. The cast member's **Pick up & put down** section has the
+  two actions at the playhead with their plain-words hints.
 
 ## Workspaces and floor plans (`model.WORKSPACES`, `plans.py`)
 Each kind of thing is made in its workspace (character, outfit, accessory, prop, environment, style). Items record
@@ -452,7 +535,8 @@ rendered for frame f) multiplied by a mask of the listed layout blocks seen thro
 f: per output pixel, the ray through its center hits any block (each enlarged by `grow` meters) → 1, else 0,
 computed at half resolution and bilinearly upscaled (so edges are antialiased). `invert` uses 1 − mask. Put a
 holdout above the cel layers so set pieces painted in the plate stand in front of characters (fit the blocks to
-the painting with `fit_object`), or invert it to cut a vehicle's windows out of its interior.
+the painting with `fit_object`), or invert it to cut a vehicle's windows out of its interior. The blocks are as they are
+at f ("Props that move"; `grow` lowers a tilted block's base along its own up axis).
 
 ### Camera-mapped plates (`layer.projection`, background and image layers)
 `projection = {camera: {pos, target, fov, roll}, depth, feather}` pins an approved plate in the 3D
@@ -718,7 +802,7 @@ sees use the **body** mannequin, which reads as a figure in 3D at a glance:
 
 ## Pose guide image (`guide.py`, `guide_mesh.py`)
 Light neutral background (#f2f1ee); floor grid every 0.5 m (thin, light gray) to ±12 m with a
-slightly darker horizon-facing fade; layout blocks as flat-shaded light-gray solids with darker
+slightly darker horizon-facing fade; layout blocks (as they are at that frame) as flat-shaded light-gray solids with darker
 edges. The mannequin follows "Guide mannequin" above, rasterized with a z-buffer
 (per-pixel depth shading, facet edges from a face-id buffer so hidden edges never show), the head
 ellipsoid ray-cast into the same buffer with a lighter face disc, eyes and a nose cone toward
@@ -732,7 +816,7 @@ the **pose guide**, the **motion strip** (`guide.render_motion_strip`: the manne
 one panel per frame on one shared window, this frame outlined, so the model sees where every limb comes from and goes),
 each neighbour drawing with its own mannequin drawn over it, the labeled copy, the light study, the **turnaround**
 (`guide.render_pose_turnaround`: the same pose three-quarter, side and from above, relative to the shot camera, in one
-image), the backdrop, the style sample and a split cel's other part. Extra viewpoints share one image so they cost no
+image), the backdrop, the design of what the character holds, the style sample and a split cel's other part. Extra viewpoints share one image so they cost no
 attachment slot; whether more views help or crowd the model is to be measured on real frames (draw the same frames
 with and without them and compare). Before 2026-10-22 the cap was 10 and the light study, side
 view and backdrop were dropped from most in-betweens. A picture that does not fit under the cap is not attached; its

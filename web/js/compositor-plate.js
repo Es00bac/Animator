@@ -1,7 +1,7 @@
 // Camera-mapped plates and carry for the browser compositor: the math of docs/design.md ("Camera-mapped plates",
 // "Carry") exactly as animator/compose.py has it (plate_homography, _sees_plate, _blur_times, feather_bands,
 // carry_matrix). 3x3 matrices are row-major arrays of 9; the carry matrix is a canvas affine [a, b, c, d, e, f].
-import { cameraAt, cameraBasis, project, evaluatePose, solve, focalPx } from './rig3d.js';
+import { cameraAt, cameraBasis, project, evaluatePose, solve, focalPx, objectsAt, blockMatrix } from './rig3d.js';
 
 const mul3 = (a, b) => {
   const o = new Array(9);
@@ -131,10 +131,10 @@ export function plateOrder(layers, f, shot = null, rig = null) {
 // compose.depth_keys: layer id -> [camera depth, tie order]; a cel by its pelvis depth less 0.25 m, a head part after its
 // body, a set piece's cut-out by its block's nearest corner.
 export function depthKeys(rig, shot, f) {
-  const cam = cameraAt(shot, f), [, , fw] = cameraBasis(cam);
+  const cam = cameraAt(shot, f), { fwd: fw } = cameraBasis(cam);   // (cameraBasis returns {right, up, fwd}, not an array)
   const depth = (p) => (p[0] - cam.pos[0]) * fw[0] + (p[1] - cam.pos[1]) * fw[1] + (p[2] - cam.pos[2]) * fw[2];
   const cast = new Map((shot.cast || []).map((c) => [c.id, c]));
-  const objs = new Map((shot.objects || []).map((o) => [o.id, o]));
+  const objs = new Map(objectsAt(shot, f).map((o) => [o.id, o]));   // (a block that moves, where it is at f)
   const out = new Map();
   for (const l of shot.layers || []) {
     if (l.kind === 'cel' && cast.has(l.cast_id)) {
@@ -142,10 +142,10 @@ export function depthKeys(rig, shot, f) {
       const w = solve(rig, evaluatePose(m.keys || [], f), m.body || {});
       out.set(l.id, [depth(w.pelvis.pos) - 0.25, l.part === 'head' ? 1 : 0]);
     } else if (l.kind === 'image' && objs.has(l.object_id)) {
-      const o = objs.get(l.object_id), [sx, sy, sz] = o.size, a = ((o.rot_y || 0) * Math.PI) / 180;
+      const o = objs.get(l.object_id), [sx, sy, sz] = o.size, R = blockMatrix(o);
       let best = Infinity;
       for (const dx of [-sx / 2, sx / 2]) for (const dy of [0, sy]) for (const dz of [-sz / 2, sz / 2]) {
-        best = Math.min(best, depth([o.pos[0] + dx * Math.cos(a) + dz * Math.sin(a), o.pos[1] + dy, o.pos[2] - dx * Math.sin(a) + dz * Math.cos(a)]));
+        best = Math.min(best, depth([0, 1, 2].map((i) => o.pos[i] + R[i][0] * dx + R[i][1] * dy + R[i][2] * dz)));
       }
       out.set(l.id, [best, 0]);
     }

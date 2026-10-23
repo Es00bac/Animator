@@ -269,10 +269,9 @@ def carry_matrix(shot: dict, member: dict, d: float, f: float):
     return _T(cx1, cy1) @ np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]], float) @ _T(-cx0, -cy0)
 
 
-def block_matte(shot: dict, objects: list, f: float, ow: int, oh: int, grow: float = 0.0, window=None):
-    """Where the given layout blocks cover the frame at f through the staging camera: an "L" mask ow x oh (255 inside),
-    ray-cast at half resolution and smoothed up, so its edge is antialiased. grow (meters) enlarges each block, to cover
-    a painted object a little larger than its block."""
+def block_grid(shot: dict, objects: list, f: float, ow: int, oh: int, grow: float = 0.0, window=None):
+    """The half-resolution grid block_matte smooths up: (mw, mh, hit), hit a boolean array of mw x mh pixels (one ray through
+    each pixel's center; the blocks are as the caller gives them, see rig.objects_at)."""
     from . import guide
 
     W, H = int(shot.get("width", 1920)), int(shot.get("height", 1080))
@@ -285,9 +284,18 @@ def block_matte(shot: dict, objects: list, f: float, ow: int, oh: int, grow: flo
         if grow:
             size = [float(c) + 2 * grow for c in (o.get("size") or [1, 1, 1])]
             pos = list(o.get("pos") or [0, 0, 0])
-            o = {**o, "size": size, "pos": [pos[0], pos[1] - grow, pos[2]]}
+            down = rig._apply(rig.block_matrix(o), [0.0, -grow, 0.0])   # (straight down for a block that stands upright)
+            o = {**o, "size": size, "pos": [pos[0] + down[0], pos[1] + down[1], pos[2] + down[2]]}
         hit |= np.isfinite(guide._Block(o).entry(cam.pos, dirs))
-    mask = Image.fromarray((hit.reshape(mh, mw) * 255).astype(np.uint8), "L")
+    return mw, mh, hit.reshape(mh, mw)
+
+
+def block_matte(shot: dict, objects: list, f: float, ow: int, oh: int, grow: float = 0.0, window=None):
+    """Where the given layout blocks cover the frame at f through the staging camera: an "L" mask ow x oh (255 inside),
+    ray-cast at half resolution and smoothed up, so its edge is antialiased. grow (meters) enlarges each block, to cover
+    a painted object a little larger than its block. The blocks are as they are at f (rig.objects_at)."""
+    mw, mh, hit = block_grid(shot, objects, f, ow, oh, grow, window)
+    mask = Image.fromarray((hit * 255).astype(np.uint8), "L")
     return mask.resize((ow, oh), Image.BILINEAR)
 
 
@@ -298,7 +306,7 @@ def matte_image(store, shot: dict, layer: dict, f: float, ow: int, oh: int):
     world outside shows through and characters can pass in front of or behind the frame)."""
     m = layer.get("matte") or {}
     src = next((l for l in shot.get("layers") or [] if l["id"] == m.get("layer_id")), None)
-    objs = [o for o in shot.get("objects") or [] if o["id"] in (m.get("objects") or [])]
+    objs = [o for o in rig.objects_at(shot, f) if o["id"] in (m.get("objects") or [])]   # (a block that moves, where it is at f)
     if not src or not objs or not src.get("blob") or not store.has_blob(src["blob"]):
         return None
     img = _blob_image(store, src["blob"])
@@ -368,7 +376,7 @@ def _drawings(store, shot_id: str, layer_id: str, cache):
 
 def _layout_image(shot, f, size):
     cam = rig.camera_at(shot, f)
-    sig = json.dumps([shot.get("objects"), cam, list(size), shot.get("width"), shot.get("height")], sort_keys=True,
+    sig = json.dumps([rig.objects_at(shot, f), cam, list(size), shot.get("width"), shot.get("height")], sort_keys=True,
                      default=str)
     return _IMAGES.get(("layout", hashlib.sha1(sig.encode()).hexdigest()),
                        lambda: _premultiplied(guide.render_layout(shot, f, size)))
@@ -671,7 +679,6 @@ def depth_keys(shot: dict, f: float) -> dict:
     """{layer id: (camera depth, tie order)} for depth sorting: a cast member's cel layer by its pelvis depth less
     0.25 m (someone on a stool or at a counter goes in front of it), a head part right after its body, a set piece's
     cut-out by the camera depth of its block's nearest corner."""
-    import math as _m
     cam = rig.camera_at(shot, f)
     _r, _u, fw = rig.camera_basis(cam)
 
@@ -679,7 +686,7 @@ def depth_keys(shot: dict, f: float) -> dict:
         return sum((p[i] - cam["pos"][i]) * fw[i] for i in range(3))
 
     cast = {c["id"]: c for c in shot.get("cast") or []}
-    objs = {o["id"]: o for o in shot.get("objects") or []}
+    objs = {o["id"]: o for o in rig.objects_at(shot, f)}
     out = {}
     for l in shot.get("layers") or []:
         if l.get("kind") == "cel" and l.get("cast_id") in cast:
@@ -689,9 +696,8 @@ def depth_keys(shot: dict, f: float) -> dict:
         elif l.get("kind") == "image" and l.get("object_id") in objs:
             o = objs[l["object_id"]]
             sx, sy, sz = o["size"]
-            a = _m.radians(float(o.get("rot_y") or 0))
-            corners = [[o["pos"][0] + dx * _m.cos(a) + dz * _m.sin(a), o["pos"][1] + dy,
-                        o["pos"][2] - dx * _m.sin(a) + dz * _m.cos(a)]
+            R = rig.block_matrix(o)   # (only turned about the vertical unless the block moves and tilts)
+            corners = [[o["pos"][i] + sum(R[i][k] * c for k, c in enumerate((dx, dy, dz))) for i in range(3)]
                        for dx in (-sx / 2, sx / 2) for dy in (0, sy) for dz in (-sz / 2, sz / 2)]
             out[l["id"]] = (min(depth(c) for c in corners), 0)
     return out

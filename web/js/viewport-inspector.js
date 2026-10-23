@@ -7,6 +7,7 @@ import { EASE_LABEL, JOINT_GROUPS, JOINT_LABEL, PRESET_GROUPS, axisInfo, keyStat
 import { button, confirmBox, icon, numField, section, sliderField } from './viewport-ui.js';
 import { blocksSection, cameraSection, camerasSection } from './viewport-stage.js';
 import { motionSection } from './motion-panel.js';
+import { carrySection } from './viewport-props.js';
 
 function characterSection(H) {
   const pick = el('select', { class: 'rg-full', title: 'The character you are posing' });
@@ -177,7 +178,7 @@ function positionSection(H) {
 
 export function mountInspector(root, H) {
   const motion = motionSection(H);
-  const sections = [motion, characterSection(H), presetSection(H), jointSection(H), positionSection(H), camerasSection(H), cameraSection(H), blocksSection(H)];
+  const sections = [motion, characterSection(H), presetSection(H), jointSection(H), positionSection(H), carrySection(H), camerasSection(H), cameraSection(H), blocksSection(H)];
   const title = el('b', {}), line1 = el('p', {}), line2 = el('p', {});
   const none = el('div', { class: 'rg-nocast' }, title, line1, line2);
   let mode = '';

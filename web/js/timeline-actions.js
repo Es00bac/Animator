@@ -101,6 +101,12 @@ export function createTimelineActions(ctx) {
         if (!(await confirm('Delete camera key?', `Remove the ${diamond.kind === 'cam3d' ? 'staging camera' : 'camera move'} key at frame ${f}?`))) return;
         cam.keys = cam.keys.filter((k) => k.f !== f); publish();
         await guard('Could not remove the camera key', () => ctx.api.del(`${base()}/${diamond.kind === 'cam3d' ? 'camera3d' : 'camera'}/keys/${f}`));
+      } else if (diamond.kind === 'objkey') {   // a key of a layout block that moves
+        const ob = row.object;
+        if (!(await confirm('Delete key?', `Remove ${ob.name}’s key at frame ${f}? It will move between its other keys instead.`))) return;
+        ob.keys = (ob.keys || []).filter((k) => k.f !== f); if (!ob.keys.length) delete ob.keys; publish();
+        await guard('Could not remove the key', () => ctx.api.del(`${base()}/objects/${ob.id}/keys/${f}`));
+        ctx.refresh('shot');
       } else if (diamond.kind === 'xform') {
         const names = diamond.props.map((p) => p.prop).join(', ');
         if (!(await confirm('Delete layer move key?', `Remove the ${names} key${diamond.props.length > 1 ? 's' : ''} at frame ${f} on “${row.layer.name}”?`))) return;
@@ -109,6 +115,16 @@ export function createTimelineActions(ctx) {
         publish();
         for (const p of diamond.props) await guard('Could not remove the key', () => ctx.api.del(`${base()}/layers/${row.layer.id}/keys/${p.prop}/${f}`));
       }
+    },
+
+    // A layout block that moves: key it where it is at frame f, or let go of it there (the studio works out the rest).
+    async keyObject(ob, f) {
+      const key = await guard('Could not key the block', () => ctx.api.put(`${base()}/objects/${ob.id}/keys`, { f }));
+      if (key) { ctx.toast(`${ob.name} keyed at frame ${f}: it stands where it is now, and moves between its keys.`, 'ok', 4000); await ctx.refresh('shot'); await ctx.refresh('scene'); }
+    },
+    async releaseObject(ob, f) {
+      const r = await guard('Could not let go of the block', () => ctx.api.post(`${base()}/objects/${ob.id}/release`, { f }));
+      if (r) { ctx.toast(`${r.holder} lets go of ${ob.name} at frame ${f}.`, 'ok', 4000); await ctx.refresh('shot'); await ctx.refresh('scene'); }
     },
 
     openInReview(drawing) {

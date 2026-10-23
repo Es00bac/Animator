@@ -142,7 +142,8 @@ def new_shot(project: dict, name: str, action: str = "", duration_frames: int = 
         "camera3d": {"keys": [{"f": 0, "pos": [0, 1.4, 6.0], "target": [0, 1.0, 0], "fov": 35, "ease": "ease_in_out"}]},
         # 2D compositing camera: pans, zooms and roll applied over the layers (multiplane).
         "camera": {"keys": [{"f": 0, "pan_x": 0, "pan_y": 0, "zoom": 1.0, "rotation": 0, "ease": "ease_in_out"}]},
-        "objects": [],     # layout blocks: {id,name,shape:box|cylinder|sphere,pos,size,rot_y,color,asset_id}
+        "objects": [],     # layout blocks: {id,name,shape:box|cylinder|sphere,pos,size,rot_y,color,asset_id} and, when a block
+                           # moves, keys [{f,pos,rot,ease}] and holds [{cast_id,joint,from,to,offset,rot}] (rig.object_at)
         "cast": [],        # {id,asset_id,name,body,keys:[pose keys],layer_id}
         "audio": [],       # sound cues (animator/audio.py): dialogue, effects, music, ambience at start frames
         "layers": [],      # bottom to top

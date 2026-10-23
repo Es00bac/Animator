@@ -4,6 +4,8 @@ import { rigDef } from './rig3d.js';
 import { FRAMINGS, SHAPE_DEFAULT, SHAPE_LABEL, framing } from './viewport-data.js';
 import { button, confirmBox, fmt, numField, section, sliderField } from './viewport-ui.js';
 import * as SC from './scene-cams.js';
+import { blockNow, movementBox } from './viewport-props.js';
+import { holdAt, holderName, isAnimated, limbWords } from './props.js';
 
 // The scene's cameras as a list: which one is live at the playhead (by the cut list), which one is picked, and the way into scenes for
 // a shot that is not in one yet. Click a camera to work on it (Look through, Set camera from view and the timeline's camera row follow).
@@ -142,9 +144,15 @@ export function blocksSection(H) {
   };
   const addRow = el('div', { class: 'rg-row' }, ['box', 'cylinder', 'sphere'].map((shape) => button(SHAPE_LABEL[shape], { ico: 'plus', cls: 'small', title: `Add a ${shape} to block out the set`, onclick: () => add(shape) })));
 
+  // A block that moves is placed by a key at this frame (what a position or a turn means for it); one that stands still, by its own fields.
   const num = (key, label, idx, step = 0.1) => {
     const f = numField(label, { step, onChange: (v) => {
       const o = sel(); if (!o) return;
+      if (key === 'pos' && isAnimated(o)) {
+        const arr = [...blockNow(H, o).pos]; arr[idx] = v;
+        H.stopPlayback(); H.act.keyObject(o.id, H.frame, { pos: arr });
+        return;
+      }
       const arr = [...o[key]]; arr[idx] = v;
       H.act.patchObject(o.id, { [key]: arr });
     } });
@@ -153,7 +161,12 @@ export function blocksSection(H) {
   };
   const name = el('input', { type: 'text', class: 'rg-full' });
   name.addEventListener('change', () => { const o = sel(); if (o && name.value.trim()) H.act.patchObject(o.id, { name: name.value.trim() }); name.blur(); });
-  const rot = numField('Turn °', { step: 5, digits: 1, title: 'Rotate around the vertical axis, in degrees', onChange: (v) => { const o = sel(); if (o) H.act.patchObject(o.id, { rot_y: v }); } });
+  const rot = numField('Turn °', { step: 5, digits: 1, title: 'Rotate around the vertical axis, in degrees', onChange: (v) => {
+    const o = sel(); if (!o) return;
+    if (isAnimated(o)) { H.stopPlayback(); H.act.keyObject(o.id, H.frame, { rot_y: v }); } else H.act.patchObject(o.id, { rot_y: v });
+  } });
+  const move = movementBox(H);
+  const held = el('div', { class: 'rg-sub' });
   const color = el('input', { type: 'color', class: 'rg-color', title: 'Block color (only for your own reference)' });
   color.addEventListener('change', () => { const o = sel(); if (o) H.act.patchObject(o.id, { color: color.value }); });
   const del = button('Delete block', { ico: 'trash', cls: 'danger', onclick: async () => {
@@ -162,28 +175,36 @@ export function blocksSection(H) {
   } });
   form.append(
     el('label', { class: 'rg-field' }, el('span', {}, 'Name'), name),
-    el('div', { class: 'rg-field' }, el('span', {}, 'Position (base center, meters)'), el('div', { class: 'rg-grid3' }, num('pos', 'X', 0), num('pos', 'Y', 1), num('pos', 'Z', 2))),
+    el('div', { class: 'rg-field' }, el('span', {}, 'Position (base center, meters)'), el('div', { class: 'rg-grid3' }, num('pos', 'X', 0), num('pos', 'Y', 1), num('pos', 'Z', 2)), held),
     el('div', { class: 'rg-field' }, el('span', {}, 'Size (width, height, depth)'), el('div', { class: 'rg-grid3' }, num('size', 'W', 0), num('size', 'H', 1), num('size', 'D', 2))),
-    el('div', { class: 'rg-row' }, rot.el, el('label', { class: 'rg-nf' }, el('span', {}, 'Color'), color), del));
+    el('div', { class: 'rg-row' }, rot.el, el('label', { class: 'rg-nf' }, el('span', {}, 'Color'), color), del),
+    move.el);
 
   const body = el('div', { class: 'rg-stack' }, addRow, list, form);
+  const sec = section('blocks', 'Layout blocks', body, { open: false, hint: 'Simple boxes, cylinders and spheres that block out the set. They appear in the pose guide.' });
   return {
-    el: section('blocks', 'Layout blocks', body, { open: false, hint: 'Simple boxes, cylinders and spheres that block out the set. They appear in the pose guide.' }),
+    el: sec,
     update() {
       const objs = H.shot?.objects || [];
-      const s = JSON.stringify([objs.map((o) => [o.id, o.name, o.shape, o.color]), H.object]);
+      const s = JSON.stringify([objs.map((o) => [o.id, o.name, o.shape, o.color, isAnimated(o)]), H.object]);
       if (s !== sig) {
         sig = s;
         list.replaceChildren(...(objs.length ? objs.map((o) => el('button', { type: 'button', class: `rg-block${o.id === H.object ? ' on' : ''}`, onclick: () => H.selectObject(o.id === H.object ? null : o.id) },
-          el('i', { style: { background: o.color || '#9aa0a6' } }), el('span', {}, o.name), el('em', {}, SHAPE_LABEL[o.shape] || o.shape))) : [el('div', { class: 'rg-sub' }, 'No blocks yet. Add one to mark a table, wall or doorway.')]));
+          el('i', { style: { background: o.color || '#9aa0a6' } }), el('span', {}, o.name), el('em', {}, isAnimated(o) ? `${SHAPE_LABEL[o.shape] || o.shape} · moves` : SHAPE_LABEL[o.shape] || o.shape))) : [el('div', { class: 'rg-sub' }, 'No blocks yet. Add one to mark a table, wall or doorway.')]));
       }
       const o = sel();
       form.hidden = !o;
       if (!o) return;
-      if (formFor !== o.id) { formFor = o.id; if (document.activeElement !== name) name.value = o.name; }
+      if (formFor !== o.id) { formFor = o.id; sec.open = true; if (document.activeElement !== name) name.value = o.name; }   // (a block picked on the picture or the timeline opens its form)
       if (document.activeElement !== name) name.value = o.name;
-      for (const key of ['pos', 'size']) [0, 1, 2].forEach((i) => fields[`${key}${i}`].set(o[key][i]));
-      rot.set(o.rot_y || 0);
+      // Where a block that moves is at the playhead (a block in a hand goes where the hand goes: its place is not typed).
+      const now = blockNow(H, o), hold = holdAt(o, H.frame);
+      for (const key of ['pos', 'size']) [0, 1, 2].forEach((i) => { fields[`${key}${i}`].set((key === 'pos' ? now : o)[key][i]); if (key === 'pos') fields[`${key}${i}`].input.disabled = !!hold; });
+      held.hidden = !hold;
+      held.textContent = hold ? `In ${holderName(H.shot, hold.cast_id)}’s ${limbWords(hold.joint)} at this frame, so it goes where the hand goes. Let go of it to place it.` : '';
+      rot.set(now.rot_y || 0);
+      rot.input.disabled = !!hold;
+      move.update(o);
       if (color.value !== (o.color || '#9aa0a6')) color.value = /^#[0-9a-f]{6}$/i.test(o.color) ? o.color : '#9aa0a6';
     },
   };

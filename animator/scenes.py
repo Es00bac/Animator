@@ -63,6 +63,19 @@ def _shift_lights(lights, d):
     return out
 
 
+def _shift_objects(objects, d):
+    """Layout blocks with the frames of their keys and holds moved by d (a hold that never lets go keeps no end)."""
+    out = []
+    for o in objects or []:
+        o = dict(o)
+        if o.get("keys"):
+            o["keys"] = _shift_keys(o["keys"], d)
+        if o.get("holds"):
+            o["holds"] = [{**h, "from": h["from"] + d, "to": None if h.get("to") is None else h["to"] + d} for h in o["holds"]]
+        out.append(o)
+    return out
+
+
 def _shift_cues(cues, d):
     """Sound cues moved by d frames: a scene's cues are in scene frames, a linked shot sees them in its own."""
     out = []
@@ -94,7 +107,7 @@ def resolve(store, shot: dict | None) -> dict | None:
         m["keys"] = _shift_keys(m.get("keys"), -start)
         m["layer_id"] = layers.get(m["id"])
         out["cast"].append(m)
-    out["objects"] = copy.deepcopy(sc.get("objects") or [])
+    out["objects"] = _shift_objects(copy.deepcopy(sc.get("objects") or []), -start)   # (keys and holds are in frames)
     out["lights"] = _shift_lights(copy.deepcopy(sc.get("lights") or []), -start)
     out["audio"] = _shift_cues(copy.deepcopy(sc.get("audio") or []), -start)  # every cue, even before or after this shot
     out["environment_id"] = sc.get("environment_id")
@@ -125,7 +138,7 @@ def split(store, view: dict) -> dict:
         m["keys"] = _shift_keys(m.get("keys"), start)
         cast.append(m)
     sc["cast"] = cast
-    sc["objects"] = copy.deepcopy(view.get("objects") or [])
+    sc["objects"] = _shift_objects(copy.deepcopy(view.get("objects") or []), start)
     sc["lights"] = _shift_lights(copy.deepcopy(view.get("lights") or []), start)
     if "audio" in view:  # a view built without sound must not wipe the scene's
         sc["audio"] = _shift_cues(copy.deepcopy(view["audio"]), start)

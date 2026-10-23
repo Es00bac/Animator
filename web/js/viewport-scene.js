@@ -2,7 +2,7 @@
 // paths and the joint handles (the shot camera is drawn by viewport-camera.js). Mannequins come from rig3d.drawMannequins.
 // Every function draws in "view space": a W x H pixel space shared with rig3d.project. Look and shading
 // follow animator/guide.py so the viewport and the pose guide agree.
-import { COLORS, apply, bones, diamond, evaluatePose, focalPx, project, rotY, sideOf, solve } from './rig3d.js';
+import { COLORS, apply, blockCenter, blockMatrix, bones, diamond, evaluatePose, focalPx, objectAt, project, sideOf, solve, transposeM } from './rig3d.js';
 import { clamp, depthOf, hull, projPoly, projSeg, v3 } from './viewport-math.js';
 
 const LIGHT = v3.norm([-0.406, 0.767, 0.496]);   // same light as the pose guide: upper left, in front
@@ -103,19 +103,21 @@ function cylinderFaces(ob, seg = 32) {
   return faces;
 }
 
+// Blocks as they are drawn are the shot's blocks at the playhead (rig3d.objectsAt): a block that moves has its `pos` and `rot`
+// of that frame, and is turned about all three axes as `rot` says (blockMatrix); one that stands still only about the vertical.
 export const sortBlocks = (V, objects) => objects
-  .map((ob) => ({ ob, z: depthOf(V.cam, V.basis, [ob.pos[0], ob.pos[1] + ob.size[1] / 2, ob.pos[2]]) }))
+  .map((ob) => ({ ob, z: depthOf(V.cam, V.basis, blockCenter(ob)) }))
   .sort((a, b) => b.z - a.z).map((x) => x.ob);
 
 // Paint one block. Returns its screen outline (view space) for picking, or null when it is not visible.
 export function drawBlock(g, V, ob, o) {
   const base = hexRgb(ob.color);
   const edge = rgba(base, 1, 0.45);
-  const R = rotY(ob.rot_y || 0);
+  const R = blockMatrix(ob);
   const toWorld = (l) => { const r = apply(R, l); return [ob.pos[0] + r[0], ob.pos[1] + r[1], ob.pos[2] + r[2]]; };
   let outline = [];
   if (ob.shape === 'sphere') {
-    const c = [ob.pos[0], ob.pos[1] + ob.size[1] / 2, ob.pos[2]];
+    const c = blockCenter(ob);
     const pc = project(V.cam, c, V.W, V.H, V.basis);
     if (!pc) return null;
     const r = (((ob.size[0] + ob.size[1] + ob.size[2]) / 6) * focalPx(V.cam, V.H)) / pc[2];
@@ -184,7 +186,7 @@ function quad(A, B, C, t0, t1) {
 }
 export function blockEntry(ob, o, d) {
   const [w, h, dp] = ob.size.map((v) => Math.max(Math.abs(v), 1e-3));
-  const Rinv = rotY(-(ob.rot_y || 0));
+  const Rinv = transposeM(blockMatrix(ob));
   const lo = apply(Rinv, [o[0] - ob.pos[0], o[1] - ob.pos[1], o[2] - ob.pos[2]]), ld = apply(Rinv, d);
   const hx = w / 2, hy = h / 2, hz = dp / 2;
   if (ob.shape === 'sphere') {
@@ -334,6 +336,35 @@ export function drawMotionPath(g, V, member, shot, o) {
     if (p) { g.beginPath(); g.arc(p[0], p[1], 2.6 * o.px, 0, 6.2832); g.fill(); }
   }
   g.restore();
+}
+
+// Where a block that moves goes: the path of its middle over the shot (pts, one per few frames) and a dot at each key. In view space,
+// like drawMotionPath; the dashes are the block's own color so it can be told from a character's path.
+export function drawObjectPath(g, V, pts, keyPts, o) {
+  if (pts.length < 2) return;
+  g.save(); g.strokeStyle = o.color; g.globalAlpha = o.alpha; g.lineWidth = (o.selected ? 2 : 1.4) * o.px; g.setLineDash([2 * o.px, 4 * o.px]); g.lineCap = 'round';
+  g.beginPath();
+  let pen = false;
+  for (let i = 1; i < pts.length; i++) {
+    const s = projSeg(V.cam, V.basis, pts[i - 1], pts[i], V.W, V.H);
+    if (s) { if (!pen) g.moveTo(s[0][0], s[0][1]); g.lineTo(s[1][0], s[1][1]); pen = true; } else pen = false;
+  }
+  g.stroke(); g.setLineDash([]); g.fillStyle = o.color;
+  for (const p of keyPts) {
+    const q = project(V.cam, p, V.W, V.H, V.basis);
+    if (q) { g.beginPath(); g.moveTo(q[0], q[1] - 3.4 * o.px); g.lineTo(q[0] + 3.4 * o.px, q[1]); g.lineTo(q[0], q[1] + 3.4 * o.px); g.lineTo(q[0] - 3.4 * o.px, q[1]); g.closePath(); g.fill(); }
+  }
+  g.restore();
+}
+
+// The sampled path of a block over frames 0..last: the middle of the block every `step` frames (and at the end), and the middle at
+// each of its keys. Works the block out with objectAt, so a held block follows its holder.
+export function objectPath(shot, ob, last, step = 2) {
+  const pts = [];
+  for (let f = 0; f <= last; f += step) pts.push(blockCenter(objectAt(shot, ob, f)));
+  if ((last % step) !== 0) pts.push(blockCenter(objectAt(shot, ob, last)));
+  const keys = (ob.keys || []).filter((k) => k.f >= 0 && k.f <= last).map((k) => blockCenter(objectAt(shot, ob, k.f)));
+  return { pts, keys };
 }
 
 // Orientation widget (editor views): world axes as seen from the editor camera.

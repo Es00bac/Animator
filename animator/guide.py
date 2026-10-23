@@ -189,15 +189,23 @@ def _grid_mask(cam: _Cam, w: int, h: int, ss: int, row0: int = 0):
 
 # Layout blocks -------------------------------------------------------------------------------------
 class _Block:
-    """A layout block: pos is the base center, size is [w, h, d], rotated about Y by rot_y degrees."""
+    """A layout block: pos is the base center, size is [w, h, d], rotated about Y by rot_y degrees (or, for a block
+    that moves, as `rot` [x, y, z] says: rig.object_at)."""
 
     def __init__(self, o: dict):
         self.shape = o.get("shape") if o.get("shape") in ("box", "cylinder", "sphere") else "box"
         self.pos = tuple(float(c) for c in (o.get("pos") or [0, 0, 0]))
         self.size = tuple(max(abs(float(c)), 1e-3) for c in (o.get("size") or [1, 1, 1]))
-        ang = float(o.get("rot_y") or 0)
-        self.rot, self.inv = rig.rot_y(ang), rig.rot_y(-ang)
+        rot = o.get("rot")
+        self.tilted = rot is not None and (abs(float(rot[0])) > 1e-9 or abs(float(rot[2])) > 1e-9)
+        if self.tilted:
+            self.rot = rig.euler_matrix(rot)
+            self.inv = [[self.rot[j][i] for j in range(3)] for i in range(3)]
+        else:
+            ang = float(rot[1] if rot is not None else o.get("rot_y") or 0)
+            self.rot, self.inv = rig.rot_y(ang), rig.rot_y(-ang)
         self.color = _rgb(o.get("color"), BLOCK_COLOR)
+        self.held = bool(o.get("held"))   # in a character's hand (rig.object_at): it hides the hand parts behind it
         self.rect = self.zmin = None
 
     def world(self, p):
@@ -341,7 +349,10 @@ def _draw_block(pen: _Pen, cam: _Cam, b: _Block, ew: float):
             m = math.sqrt(_dot(n, n)) or 1
             paint([cs[i], cs[j], cs[40 + j], cs[40 + i]], tuple(v / m for v in n), edge=False)
         paint(cs[40:], nrm((0, 1, 0)), edge=False)
-        if cam.pos[1] > b.pos[1] + 2 * hy:
+        if b.tilted:   # a cylinder lying or leaning shows its base as well
+            paint(cs[:40], nrm((0, -1, 0)), edge=False)
+        up = nrm((0, 1, 0))
+        if _dot(up, tuple(cam.pos[i] - b.world((0, 2 * hy, 0))[i] for i in range(3))) > 0:   # (the camera above the top)
             top = cam.polygon(cs[40:])
             pen.line(top + top[:2], edge, ew)
         return
@@ -384,26 +395,38 @@ def _render_figures(figs, cam: _Cam, ss: int, ew: float, region, solids=(), opac
     return guide_mesh.render(figs, cam, ss, region, line, solids, opacity) if region else None
 
 
-def _render(shot, f, size, figures, floor, blocks, transparent=False, cam=None, occlude=True):
+def _render(shot, f, size, figures, floor, blocks, transparent=False, cam=None, occlude=True, objects=None, show=()):
+    """objects: the layout blocks to draw (default every block of the shot as it is at frame f, rig.objects_at). show: for
+    the figures alone (transparent), blocks to draw with them, the ones the figures hold, hiding the parts behind them."""
     w, h = int(size[0]), int(size[1])
     if not (8 <= w <= 8192 and 8 <= h <= 8192):
         raise ValueError("guide size must be between 8 and 8192 pixels each way")
     ss = 3 if w * h <= 800_000 else 2
     cam = cam or _camera(shot, f, size)
     ew = max(1.0, 1.3 * w / 1536)
+    objs = (rig.objects_at(shot, f) if objects is None else objects) if blocks else []
     if transparent:  # the figures alone: nothing to paste them on (blocks, if asked, only hide them)
-        solids = _block_order([_Block(o) for o in (shot.get("objects") or [])], cam) if blocks else []
-        for b in solids:
+        solids = _block_order([_Block(o) for o in objs], cam) if blocks else []
+        shown = _block_order([_Block(o) for o in show], cam) if show else []
+        for b in solids + shown:
             b.prepare(cam)
         region = _figure_box(figures, cam, ew + 3, 0, 0, w, h)
-        drawn = _render_figures(figures, cam, ss, ew, region, solids)
+        drawn = _render_figures(figures, cam, ss, ew, region, solids or shown)
         full = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        if shown:  # what the figures hold goes under them, the parts in front of it drawn over it
+            layer = Image.new("RGBA", (w * ss, h * ss), (0, 0, 0, 0))
+            pen = _Pen(layer, ss)
+            for b in shown:
+                _draw_block(pen, cam, b, ew)
+            full = layer.reduce(ss)
+            if drawn is not None:
+                full.alpha_composite(drawn.reduce(ss), region[:2])
+            return full
         if drawn is not None:
             full.paste(drawn.reduce(ss), region[:2])
         return full
     from . import meshes
 
-    objs = shot.get("objects") or []
     models = {}
     if blocks:
         for o in objs:
@@ -419,9 +442,12 @@ def _render(shot, f, size, figures, floor, blocks, transparent=False, cam=None, 
     for b in solids:
         _draw_block(pen, cam, b, ew)
     solid = [fg for fg in figures if not fg.ghost] + list(models.values())
+    # Set pieces hide the figure behind them unless it is drawn whole for a cut-out; what a character holds always does, so
+    # the fingers in front of a cup show over it and the ones behind it do not.
+    hiding = solids if occlude else [b for b in solids if b.held]
     for group, opacity in [([fg], GHOST_ALPHA) for fg in figures if fg.ghost] + [(solid, 1.0)]:  # faint ghosts first
         region = _figure_box(group, cam, ew + 3, 0, 0, w, h)
-        drawn = _render_figures(group, cam, ss, ew, region, solids if occlude else (), opacity)
+        drawn = _render_figures(group, cam, ss, ew, region, hiding, opacity)
         if drawn is not None:
             canvas.paste(drawn, (region[0] * ss, region[1] * ss), drawn)
     return canvas.reduce(ss)
@@ -633,7 +659,8 @@ def render_pose_side(shot: dict, f: float, member: dict, size=(768, 768), turn: 
     pos = [cx - math.sin(yaw) * dist * math.cos(el), cy + 0.08 * h + dist * math.sin(el), cz - math.cos(yaw) * dist * math.cos(el)]
     cam = _Cam({"pos": pos, "target": [cx, cy, cz], "fov": fov, "roll": 0.0}, int(size[0]), int(size[1]))
     figures = [guide_mesh.Figure(member, f, cam, mouth=_mouth(shot, member, f))]
-    return _render(shot, f, size, figures, floor=True, blocks=False, cam=cam, occlude=False)
+    held = held_by(shot, member, f)  # what the character carries goes with them into these views; the set does not
+    return _render(shot, f, size, figures, floor=True, blocks=bool(held), cam=cam, occlude=False, objects=held)
 
 
 TURNAROUND = (("THREE-QUARTER (camera 45° to the right)", 45.0, 8.0), ("SIDE (camera 90° to the right)", 90.0, 0.0),
@@ -673,16 +700,23 @@ def render_layout(shot: dict, f: float, size=(1536, 1024), window=None, camera=N
 
 def render_mannequins(shot: dict, f: float, size=(1536, 1024), cast_ids=None, window=None,
                       occlude: bool = False, part: str | None = None) -> Image.Image:
-    """The mannequins alone on a transparent background (RGBA): stand-ins for undrawn cels. occlude: layout blocks hide
-    the parts behind them (what the pose guide shows), without drawing the blocks."""
+    """The mannequins alone on a transparent background (RGBA): stand-ins for undrawn cels, with what they hold in their
+    hands. occlude: layout blocks hide the parts behind them (what the pose guide shows), without drawing the blocks."""
     chosen, _ = _cast(shot, cast_ids)
     cam = _camera(shot, f, size, window)
     figures = [guide_mesh.Figure(c, f, cam, part=part, mouth=_mouth(shot, c, f)) for c in chosen]
-    return _render(shot, f, size, figures, floor=False, blocks=occlude, transparent=True, cam=cam)
+    held = [o for c in chosen for o in held_by(shot, c, f)] if part != "head" else []   # what they carry goes with them
+    return _render(shot, f, size, figures, floor=False, blocks=occlude, transparent=True, cam=cam, show=held)
+
+
+def held_by(shot: dict, member: dict, f: float) -> list:
+    """The layout blocks a cast member holds at frame f, as they are then (rig.object_at)."""
+    return [o for o in rig.objects_at(shot, f) if (o.get("held") or {}).get("cast_id") == member["id"]]
 
 
 def block_bounds(shot: dict, obj: dict, f: float, W: int, H: int):
-    """[x0, y0, x1, y1] in shot-frame pixels covering a layout block (None if it is partly behind the camera)."""
-    b = _Block(obj)
+    """[x0, y0, x1, y1] in shot-frame pixels covering a layout block as it is at frame f (None if it is partly behind
+    the camera)."""
+    b = _Block(rig.object_at(shot, obj, f))
     b.prepare(_camera(shot, f, (W, H), [0, 0, W, H]))
     return list(b.rect) if b.rect else None
