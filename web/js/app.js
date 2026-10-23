@@ -22,7 +22,7 @@ const ctx = {
     playing: false,
     scenePlay: false,   // playing the whole scene through its cuts (scene-play.js) rather than looping the open shot
     loop: true,         // playback starts over at the end (the timeline's Loop button)
-    selection: { assetId: null, castId: null, layerId: null, jobId: null, noteId: null, cameraId: null },   // cameraId: a camera of the scene picked in the viewport (null: the open shot's own)
+    selection: { assetId: null, castId: null, layerId: null, jobId: null, noteId: null, cameraId: null, objectId: null },   // cameraId: a camera of the scene picked in the viewport (null: the open shot's own); objectId: the layout block picked in the viewport or on the timeline
   },
   _handlers: {},
   // Local pub/sub between modules. Events: 'frame', 'select', 'shot', 'scene', 'assets', 'drawings', 'frames', 'jobs',

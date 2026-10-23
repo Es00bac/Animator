@@ -107,7 +107,7 @@ message (the studio's own state is unaffected).
 
 ## Tools
 
-94 tools; names are grouped by prefix, and each description teaches its conventions (rig angles, cheap motion before
+97 tools; names are grouped by prefix, and each description teaches its conventions (rig angles, cheap motion before
 drawn motion, "always `render_guide` before drawing", "references must be approved before use", review policy).
 
 | Group | Tools |
@@ -115,8 +115,8 @@ drawn motion, "always `render_guide` before drawing", "references must be approv
 | Studio | `studio_overview`, `studio_guide`, `say`, `set_status`, `settings_get` |
 | Library | `library_list`, `library_get`, `library_create`, `library_update`, `library_model`, `request_sheet`, `create_composite`, `create_variant` |
 | Projects, shots, scenes | `project_list`, `project_create`, `project_update`, `shot_create`, `shot_get`, `shot_update`, `scene_create`, `scene_from_shot`, `scene_get`, `camera_add`, `scene_camera_key`, `scene_cuts` |
-| Cast, rig | `cast_add`, `cast_update`, `cast_remove`, `pose_set`, `pose_preset`, `pose_delete`, `pose_walk`, `pose_turn`, `pose_jump`, `pose_get`, `pose_reach`, `pose_look`, `pose_sit`, `pose_stand`, `pose_plant`, `rig_info` |
-| Cameras, blocks | `camera3d_key`, `camera_key`, `camera_key_delete`, `object_add`, `object_update`, `object_fit`, `object_delete`, `stage_plan` |
+| Cast, rig | `cast_add`, `cast_update`, `cast_remove`, `pose_set`, `pose_preset`, `pose_delete`, `pose_walk`, `pose_turn`, `pose_jump`, `pose_get`, `pose_reach`, `pose_look`, `pose_sit`, `pose_stand`, `pose_plant`, `pick_up`, `put_down`, `rig_info` |
+| Cameras, blocks | `camera3d_key`, `camera_key`, `camera_key_delete`, `object_add`, `object_update`, `object_key`, `object_fit`, `object_delete`, `stage_plan` |
 | Layers | `layer_add`, `layer_update`, `layer_reregister`, `layer_delete`, `layer_key`, `layer_key_delete` |
 | Titles, credits | `title_add`, `title_update`, `credits_generate` |
 | Drawing | `draw_key`, `plan_inbetweens`, `fill_motion`, `clear_drawings`, `part_layer`, `depth_order`, `paint_background`, `paint_plates`, `draw_prop` |
@@ -129,6 +129,13 @@ Scenes: `scene_get` returns the scene with the shot behind every cut (`cuts[].sh
 answers with `created` (new shots) and `aside` (shots no cut uses now, with their drawing counts). Frames of a scene's cameras
 and cuts are scene frames. The person edits cameras and cuts in the interface too (their changes reach you with their
 reasons at the start of your next turn); only they choose the shot in production, which limits the image queue to that shot.
+
+Props that move: `object_key` keys where a layout block is and how it turns at a frame (it moves between keys like a camera);
+`pick_up` has a character take a block in a hand at a frame (the arm reaches for it over the frames before, bending over when it
+is low, and from then on the block follows the hand through walks and turns) and `put_down` sets it on the floor or on another
+block (`onto`, or `at` [x, z]) upright. Walk the character within arm's reach first and stand them still to pick up or put down;
+a block out of reach is refused with how far it is. A block that moves or is held is left out of background pictures and is drawn
+in the hand that holds it; one that must be a drawn layer of its own is asked for with `draw_prop` and moved with `layer_key`.
 
 Titles and credits: `title_add` puts words on the picture from a template (opening_title, title_card, lower_third, caption,
 chapter_card, end_credits) as a vector layer that every export includes; `title_update` changes its words, style, timing or

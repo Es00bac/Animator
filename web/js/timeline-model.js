@@ -6,12 +6,13 @@ import { intentPhrase } from './intents.js';
 import * as SC from './scene-cams.js';
 import { jobAt, stateAt, stripTip } from './timeline-frames.js';
 import { barPart, secondsText } from './titles.js';
+import { holdWords, isAnimated, keyWords } from './props.js';
 
 export const HEAD_W = 220;
 export const RULER_H = 46;
 export const NOTE_Y = 38;
 export const PAD = 14;
-export const ROW_H = { cuts: 34, cam: 26, cel: 60, layer: 30 };
+export const ROW_H = { cuts: 34, cam: 26, obj: 26, cel: 60, layer: 30 };
 export const STRIP_H = 8;   // the frame-state strip under a drawing layer's cells
 export const KIND_LABEL = { background: 'Background', cel: 'Drawing layer', vector: 'Vector layer', image: 'Image layer', guide: 'Guide layer', title: 'Title' };
 export const kindOf = (layer) => (layer.title ? 'title' : layer.kind);   // a title is a vector layer made from words
@@ -45,6 +46,9 @@ export function buildModel(state) {
     { id: 'cam3d', type: 'cam3d', h: ROW_H.cam, keys: scene ? SC.cameraKeys(shot, scene, camId) : shot.camera3d?.keys || [],
       camera: cam ? { id: cam.id, name: cam.name, index: SC.camIndex(scene, cam.id), own: cam.id === shot.scene.camera_id } : null },
   ];
+  for (const ob of shot.objects || []) {   // a layout block that moves (keys, or held in a hand) has a row of its own
+    if (isAnimated(ob)) rows.push({ id: `obj:${ob.id}`, type: 'object', h: ROW_H.obj, object: ob, keys: ob.keys || [], holds: ob.holds || [] });
+  }
   for (const layer of [...shot.layers].reverse()) {   // top-most layer first
     const cast = layer.cast_id ? shot.cast.find((c) => c.id === layer.cast_id) || null : null;
     const row = { id: layer.id, type: layer.kind === 'cel' ? 'cel' : 'layer', layer, cast, h: layer.kind === 'cel' ? ROW_H.cel : ROW_H.layer };
@@ -127,6 +131,7 @@ export class Geo {
 function diamondsOf(row) {
   const L = lanes(row);
   if (row.type === 'cam2d' || row.type === 'cam3d') return row.keys.map((k) => ({ kind: row.type, f: k.f, key: k, y: L.pose }));
+  if (row.type === 'object') return row.keys.map((k) => ({ kind: 'objkey', f: k.f, key: k, y: row.h / 2 }));
   const out = [];
   for (const [f, props] of row.xform) out.push({ kind: 'xform', f, props, y: L.xform });
   for (const k of row.poseKeys || []) out.push({ kind: 'pose', f: k.f, key: k, y: L.pose });
@@ -148,6 +153,10 @@ export function hitTest(M, geo, x, y, noteHits = []) {
   const dist = (d) => Math.hypot(x - geo.cx(d.f), ry - d.y);
   const near = diamondsOf(row).filter((d) => Math.abs(x - geo.cx(d.f)) <= 7 && Math.abs(ry - d.y) <= (d.kind === 'xform' ? 6 : 8)).sort((a, b) => dist(a) - dist(b));
   if (near.length) out.diamond = near[0];
+  if (row.type === 'object' && !out.diamond) {   // the bar of a hold: from the frame it is picked up to the frame it is let go (the shot's end if it never is)
+    const h = row.holds.find((x) => frame >= x.from && frame <= (x.to ?? geo.duration - 1));
+    if (h && !out.outside) out.holdBar = h;
+  }
   if (row.layer?.title && !out.diamond) {   // its bar: the two ends retime it, the middle moves it
     const t = row.layer.title, part = barPart(x, geo.x(t.start), geo.x(t.end));
     if (part) out.titlePart = part;
@@ -211,6 +220,7 @@ export function describe(hit, M, state) {
   const { row, frame } = hit;
   if (row.type === 'cuts') return describeCuts(hit, M, fps, state);
   if (hit.diamond) return describeKey(hit.diamond, row, fps, origin);
+  if (row.type === 'object') return describeObject(hit, row, state, at(frame));
   if (hit.strip) return stripTip(row, frame, M, fps, hit.hold);
   if (hit.outside && M.scene) {   // the stretch of another shot of the scene: this shot's rows are empty there
     const i = SC.cutIndexAt(M.scene, hit.axis), name = (M.scene.shots || []).find((s) => s.id === M.scene.cuts[i]?.shot_id)?.name;
@@ -257,7 +267,21 @@ function describeCuts(hit, M, fps, state) {
 
 function ordinal(n) { const s = ['th', 'st', 'nd', 'rd'], v = n % 100; return n + (s[(v - 20) % 10] || s[v] || s[0]); }
 
+// A block that moves: its hold under the pointer (who holds it, with which hand, from when to when), else what its row shows.
+function describeObject(hit, row, state, when) {
+  const ob = row.object;
+  if (hit.holdBar) {
+    const h = hit.holdBar;
+    return { title: `${ob.name} · ${when}`, lines: [holdWords(state.shot, h)[0].toUpperCase() + holdWords(state.shot, h).slice(1), 'The block goes where that hand goes, so it rides along when they walk.', 'Select the block in Rig & staging to let go of it'] };
+  }
+  const parts = [];
+  if (row.keys.length) parts.push(`${row.keys.length} key${row.keys.length === 1 ? '' : 's'} (◆): where it is at those frames; it moves from one to the next`);
+  if (row.holds.length) parts.push(`${row.holds.length} hold${row.holds.length === 1 ? '' : 's'} (the bars): the frames a character has it in their hand`);
+  return { title: `${ob.name} · ${when}`, lines: [...parts, 'A block that moves is left out of background pictures; click to select it'] };
+}
+
 function describeKey(d, row, fps, origin = 0) {
+  if (d.kind === 'objkey') return { title: `Key of ${row.object.name} · frame ${d.f} · ${(d.f / fps).toFixed(2)} s`, lines: [keyWords(d.key)[0].toUpperCase() + keyWords(d.key).slice(1) + (d.key.ease === 'hold' ? ' · holds until the next key' : ''), 'Click to jump here · Alt-click to delete']};
   const when = `frame ${d.f} · ${(d.f / fps).toFixed(2)} s${row.camera ? ` · scene frame ${d.f + origin}` : ''}`;
   if (d.kind === 'pose') return { title: `Pose key · ${when}`, lines: [`${row.cast?.name || 'Character'}: a pose you set on purpose`, `Easing to the next key: ${d.key.ease || 'linear'}`, 'Click to jump here · Alt-click to delete'] };
   if (d.kind === 'xform') return { title: `Layer move key · ${when}`, lines: d.props.map((p) => `${p.prop} = ${fnum(p.v)} (${p.ease || 'linear'})`).concat(['Click to jump here · Alt-click to delete']) };

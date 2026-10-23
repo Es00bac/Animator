@@ -18,7 +18,7 @@ export function readTheme(el) {
     cams: camColors(v),   // a scene's cameras, one colour each (the same as in the viewport)
     st, text: v('--text', '#1d1d1f'), muted: v('--muted', '#6b6a66'), faint: v('--faint', '#9a9892'), line: v('--line', '#e2e0da'),
     line2: v('--line-2', '#d0cdc5'), panel: v('--panel', '#fff'), panel2: v('--panel-2', '#f8f7f4'), accent: v('--accent', '#4f5bd5'),
-    range: v('--tl-range', '#7a4fd0'), title: v('--tl-title', '#2f8f83'), pose: v('--tl-pose', '#c2388f'), cam: v('--tl-cam', '#178a99'), xform: v('--tl-xform', '#8a6d3b'),
+    range: v('--tl-range', '#7a4fd0'), title: v('--tl-title', '#2f8f83'), prop: v('--tl-prop', '#b5651d'), pose: v('--tl-pose', '#c2388f'), cam: v('--tl-cam', '#178a99'), xform: v('--tl-xform', '#8a6d3b'),
     row: v('--tl-row', '#fbfaf8'), rowAlt: v('--tl-row-alt', '#f6f5f1'), sel: v('--tl-sel', 'rgba(79,91,213,.1)'), grid: v('--tl-grid', 'rgba(0,0,0,.055)'),
     note: { good: v('--note-good', '#2f9e62'), fix: v('--note-fix', '#d1453b'), idea: v('--note-idea', '#2f7fc1'), question: v('--note-question', '#c98a12') },
     font: cs.fontFamily || 'system-ui, sans-serif',
@@ -44,6 +44,7 @@ export function drawTimeline(g, S, T, t) {
     if (row.type === 'cuts') drawCutsRow(g, S, T, row, y);
     else if (row.type === 'cel') drawCel(g, S, T, row, y, t);
     else if (row.type === 'layer') drawLayer(g, S, T, row, y, t);
+    else if (row.type === 'object') drawObjectRow(g, S, T, row, y);
     else drawCameraRow(g, S, T, row, y);
     g.restore();
   }
@@ -95,7 +96,7 @@ function verticalGrid(g, S, T) {
 
 // Diamonds along one row ---------------------------------------------------------------------------------
 function keyDiamond(g, S, T, row, x, y, f, color, r, hollow) {
-  const kind = hollow ? 'xform' : row.type.startsWith('cam') ? row.type : 'pose';
+  const kind = hollow ? 'xform' : row.type.startsWith('cam') ? row.type : row.type === 'object' ? 'objkey' : 'pose';
   const hov = S.hover?.row?.id === row.id && S.hover.diamond?.kind === kind && S.hover.diamond.f === f;
   diamond(g, x, y, r + (hov ? 1.5 : 0));
   if (hollow) { g.fillStyle = T.panel; g.fill(); g.strokeStyle = color; g.lineWidth = 1.6; g.stroke(); }
@@ -119,6 +120,35 @@ function drawCameraRow(g, S, T, row, y) {
   g.stroke(); g.globalAlpha = 1;
   const [a0, a1] = geo.visibleAxis();   // a scene camera is keyed over the whole scene, so its keys outside this shot show too
   for (const k of keys) if (k.f + geo.origin >= a0 - 1 && k.f + geo.origin <= a1 + 1) keyDiamond(g, S, T, row, geo.cx(k.f), cy, k.f, color, 5.5);
+}
+
+// A layout block that moves: a bar for each hold (the frames a character has it in their hand; to the shot's end while it never is
+// let go), with who holds it written in when there is room, and a diamond at each key, joined by a line while it travels.
+function drawObjectRow(g, S, T, row, y) {
+  const { geo } = S;
+  const cy = y + row.h / 2, color = T.prop, keys = row.keys;
+  g.strokeStyle = color; g.lineWidth = 2; g.globalAlpha = 0.4; g.beginPath();
+  for (let i = 0; i + 1 < keys.length; i++) {
+    if (keys[i].ease === 'hold') continue;
+    g.moveTo(geo.cx(keys[i].f), cy); g.lineTo(geo.cx(keys[i + 1].f), cy);
+  }
+  g.stroke(); g.globalAlpha = 1;
+  const [f0, f1] = geo.visible();
+  for (const h of row.holds) {
+    const end = h.to ?? geo.duration - 1;
+    if (end < f0 - 1 || h.from > f1 + 1) continue;
+    const x0 = geo.x(h.from), x1 = geo.x(end + 1), by = y + 5, bh = row.h - 10;
+    g.globalAlpha = 0.28; g.fillStyle = color; rr(g, x0, by, Math.max(2, x1 - x0), bh, 4); g.fill();
+    g.globalAlpha = 0.85; g.strokeStyle = color; g.lineWidth = 1.2;
+    if (h.to == null) g.setLineDash([4, 3]);
+    rr(g, x0 + 0.5, by + 0.5, Math.max(1, x1 - x0 - 1), bh - 1, 4); g.stroke(); g.setLineDash([]); g.globalAlpha = 1;
+    const who = (S.holder && S.holder(h.cast_id)) || 'held';
+    if (x1 - x0 > 54) {
+      g.save(); g.beginPath(); g.rect(x0 + 2, by, x1 - x0 - 4, bh); g.clip();
+      g.font = `10px ${T.font}`; g.fillStyle = T.text; g.textBaseline = 'middle'; g.fillText(`held by ${who}`, Math.max(x0, 0) + 6, cy + 0.5); g.restore();
+    }
+  }
+  for (const k of keys) if (k.f >= f0 - 1 && k.f <= f1 + 1) keyDiamond(g, S, T, row, geo.cx(k.f), cy, k.f, color, 5, false);
 }
 
 function drawLayer(g, S, T, row, y, t) {

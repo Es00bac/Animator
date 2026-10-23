@@ -51,9 +51,10 @@ def _map(shot, f, size):
     d = ImageDraw.Draw(img)
     cam = rig.camera_at(shot, f)
     pts = [cam["pos"]]
+    blocks = rig.objects_at(shot, f)   # (where each block is at f)
     for m in shot.get("cast") or []:
         pts.append(rig.evaluate(m.get("keys") or [], f)["root"]["pos"])
-    for o in shot.get("objects") or []:
+    for o in blocks:
         pts.append(o["pos"])
     xs, zs = [p[0] for p in pts], [p[2] for p in pts]
     cx, cz = (min(xs) + max(xs)) / 2, (min(zs) + max(zs)) / 2
@@ -67,7 +68,7 @@ def _map(shot, f, size):
         d.line([P(gx, cz - span), P(gx, cz + span)], fill=(34, 37, 42))
     for gz in range(int(cz - span), int(cz + span) + 1):
         d.line([P(cx - span, gz), P(cx + span, gz)], fill=(34, 37, 42))
-    for o in shot.get("objects") or []:
+    for o in blocks:
         a = math.radians(float(o.get("rot_y") or 0))
         sx, _sy, sz = o["size"]
         corners = [(o["pos"][0] + dx * math.cos(a) + dz * math.sin(a), o["pos"][2] - dx * math.sin(a) + dz * math.cos(a))

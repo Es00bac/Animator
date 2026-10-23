@@ -24,7 +24,8 @@
 //  * a flash tints the layer's own pixels (alpha kept) before the layer is composited; several flashes stack.
 //  * vector layers are flattened as a group, then composited with opacity and blend like any layer.
 //  * shake with no start/end runs for the whole shot.
-import { track, keyed, exposure, drawMannequins, cameraAt } from './rig3d.js';
+import { track, keyed, exposure, cameraAt, objectsAt } from './rig3d.js';
+import { drawWithHeld } from './compositor-held.js';
 import { drawShapes } from './stage-vector.js';
 import { layoutUrl, drawGridFallback } from './stage-layout.js';
 import { platePlan, carryMatrix, plateOrder, isStale } from './compositor-plate.js';
@@ -268,7 +269,7 @@ export function createCompositor(options = {}) {
   // The mannequin where the drawing will go: drawn straight into the shot frame through the staging camera.
   function standIn(env, castIds) {
     const { f, shot, W, H } = env;
-    const src = frameDrawn(env, 'standin', (c) => { src.parts = drawMannequins(c, env.rig, shot, f, castIds, W, H); });
+    const src = frameDrawn(env, 'standin', (c) => { src.parts = drawWithHeld(c, env.rig, shot, f, castIds, W, H); });
     return src;
   }
 
@@ -326,7 +327,7 @@ export function createCompositor(options = {}) {
     try {
       const from = (shot.layers || []).find((l) => l.id === m.layer_id);
       const wanted = new Set(Array.isArray(m.objects) ? m.objects : []);
-      const objects = (shot.objects || []).filter((o) => wanted.has(o.id));
+      const objects = objectsAt(shot, env.f).filter((o) => wanted.has(o.id));   // (a block that moves, where it is at f)
       if (!from || !from.blob || !objects.length) return null;
       const e = load(blobUrl(from.blob));
       if (e.state !== 'ready') return waiting(e);
@@ -525,7 +526,7 @@ export function createCompositor(options = {}) {
     og.setTransform(B.a, B.b, B.c, B.d, B.e, B.f);
     og.transform(M[0], M[1], M[2], M[3], M[4], M[5]);
     let parts;
-    try { parts = drawMannequins(og, rig, shot, f, ids, W, H); } catch (e) { og.setTransform(1, 0, 0, 1, 0, 0); og.clearRect(0, 0, cw, ch); throw e; }
+    try { parts = drawWithHeld(og, rig, shot, f, ids, W, H); } catch (e) { og.setTransform(1, 0, 0, 1, 0, 0); og.clearRect(0, 0, cw, ch); throw e; }
     og.setTransform(1, 0, 0, 1, 0, 0);
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const { box } of parts) {
@@ -570,7 +571,7 @@ export function createCompositor(options = {}) {
       groups.get(key).ids.push(c.id);
     }
     for (const { M, alpha, ids } of groups.values()) {
-      if (alpha >= 0.999) { g.save(); g.transform(M[0], M[1], M[2], M[3], M[4], M[5]); drawMannequins(g, rig, shot, f, ids, W, H); g.restore(); }
+      if (alpha >= 0.999) { g.save(); g.transform(M[0], M[1], M[2], M[3], M[4], M[5]); drawWithHeld(g, rig, shot, f, ids, W, H); g.restore(); }
       else flatRig(env, M, alpha, ids);
     }
     let n = 0;

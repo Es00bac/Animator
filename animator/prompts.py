@@ -130,9 +130,10 @@ PART_RULE = {
 def cel_drawing(subject: dict, shot: dict, frame: int, images: list, *, mode: str, expression: str = "",
                 t: float | None = None, project=None, style=None, direction: str = "", note: str = "",
                 size=(1536, 1024), part: str | None = None, limbs: str = "", lighting: str = "",
-                mouth: str = "") -> str:
+                mouth: str = "", holding=()) -> str:
     """Prompt for a character drawing on a cel layer. mode: 'key' or 'inbetween'. mouth: the lip-sync mouth shape of
-    this frame (audio.mouth_phrase) when the character is speaking."""
+    this frame (audio.mouth_phrase) when the character is speaking. holding: what the character holds in this frame, each
+    "the Cup (a cylinder) in the right hand" (a layout block that a hold carries: Studio._holding_words)."""
     seconds = frame / max(1, shot.get("fps", 24))
     lines = []
     if mode == "inbetween":
@@ -154,6 +155,11 @@ def cel_drawing(subject: dict, shot: dict, frame: int, images: list, *, mode: st
         lines.append(f"What happens in this shot: {shot['action']}")
     if limbs:
         lines.append(f"Body check from the 3D rig (left and right are the character's own): {limbs}.")
+    if holding and part != "head":
+        lines.append(
+            f"HELD: in this frame the character holds {'; and '.join(holding)}. The gray block at that hand in the pose "
+            "guide shows where the object is and how big: draw the real object there (the attached design, if there is "
+            "one), gripped naturally and part of this character's cut-out. Never draw the gray block itself.")
     if lighting:
         lines.append(lighting)
     if expression:
@@ -215,7 +221,8 @@ def camera_words(cam: dict, window, frame) -> str:
 
 
 def background(shot: dict, images: list, env: dict | None, project=None, style=None, direction: str = "",
-               note: str = "", size=(1536, 1024), furnished=(), camera: str = "", people=(), lighting: str = "") -> str:
+               note: str = "", size=(1536, 1024), furnished=(), camera: str = "", people=(), lighting: str = "",
+               moving=()) -> str:
     lines = [f"Paint the background plate for the shot \"{shot['name']}\"."]
     if env:
         lines.append(f"Location: {env['name']}. {env.get('description', '')}")
@@ -227,6 +234,11 @@ def background(shot: dict, images: list, env: dict | None, project=None, style=N
         "placement exactly, but paint finished scenery instead of the blocks and never draw the grid. Leave the "
         "space where characters will stand clear and believable. No people or animals."
     )
+    if moving:
+        lines.append(
+            "These things move in this shot, so they are not part of this still background and are not in the layout "
+            f"guide: {', '.join(moving)}. Do not paint them anywhere, not on a counter, a table or the floor, even if the "
+            "shot context mentions them: the characters carry them or they are drawn separately.")
     if camera:
         lines.append(camera)
     if lighting:

@@ -11,7 +11,7 @@ import threading
 import numpy as np
 from PIL import Image
 
-from . import audio, fonts, lights, model, prompts, rig, scenes, timing, titles
+from . import audio, carry as carrying, fonts, lights, model, prompts, rig, scenes, timing, titles
 from .config import DEFAULT_SETTINGS
 from .errors import Forbidden, NeedsReason, NotFound, StudioError  # noqa: F401 - re-exported for the rest of the studio
 from .events import EventBus
@@ -862,7 +862,7 @@ class Studio(AudioMixin):
             layer = model.new_layer("cel", member["name"], cast_id=member["id"], fit="cover")
             member["layer_id"] = layer["id"]
             p = rig.preset(preset)
-            pos = list(pos or [0, 0, 0])
+            pos = self._vec3(pos or [0, 0, 0], "pos")
             pos[1] = pos[1] + rig.stand_y(p["joints"], member["body"], p["root_dy"], {"yaw": yaw})
             member["keys"] = [{"f": 0, "root": {"pos": pos, "yaw": yaw}, "joints": p["joints"], "expression": "",
                                "ease": "ease_in_out"}]
@@ -903,6 +903,11 @@ class Studio(AudioMixin):
             member = self._cast(shot, cast_id)
             shot["cast"] = [c for c in shot["cast"] if c["id"] != cast_id]
             shot["layers"] = [l for l in shot["layers"] if l.get("cast_id") != cast_id]
+            for o in shot["objects"]:   # what they held goes back to where its keys or its place say
+                if o.get("holds"):
+                    o["holds"] = [h for h in o["holds"] if h["cast_id"] != cast_id]
+                    if not o["holds"]:
+                        o.pop("holds")
             self._save_shot(shot, by, f"Removed “{member['name']}” from the shot")
         return {"removed": cast_id}
 
@@ -1003,6 +1008,7 @@ class Studio(AudioMixin):
             from . import gait
             note = getattr(gait.gait_keys, "note", "")
             new = self._continuous_yaw(rig.evaluate(member["keys"], start)["root"].get("yaw", 0.0), new)
+            new = self._carrying(shot, member, new)   # what they carry rides along: its arm stays in the carry pose
             keys = [k for k in member["keys"] if not (start <= k["f"] <= end)]
             for k in new:
                 keys = timing.upsert_key(keys, k)
@@ -1030,6 +1036,7 @@ class Studio(AudioMixin):
             turn = (float(yaw) - yaw0 + 180.0) % 360.0 - 180.0
             new = gait.turn_keys(int(start), int(end), pos, yaw0, turn, member["body"], now.get("pitch", 0.0),
                                  shot.get("fps", 24))
+            new = self._carrying(shot, member, new)
             keys = [k for k in member["keys"] if not (start <= k["f"] <= end)]
             for k in new:
                 keys = timing.upsert_key(keys, k)
@@ -1094,8 +1101,8 @@ class Studio(AudioMixin):
             shot = self.shot(shot_id)
             cur = rig.camera_at(shot, f)
             existing = next((k for k in shot["camera3d"]["keys"] if k["f"] == int(f)), {})
-            key = {"f": int(f), "pos": [float(c) for c in (pos or cur["pos"])],
-                   "target": [float(c) for c in (target or cur["target"])],
+            key = {"f": int(f), "pos": self._vec3(pos or cur["pos"], "pos"),
+                   "target": self._vec3(target or cur["target"], "target"),
                    "fov": float(fov if fov is not None else cur["fov"]),
                    "roll": float(roll if roll is not None else cur.get("roll", 0.0)),
                    "ease": ease or existing.get("ease") or "ease_in_out"}
@@ -1140,8 +1147,8 @@ class Studio(AudioMixin):
                    color: str = "#9aa0a6", asset_id: str | None = None, by="user") -> dict:
         if shape not in ("box", "cylinder", "sphere"):
             raise StudioError("shape must be box, cylinder or sphere")
-        obj = {"id": new_id("obj"), "name": name, "shape": shape, "pos": list(pos or [0, 0, 0]),
-               "size": list(size or [1, 1, 1]), "rot_y": rot_y, "color": color, "asset_id": asset_id}
+        obj = {"id": new_id("obj"), "name": name, "shape": shape, "pos": self._vec3(pos or [0, 0, 0], "pos"),
+               "size": self._vec3(size or [1, 1, 1], "size"), "rot_y": rot_y, "color": color, "asset_id": asset_id}
         if asset_id and self.store.get("assets", asset_id) and self.store.get("assets", asset_id).get("model"):
             obj["model"] = dict(self.store.get("assets", asset_id)["model"])
         with self.lock:
@@ -1154,10 +1161,21 @@ class Studio(AudioMixin):
         with self.lock:
             shot = self.shot(shot_id)
             obj = self._find(shot["objects"], obj_id, "object")
+            if obj.get("keys") and {"pos", "rot_y"} & set(changes):
+                raise StudioError(f"“{obj['name']}” moves (it has keys): where it stands at a frame is set with object_key, "
+                                  "not by moving the block")
             for k, v in changes.items():
-                if k not in ("name", "shape", "pos", "size", "rot_y", "color", "asset_id"):
+                if k not in ("name", "shape", "pos", "size", "rot_y", "color", "asset_id", "keys", "holds"):
                     raise StudioError(f"cannot change {k}")
+                if k in ("pos", "size"):
+                    v = self._vec3(v, k)
+                if k == "keys":
+                    v = self._check_object_keys(v)
+                elif k == "holds":
+                    v = self._check_holds(shot, v)
                 obj[k] = v
+                if k in ("keys", "holds") and not v:
+                    obj.pop(k)
                 if k == "asset_id":  # a linked library item with a 3D model shows that model in the guides
                     item = self.store.get("assets", v) if v else None
                     if item and item.get("model"):
@@ -1175,6 +1193,9 @@ class Studio(AudioMixin):
         depth unless given. Characters posed against the block then line up with the painting."""
         shot = self.shot(shot_id)
         obj = self._find(shot["objects"], obj_id, "object")
+        if rig.is_animated(obj):
+            raise StudioError(f"“{obj['name']}” moves (keys or a hold), and a fit places a block that stands still: fit it "
+                              "before it moves, or key it with object_key")
         cam = rig.camera_at(shot, int(frame))
         W, H = shot["width"], shot["height"]
         a = rig.floor_point(cam, base[0][0], base[0][1], W, H, floor)
@@ -1212,6 +1233,290 @@ class Studio(AudioMixin):
             shot["objects"].remove(obj)
             self._save_shot(shot, by, f"Removed layout block “{obj['name']}”")
         return {"removed": obj_id}
+
+    # Props that move: keys, holds, picking up and putting down (docs/design.md "Props that move") -------------------------
+    def _check_object_keys(self, keys) -> list:
+        """A block's keys as stored: [{f, pos?, rot?, ease}] in frame order, one per frame; rot_y stands for rot [0, y, 0]."""
+        if not isinstance(keys, (list, tuple)):
+            raise StudioError("keys is a list of {f, pos, rot [x, y, z], ease}")
+        out = {}
+        for k in keys:
+            try:
+                key = {"f": int(k["f"])}
+            except (KeyError, TypeError, ValueError):
+                raise StudioError("every key needs its frame f") from None
+            if k.get("pos") is not None:
+                key["pos"] = self._vec3(k["pos"], "pos")
+            if k.get("rot") is not None:
+                key["rot"] = self._vec3(k["rot"], "rot")
+            elif k.get("rot_y") is not None:
+                key["rot"] = [0.0, float(k["rot_y"]), 0.0]
+            ease = k.get("ease") or "ease_in_out"
+            if ease not in model.EASES:
+                raise StudioError(f"ease must be one of {', '.join(model.EASES)}")
+            key["ease"] = ease
+            out[key["f"]] = key
+        return [out[f] for f in sorted(out)]
+
+    def _check_holds(self, shot: dict, holds) -> list:
+        """A block's holds as stored: [{cast_id, joint, from, to, offset, rot}] (+ carry) by `from`; the holder must be cast
+        in the shot and the joint one of the rig's."""
+        if not isinstance(holds, (list, tuple)):
+            raise StudioError("holds is a list of {cast_id, joint, from, to, offset, rot}")
+        out = []
+        for h in holds:
+            try:
+                start = int(h["from"])
+                end = None if h.get("to") is None else int(h["to"])
+                joint = h["joint"]
+            except (KeyError, TypeError, ValueError):
+                raise StudioError("every hold needs cast_id, joint and from (to is empty until the block is let go)") from None
+            self._cast(shot, h.get("cast_id", ""))
+            if joint not in rig.JOINT_INDEX:
+                raise StudioError(f"unknown joint {joint!r}; try l_hand, r_hand, head, chest or pelvis")
+            if end is not None and end < start:
+                raise StudioError("a hold cannot end before it starts")
+            hold = {"cast_id": h["cast_id"], "joint": joint, "from": start, "to": end,
+                    "offset": self._vec3(h.get("offset") or [0, 0, 0], "offset"), "rot": self._vec3(h.get("rot") or [0, 0, 0], "rot")}
+            if h.get("carry"):
+                hold["carry"] = {str(n): self._vec3(v, "carry") for n, v in h["carry"].items() if n in rig.POSABLE}
+            if h.get("land") and end is not None:
+                hold["land"] = {"pos": self._vec3(h["land"].get("pos"), "land.pos"), "rot": self._vec3(h["land"].get("rot"), "land.rot")}
+            out.append(hold)
+        return sorted(out, key=lambda h: h["from"])
+
+    def _holder_name(self, shot: dict, cast_id: str) -> str:
+        return next((c["name"] for c in shot["cast"] if c["id"] == cast_id), "someone")
+
+    @staticmethod
+    def _limb(joint: str) -> str:
+        """A joint in words: "left hand", "head"."""
+        return joint.replace("l_", "left ", 1).replace("r_", "right ", 1).replace("_", " ")
+
+    @staticmethod
+    def _holding_words(o: dict) -> str:
+        """What a character holds, for the drawing prompt: "the Cup (a cylinder) in the right hand"."""
+        shape = {"box": "a box", "cylinder": "a cylinder", "sphere": "a sphere"}.get(o.get("shape"), "a block")
+        joint = o["held"]["joint"]
+        return f"the {o['name']} ({shape}) {'in' if joint.endswith('hand') else 'at'} the {Studio._limb(joint)}"
+
+    def _moving_words(self, shot: dict, obj: dict) -> str:
+        """A block that moves, in a plain sentence: "“Cup” is held by Mara (right hand) from frame 12 to 40"."""
+        bits = []
+        for h in sorted(obj.get("holds") or [], key=lambda h: h["from"]):
+            bits.append(f"is held by {self._holder_name(shot, h['cast_id'])} ({self._limb(h['joint'])}) from frame {h['from']}"
+                        + (f" to {h['to']}" if h.get("to") is not None else " until it is put down"))
+        keys = obj.get("keys") or []
+        if keys:
+            bits.append(f"moves between frames {keys[0]['f']} and {keys[-1]['f']}" if len(keys) > 1 else
+                        f"is placed at frame {keys[0]['f']}")
+        return f"“{obj['name']}” " + " and ".join(bits)
+
+    def set_object_key(self, shot_id: str, obj_id: str, f: int, pos=None, rot=None, rot_y=None, ease: str | None = None,
+                       by="user") -> dict:
+        """Key where a layout block is and how it is turned at frame f: `pos` (the middle of its base, meters) and `rot`
+        [x, y, z] degrees (y about the vertical, as rot_y; `rot_y` alone turns it about the vertical); what is not given
+        stays what the block is at that frame. Between keys it moves by `ease` of the earlier key. A block that stood
+        still gets a key at frame 0 first, where it stood, when this key is later. Refused where a character holds it."""
+        if ease and ease not in model.EASES:
+            raise StudioError(f"ease must be one of {', '.join(model.EASES)}")
+        with self.lock:
+            shot = self.shot(shot_id)
+            obj = self._find(shot["objects"], obj_id, "layout block")
+            f = int(f)
+            cur = rig.object_at(shot, obj, f)
+            if cur.get("held"):
+                raise StudioError(f"“{obj['name']}” is in {self._holder_name(shot, cur['held']['cast_id'])}'s hand at frame {f}: "
+                                  "let go of it (release) before keying it there")
+            keys = [dict(k) for k in obj.get("keys") or []]
+            if not keys and f > 0:
+                at0 = rig.object_at(shot, obj, 0)
+                if not at0.get("held"):
+                    keys = [{"f": 0, "pos": [round(c, 4) for c in at0["pos"]],
+                             "rot": [round(c, 3) for c in (at0.get("rot") or [0.0, at0.get("rot_y", 0.0), 0.0])],
+                             "ease": "ease_in_out"}]
+            now_rot = list(cur.get("rot") or [0.0, float(cur.get("rot_y") or 0), 0.0])
+            if rot is not None:
+                new_rot = self._vec3(rot, "rot")
+            elif rot_y is not None:
+                new_rot = [now_rot[0], float(rot_y), now_rot[2]]
+            else:
+                new_rot = now_rot
+            existing = next((k for k in keys if k["f"] == f), {})
+            key = {"f": f, "pos": self._vec3(pos, "pos") if pos is not None else [round(c, 4) for c in cur["pos"]],
+                   "rot": [round(c, 3) for c in new_rot], "ease": ease or existing.get("ease") or "ease_in_out"}
+            obj["keys"] = timing.upsert_key(keys, key)
+            self._save_shot(shot, by, f"Keyed “{obj['name']}” at frame {f}", frame=f)
+        return key
+
+    def delete_object_key(self, shot_id: str, obj_id: str, f: int, by="user") -> dict:
+        """Take a layout block's key at frame f away (with the last one gone it stands where it was first set again)."""
+        with self.lock:
+            shot = self.shot(shot_id)
+            obj = self._find(shot["objects"], obj_id, "layout block")
+            keys = [k for k in obj.get("keys") or [] if k["f"] != int(f)]
+            if len(keys) == len(obj.get("keys") or []):
+                raise StudioError(f"“{obj['name']}” has no key at frame {f}")
+            if keys:
+                obj["keys"] = keys
+            else:
+                obj.pop("keys", None)
+            self._save_shot(shot, by, f"Removed a key of “{obj['name']}” at frame {f}", frame=int(f))
+        return {"removed": int(f)}
+
+    def release_object(self, shot_id: str, obj_id: str, f: int, by="user") -> dict:
+        """The character holding a block at frame f lets go of it there: the hold ends at f and the block stays where it was
+        let go (key it from there on, or use put_down to set it on a surface). A hold that has only just begun is removed."""
+        with self.lock:
+            shot = self.shot(shot_id)
+            obj = self._find(shot["objects"], obj_id, "layout block")
+            f = int(f)
+            hold = next((h for h in sorted(obj.get("holds") or [], key=lambda h: h["from"], reverse=True)
+                         if h["from"] <= f and (h.get("to") is None or f <= h["to"])), None)
+            if not hold:
+                raise StudioError(f"“{obj['name']}” is not held at frame {f}")
+            who = self._holder_name(shot, hold["cast_id"])
+            if f <= hold["from"]:
+                obj["holds"].remove(hold)
+                if not obj["holds"]:
+                    obj.pop("holds")
+            else:
+                hold["to"] = f
+                hold.pop("land", None)   # it stays where the hand is now, not where it was to be set down
+            self._save_shot(shot, by, f"{who} lets go of “{obj['name']}” at frame {f}", frame=f)
+            where = rig.object_at(shot, obj, f)["pos"]
+        return {"object_id": obj_id, "released_at": f, "holder": who, "stays_at": [round(c, 3) for c in where]}
+
+    def delete_hold(self, shot_id: str, obj_id: str, start: int, by="user") -> dict:
+        """Take away the hold of a layout block that begins at frame `start` (the block is where its keys or its place say)."""
+        with self.lock:
+            shot = self.shot(shot_id)
+            obj = self._find(shot["objects"], obj_id, "layout block")
+            holds = [h for h in obj.get("holds") or [] if h["from"] != int(start)]
+            if len(holds) == len(obj.get("holds") or []):
+                raise StudioError(f"“{obj['name']}” has no hold from frame {start}")
+            if holds:
+                obj["holds"] = holds
+            else:
+                obj.pop("holds", None)
+            self._save_shot(shot, by, f"Removed a hold of “{obj['name']}” from frame {start}", frame=int(start))
+        return {"removed": int(start)}
+
+    def pick_up(self, shot_id: str, cast_id: str, object_id: str, f: int, side: str | None = None, frames: int = 8,
+                carry: bool = True, by="user") -> dict:
+        """`cast_id` picks up a layout block with a hand at frame f: the hand reaches for it over the `frames` before (the
+        arm solved with rig.reach, leaning forward or squatting when it is low or far), takes it at its side, and from f the
+        block goes where the hand goes (a hold). With carry, the arm then comes to a carry pose in front of the chest, which
+        walks (pose_walk, pose_turn) keep while the block is held. `side` l or r (default: the nearer hand). Replaces the
+        character's keys over the reach and settle."""
+        if side not in (None, "l", "r"):
+            raise StudioError("side is l or r")
+        f = int(f)
+        if f < 1:
+            raise StudioError("a block is picked up at frame 1 or later (the reach comes first)")
+        with self.lock:
+            shot = self.shot(shot_id)
+            member = self._cast(shot, cast_id)
+            obj = self._find(shot["objects"], object_id, "layout block")
+            for h in obj.get("holds") or []:
+                if h["from"] > f:
+                    raise StudioError(f"“{obj['name']}” is picked up again at frame {h['from']}: pick it up after that, or "
+                                      "remove that hold")
+                if h["cast_id"] == member["id"] and (h.get("to") is None or h["to"] >= f):
+                    raise StudioError(f"{member['name']} already holds “{obj['name']}” at frame {f}")
+            try:
+                plan = carrying.pick_up_plan(shot, member, obj, f, side, int(frames), bool(carry))
+            except carrying.CannotReach as e:
+                raise StudioError(str(e)) from None
+            took_from = None
+            for h in obj.get("holds") or []:   # someone else's hold of it ends where this one begins
+                if h["from"] <= f and (h.get("to") is None or h["to"] > f):
+                    h["to"] = f
+                    took_from = self._holder_name(shot, h["cast_id"])
+            obj["holds"] = sorted([*(obj.get("holds") or []), plan["hold"]], key=lambda h: h["from"])
+            member["keys"] = self._with_keys(member["keys"], plan)
+            self._save_shot(shot, by, f"“{member['name']}” picks up “{obj['name']}” at frame {f}", cast_id=cast_id, frame=f)
+            held = rig.object_at(shot, obj, f)
+        out = {"object_id": object_id, "name": obj["name"], "side": plan["side"], "holds_from": f,
+               "keys": [k["f"] for k in plan["keys"]], "reach_miss_cm": round(plan["miss"] * 100, 1),
+               "stands_at": [round(c, 3) for c in held["pos"]]}
+        if any(plan["bend"]):
+            out["bent_over"] = self._bend_words(plan["bend"])
+        if took_from:
+            out["took_it_from"] = took_from
+        out["note"] = (f"It is in their {'left' if plan['side'] == 'l' else 'right'} hand from frame {f}; pose_walk or pose_turn "
+                       "keeps the arm steady while they carry it; put_down sets it on the floor or a block." if carry else
+                       f"It follows their {'left' if plan['side'] == 'l' else 'right'} hand from frame {f}.")
+        return out
+
+    def put_down(self, shot_id: str, cast_id: str, f: int, object_id: str | None = None, onto: str | None = None, at=None,
+                 frames: int = 8, by="user") -> dict:
+        """`cast_id` puts the block they hold down at frame f: the hand brings it to the floor in front of them (or to `at`
+        [x, z] on the floor, or [x, y, z]) or onto the top of block `onto`, upright, bending over when it is low; the hold
+        ends there and the arm goes back to rest. `object_id` names the block when they hold several. Replaces the
+        character's keys over the lowering and the settle."""
+        f = int(f)
+        with self.lock:
+            shot = self.shot(shot_id)
+            member = self._cast(shot, cast_id)
+            held = [(o, h) for o in shot["objects"] for h in o.get("holds") or []
+                    if h["cast_id"] == member["id"] and h["from"] < f and (h.get("to") is None or h["to"] >= f)
+                    and object_id in (None, o["id"])]
+            if not held:
+                raise StudioError(f"{member['name']} holds {'that' if object_id else 'nothing'} at frame {f}"
+                                  + ("" if object_id else ": pick something up first (pick_up)"))
+            if len(held) > 1:
+                raise StudioError(f"{member['name']} holds {', '.join('“' + o['name'] + '”' for o, _h in held)} at frame {f}: "
+                                  "say which with object_id")
+            obj, hold = held[0]
+            surface = self._find(shot["objects"], onto, "layout block") if onto else None
+            if surface is not None and surface["id"] == obj["id"]:
+                raise StudioError("a block cannot be put down on itself")
+            frames = min(int(frames), f - hold["from"] - (carrying.SETTLE if hold.get("carry") else 1))
+            if frames < 3:
+                raise StudioError(f"“{obj['name']}” was only picked up at frame {hold['from']}: put it down later")
+            target = carrying.surface_spot(shot, member, f, hold["joint"][0], surface, at, obj)
+            try:
+                plan = carrying.put_down_plan(shot, member, obj, hold, f, target, frames)
+            except carrying.CannotReach as e:
+                raise StudioError(str(e)) from None
+            hold["to"] = f
+            hold["land"] = {"pos": [round(c, 4) for c in target], "rot": [round(c, 3) for c in plan["rot"]]}   # left exactly there, upright
+            member["keys"] = self._with_keys(member["keys"], plan)
+            self._save_shot(shot, by, f"“{member['name']}” puts “{obj['name']}” down at frame {f}", cast_id=cast_id, frame=f)
+            landed = rig.object_at(shot, obj, f)
+        out = {"object_id": obj["id"], "name": obj["name"], "released_at": f, "keys": [k["f"] for k in plan["keys"]],
+               "stands_at": [round(c, 3) for c in landed["pos"]],
+               "off_the_spot_cm": round(math.dist(landed["pos"], target) * 100, 1)}
+        if surface is not None:
+            out["on"] = surface["name"]
+        if any(plan["bend"]):
+            out["bent_over"] = self._bend_words(plan["bend"])
+        return out
+
+    @staticmethod
+    def _bend_words(bend) -> str:
+        """How far a character bent to reach (carry.reach_pose's (lean, squat)), in words."""
+        lean, squat = bend
+        return "squatting" if squat >= 0.4 else "bending knees and hips" if squat else "bending forward at the hips"
+
+    @staticmethod
+    def _with_keys(keys: list, plan: dict) -> list:
+        """A character's keys with a plan's keys in: those of the plan's frames replace the ones they cover."""
+        keys = [k for k in keys if not (plan["start"] < k["f"] <= plan["end"])]
+        for k in plan["keys"]:
+            keys = timing.upsert_key(keys, k)
+        return keys
+
+    def _carrying(self, shot: dict, member: dict, keys: list) -> list:
+        """The keys of a walk or turn with the arm of everything `member` holds in its carry pose and the fingers gripping, so
+        what they carry rides along instead of swinging with the arm (carry.carry_arm)."""
+        holds = [h for o in shot["objects"] for h in o.get("holds") or [] if h["cast_id"] == member["id"] and h.get("carry")]
+        for k in keys:
+            for h in holds:
+                if k["f"] >= h["from"] and (h.get("to") is None or k["f"] <= h["to"]):
+                    carrying.carry_arm(k, h)
+        return keys
 
     # Layers ----------------------------------------------------------------------------------
     def add_layer(self, shot_id: str, kind: str, name: str = "", index: int | None = None, by="user",
@@ -1303,10 +1608,10 @@ class Studio(AudioMixin):
                 elif layer.get("object_id") and layer["kind"] == "image":
                     obj = next((o for o in shot["objects"] if o["id"] == layer["object_id"]), None)
                     if obj:  # a set piece's nearest point: a long counter is in front of what stands behind it
+                        obj = rig.object_at(shot, obj, frame)   # (a block that moves: where it is at the frame)
                         sx, sy, sz = obj["size"]
-                        a = math.radians(obj.get("rot_y", 0))
-                        corners = [[obj["pos"][0] + dx * math.cos(a) + dz * math.sin(a), obj["pos"][1] + dy,
-                                    obj["pos"][2] - dx * math.sin(a) + dz * math.cos(a)]
+                        R = rig.block_matrix(obj)
+                        corners = [[obj["pos"][i] + sum(R[i][k] * c for k, c in enumerate((dx, dy, dz))) for i in range(3)]
                                    for dx in (-sx / 2, sx / 2) for dy in (0, sy) for dz in (-sz / 2, sz / 2)]
                         movable.append((min(depth(c) for c in corners), layer))
             if not movable:
@@ -1596,9 +1901,9 @@ class Studio(AudioMixin):
         if target is not None:
             return [float(c) for c in target][:3]
         if object_id:
-            o = self._find(shot["objects"], object_id, "layout block")
-            y = o["pos"][1] + (o["size"][1] if at == "top" else o["size"][1] / 2)
-            return [o["pos"][0], y, o["pos"][2]]
+            o = rig.object_at(shot, self._find(shot["objects"], object_id, "layout block"), f)   # where it is at f
+            d = rig._apply(rig.block_matrix(o), [0.0, o["size"][1] if at == "top" else o["size"][1] / 2, 0.0])
+            return [o["pos"][0] + d[0], o["pos"][1] + d[1], o["pos"][2] + d[2]]
         if other:
             m = self._cast(shot, other)
             w = rig.solve(rig.evaluate(m["keys"], f), m.get("body"))
@@ -1637,7 +1942,7 @@ class Studio(AudioMixin):
         shot = self.shot(shot_id)
         m = self._cast(shot, cast_id)
         if object_id:
-            o = self._find(shot["objects"], object_id, "layout block")
+            o = rig.object_at(shot, self._find(shot["objects"], object_id, "layout block"), f)   # a chair that moves: at f
             seat = o["pos"][1] + o["size"][1]
         if start is not None:
             from . import transitions
@@ -2344,6 +2649,13 @@ class Studio(AudioMixin):
             gblob = self.store.put_blob_image(guide_img)
             add(gblob, "POSE GUIDE for this exact frame, camera and canvas" +
                 (" (faint ghosts show the start and end poses)" if onion else ""))
+            held = guide.held_by(shot, member, f) if layer.get("part") != "head" else []   # blocks in their hands now
+            for o in held:   # the design of what they hold, so the model draws it in the hand
+                item = self.store.get("assets", o["asset_id"]) if o.get("asset_id") else None
+                if item:
+                    hero = model.view_keys(item["kind"])[0]
+                    add((item["views"].get(hero, {}).get("approved") or {}).get("blob"),
+                        f"Design of the held {o['name']}, {hero.replace('_', ' ')} view — draw it in the hand exactly like this")
             around = [x for x in range(f - 3, f + 4) if 0 <= x < shot["duration"]]
             if len(around) > 1:  # the motion this frame is part of: where every limb comes from and where it goes
                 swin, _ = self.cel_window(shot, member, f, around, crop=bool(layer.get("crop")), part=layer.get("part"))
@@ -2397,7 +2709,8 @@ class Studio(AudioMixin):
                                          note=job["request"].get("note", ""), size=size, part=layer.get("part"),
                                          limbs=rig.describe_limbs(pose, member.get("body"), rig.camera_at(shot, f)),
                                          lighting=lights.describe(shot, member, f),
-                                         mouth="" if layer.get("part") == "body" else audio.mouth_phrase(shot, member["id"], f))
+                                         mouth="" if layer.get("part") == "body" else audio.mouth_phrase(shot, member["id"], f),
+                                         holding=[self._holding_words(o) for o in held])
             frozen = {"prompt": prompt, "images": images, "size": list(size), "cutout": True,
                       "key_color": subject.get("key_color", "#00ff00"), "fit": "contain", "guide": gblob,
                       "placement": window}
@@ -2434,8 +2747,12 @@ class Studio(AudioMixin):
                                     [-ext[0] * W, -ext[1] * H, W + ext[2] * W, H + ext[3] * H])
                 window, size = framing.fit_window(box, margin=0.0)
             shown = req.get("blocks")
-            seen_shot = shot if shown is None else {**shot, "objects": [o for o in shot.get("objects") or []
-                                                                       if o["id"] in shown]}
+            # A block that moves or is held is not part of a plate (the plate is one still picture): it is left out of the
+            # layout guide and the prompt says so; it is drawn with the character that holds it, or as its own layer (draw_prop).
+            moving = [o for o in shot.get("objects") or [] if rig.is_animated(o)]
+            seen_shot = {**shot, "objects": [o for o in shot.get("objects") or []
+                                             if not rig.is_animated(o) and (shown is None or o["id"] in shown)]}
+            left_out = [self._moving_words(shot, o) for o in moving]
             # Scale figures: the cast as gray mannequins where they stand during the frames this plate serves.
             figures = []
             if req.get("figures", True) and req.get("context", True):
@@ -2479,12 +2796,14 @@ class Studio(AudioMixin):
                                         project, style, req.get("direction", ""),
                                         req.get("note", ""), size, furnished,
                                         camera=prompts.camera_words(cam, window, (W, H)), people=heights,
-                                        lighting=lights.describe_set(shot, f))
+                                        lighting=lights.describe_set(shot, f), moving=[o["name"] for o in moving])
             frozen = {"prompt": prompt, "images": images, "size": list(size), "cutout": False,
                       "key_color": "#00ff00", "fit": "cover", "guide": lblob, "placement": window,
                       "projection": {"camera": cam, "depth": req.get("depth"), "feather": self.PLATE_FEATHER,
                                      "cover": req.get("cover")}
                       if req.get("mapped") else None}
+            if left_out:
+                frozen["left_out"] = left_out
         elif job["type"] == "prop":
             from . import framing, guide
 
@@ -2566,12 +2885,16 @@ class Studio(AudioMixin):
         else:
             note = ("The studio fixed these pictures and words when the drawing was queued: they are exactly what the image "
                     "model gets, and nothing else.")
+        left_out = frozen.get("left_out") or []   # blocks that move are not painted into a plate: said in plain words
+        if left_out and not error:
+            note += (" Left out of the layout guide and the words, because a background is one still picture: "
+                     + "; ".join(left_out) + ". They are drawn with the character that holds them, or as their own layer (draw_prop).")
         queued = next((e["ts"] for e in reversed(job.get("events") or []) if e.get("status") == "queued"), None)
         return {
             "job": {k: job.get(k) for k in ("id", "type", "status", "title", "attempt", "review_class", "requested_by", "worker",
                                             "shot_id", "layer_id", "asset_id", "view", "frame", "created", "updated", "error")},
             "about": self._job_about(job), "preview": preview, "ready": not waiting, "waiting_on": waiting, "error": error,
-            "note": note, "frozen_at": None if preview else queued,
+            "note": note, "left_out": left_out, "frozen_at": None if preview else queued,
             "prompt": frozen.get("prompt") or "", "parts": sees.prompt_parts(frozen.get("prompt") or ""),
             "images": images, "max_images": MAX_IMAGES, "dropped": frozen.get("dropped") or [],
             "size": frozen.get("size"), "cutout": frozen.get("cutout"),
@@ -2738,13 +3061,16 @@ class Studio(AudioMixin):
                    part: str | None = None) -> tuple:
         """(window, canvas size) a drawing of `member` at frame f is generated on: a cut-out fitted around the
         mannequin and, for an in-between, around its end drawings too, so all of them line up inside it."""
-        from . import framing
+        from . import framing, guide
 
         # End drawings are registered to the rig, so the mannequin's bounds at their frames already cover them;
         # their own (padded) windows would only make this canvas roomier and the character smaller on it.
         boxes = [rig.screen_bounds(shot, member, x, shot["width"], shot["height"], part) for x in [f, *onion]]
         if not any(boxes):
             raise StudioError(f"{member['name']} is not in front of the staging camera at frame {f}")
+        if part != "head":   # what they hold is drawn with them: the canvas has room for it
+            for x in [f, *onion]:
+                boxes += [guide.block_bounds(shot, o, x, shot["width"], shot["height"]) for o in guide.held_by(shot, member, x)]
         # The whole figure is always drawn, even where the frame crops it: the drawing then lines up with the rig
         # everywhere and serves other framings of the same animation. Only a layer marked crop: true (an extreme
         # close-up that needs the canvas for the face) is limited to what the frame shows.
@@ -2834,7 +3160,8 @@ class Studio(AudioMixin):
             "layers": layers,
             "camera3d_keys": [k["f"] for k in shot["camera3d"]["keys"]],
             "camera_keys": [k["f"] for k in shot["camera"]["keys"]],
-            "objects": [{"id": o["id"], "name": o["name"], "shape": o["shape"]} for o in shot["objects"]],
+            "objects": [{"id": o["id"], "name": o["name"], "shape": o["shape"],
+                         **({"moves": self._moving_words(shot, o)} if rig.is_animated(o) else {})} for o in shot["objects"]],
             "audio": self.audio_summary(shot),
             "open_notes": len([n for n in self.list_notes(shot_id) if n["status"] == "open"]),
         }

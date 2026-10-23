@@ -66,7 +66,14 @@ workspace they came from.
   reach/sit/lean/plant-feet as pose tools (today they exist only as scripts).
 - **Walk and run (done, `gait.py`):** footsteps first, heel strike, roll and toe-off, pelvis bob, sway, turn and drop,
   counter-turning chest, lagging arm swing, start and stop. Still to come: a flat-footed **waddle** for bodies whose
-  feet outsize their legs (penguin, duck), curved paths and turns, stairs and slopes, carrying weight.
+  feet outsize their legs (penguin, duck), curved paths and turns, stairs and slopes, the heft of a heavy load.
+- **Props that move (built, docs/design.md "Props that move"):** every layout block can have keys and holds, so pots, cups,
+  garbage, chairs and doors are animated in the 3D scene before any picture is made. A character picks one up (the arm
+  reaches, bending over when it is low), carries it through walks and turns and puts it down on the floor or another block;
+  a block that moves is kept out of background plates and drawn in the hand that holds it. Interface: a row on the timeline,
+  paths in Rig & staging, the block's movement in plain words with *Let go here*, and *Pick up & put down* for a character.
+  Still to come: props that need both hands, a door that swings on its hinge from one key (today its position and turn are
+  keyed together), and a hand-over as one move (today the second character's pick up takes it from the first one's hand).
 - **What the model sees, visible:** for any frame, the exact attachments (guide, side view, labeled copy, light study,
   neighbours with overlays) and the prompt, in the interface. *Built* (docs/design.md "Seeing it"): a panel opened from the
   timeline's selected frame (and a background row's menu), Review items and reference-sheet views, with a preview for a

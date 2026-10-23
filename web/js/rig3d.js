@@ -324,6 +324,98 @@ export function project(cam, p, W, H, basis = cameraBasis(cam)) {
 
 export const focalPx = (cam, H) => (H / 2) / Math.tan(rad(cam.fov ?? 35) / 2);
 
+// Layout blocks that move --------------------------------------------------------------------------------------
+// The same steps as animator/rig.py (docs/design.md "Props that move"): a block with `keys` ({f, pos, rot [x, y, z] degrees, ease})
+// and/or `holds` ({cast_id, joint, from, to, offset, rot}: it follows that joint of that character from frame `from` to `to`) is
+// somewhere at every frame, and objectAt says where. Needs loadRig() (a held block follows a joint).
+// AGENT-CONTRACT: change this and rig.py's object_at together (tests/test_props.py runs both under node).
+export const eulerMatrix = (rot) => { const [x, y, z] = [0, 1, 2].map((i) => (rot || [])[i] || 0); return mul(mul(rotY(y), rotX(x)), rotZ(z)); };
+const deg = (r) => (r * 180) / Math.PI;
+export function matrixEuler(m) {
+  const s = Math.max(-1, Math.min(1, -m[1][2]));
+  if (Math.abs(s) > 0.9999999) return [Math.sign(s) * 90, deg(Math.atan2(-m[2][0], m[0][0])), 0];
+  return [deg(Math.asin(s)), deg(Math.atan2(m[0][2], m[2][2])), deg(Math.atan2(m[1][0], m[1][1]))];
+}
+export const isAnimated = (ob) => !!((ob.keys && ob.keys.length) || (ob.holds && ob.holds.length));
+// The rotation a block is drawn with: its `rot` when it has one (a block from objectAt), else its rot_y.
+export const blockMatrix = (ob) => (ob.rot ? eulerMatrix(ob.rot) : rotY(ob.rot_y || 0));
+
+function heldPose(shot, hold, f) {
+  const member = (shot.cast || []).find((c) => c.id === hold.cast_id);
+  if (!member || !RIG || !RIG.joints.some((j) => j.name === hold.joint)) return null;
+  const j = solve(RIG, evaluatePose(member.keys || [], f), member.body)[hold.joint];
+  const d = apply(j.rot, hold.offset || [0, 0, 0]);
+  return [[j.pos[0] + d[0], j.pos[1] + d[1], j.pos[2] + d[2]], matrixEuler(mul(j.rot, eulerMatrix(hold.rot)))];
+}
+
+// An angle difference turned into -180 <= d < 180: the short way round (rig.py _short).
+const shortTurn = (d) => d - 360 * Math.floor((d + 180) / 360);
+
+function keyRot(k, base) {
+  if (k.rot) return [0, 1, 2].map((i) => +(k.rot[i] || 0));
+  if (k.rot_y != null) return [0, +k.rot_y, 0];
+  return [...base];
+}
+
+// A block that no hold has: its keys, one more key where each hold lets go (the pose in its `land` when it has one, else where
+// the hand is), no motion towards where a hold takes it.
+function freePose(shot, ob, f) {
+  const basePos = [...(ob.pos || [0, 0, 0])], baseRot = [0, +(ob.rot_y || 0), 0];
+  const holds = (ob.holds || []).filter((h) => heldPose(shot, h, h.from));
+  const covered = (kf) => holds.some((h) => h.from <= kf && (h.to == null || kf <= h.to));
+  const entries = [];   // kind 0: where a hold takes the block, 1: a key, 2: where a hold let go
+  for (const k of ob.keys || []) {
+    if (!covered(k.f)) entries.push({ f: k.f, pos: [...(k.pos || basePos)], rot: keyRot(k, baseRot), ease: k.ease || 'linear', kind: 1 });
+  }
+  for (const h of holds) {
+    entries.push({ f: h.from, kind: 0 });
+    if (h.to != null) {
+      const [pos, rot] = h.land ? [h.land.pos.map(Number), h.land.rot.map(Number)] : heldPose(shot, h, h.to);
+      entries.push({ f: h.to, pos, rot, ease: 'linear', kind: 2 });
+    }
+  }
+  if (!entries.length) return [basePos, baseRot];
+  entries.sort((a, b) => (a.f - b.f) || (a.kind - b.kind));
+  if (entries[0].kind !== 1) entries.unshift({ f: -Infinity, pos: basePos, rot: baseRot, ease: 'linear', kind: 2 });
+  let i = -1;
+  entries.forEach((e, n) => { if (e.f <= f) i = n; });
+  if (i < 0) return [[...entries[0].pos], [...entries[0].rot]];
+  while (entries[i].kind === 0 && i > 0) i--;
+  const a = entries[i], b = i + 1 < entries.length ? entries[i + 1] : null;
+  if (!b || b.kind === 0 || a.f === -Infinity) return [[...a.pos], [...a.rot]];
+  const span = b.f - a.f, t = ease(a.ease, span ? (f - a.f) / span : 1);
+  // from where it was let go, the short way round to the key's turn
+  const toRot = a.kind === 2 ? b.rot.map((c, i) => a.rot[i] + shortTurn(c - a.rot[i])) : [...b.rot];
+  return [lerp([...a.pos], [...b.pos], t), lerp([...a.rot], toRot, t)];
+}
+
+// The block at frame f: itself when it never moves, else a copy with pos, rot, rot_y of that frame and `held` while held.
+export function objectAt(shot, ob, f) {
+  if (!isAnimated(ob)) return ob;
+  const holds = [...(ob.holds || [])].sort((a, b) => b.from - a.from);   // the latest hold that covers f
+  for (const h of holds) {
+    if (h.from <= f && (h.to == null || f <= h.to)) {
+      const pose = heldPose(shot, h, f);
+      if (pose) return { ...ob, pos: pose[0], rot: pose[1], rot_y: pose[1][1], held: { cast_id: h.cast_id, joint: h.joint, from: h.from, to: h.to ?? null } };
+    }
+  }
+  const [pos, rot] = freePose(shot, ob, f);
+  return { ...ob, pos, rot, rot_y: rot[1] };
+}
+
+// Every block of the shot at frame f (the shot's own list when none of them moves).
+export function objectsAt(shot, f) {
+  const objs = shot?.objects || [];
+  return objs.some(isAnimated) ? objs.map((o) => objectAt(shot, o, f)) : objs;
+}
+
+// The middle of a block's volume in the world (a block as objectAt returns it), and its rotation's transpose (world -> block).
+export function blockCenter(ob) {
+  const d = apply(blockMatrix(ob), [0, ob.size[1] / 2, 0]);
+  return [ob.pos[0] + d[0], ob.pos[1] + d[1], ob.pos[2] + d[2]];
+}
+export const transposeM = (m) => [[m[0][0], m[1][0], m[2][0]], [m[0][1], m[1][1], m[2][1]], [m[0][2], m[1][2], m[2][2]]];
+
 // Drawing ---------------------------------------------------------------------------------------
 // The mannequin look is specified in docs/design.md ("Mannequin look") and shared with animator/guide_mesh.py: every bone
 // is an octahedron ("diamond") with a square cross-section close to its parent joint, the head is an ellipsoid with a

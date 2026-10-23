@@ -274,6 +274,27 @@ def _obj_del(s, a, q, b, by):
     return s.delete_object(a["id"], a["oid"], by)
 
 
+@route("PUT", "/api/shots/{id}/objects/{oid}/keys")
+def _obj_key(s, a, q, b, by):
+    return s.set_object_key(a["id"], a["oid"], int(b.get("f", 0)), b.get("pos"), b.get("rot"), b.get("rot_y"),
+                            b.get("ease"), by)
+
+
+@route("DELETE", "/api/shots/{id}/objects/{oid}/keys/{f}")
+def _obj_key_del(s, a, q, b, by):
+    return s.delete_object_key(a["id"], a["oid"], int(a["f"]), by)
+
+
+@route("POST", "/api/shots/{id}/objects/{oid}/release")
+def _obj_release(s, a, q, b, by):
+    return s.release_object(a["id"], a["oid"], int(b.get("f", 0)), by)
+
+
+@route("DELETE", "/api/shots/{id}/objects/{oid}/holds/{start}")
+def _obj_hold_del(s, a, q, b, by):
+    return s.delete_hold(a["id"], a["oid"], int(a["start"]), by)
+
+
 @route("POST", "/api/shots/{id}/layers")
 def _layer_new(s, a, q, b, by):
     return s.add_layer(a["id"], b.pop("kind", ""), b.pop("name", ""), b.pop("index", None), by, **b)
@@ -537,6 +558,18 @@ def _pose_stand(s, a, q, b, by):
 @route("POST", "/api/shots/{id}/cast/{cid}/plant")
 def _pose_plant(s, a, q, b, by):
     return s.pose_plant(a["id"], a["cid"], b.get("frames"), by)
+
+
+@route("POST", "/api/shots/{id}/cast/{cid}/pick-up")
+def _pick_up(s, a, q, b, by):
+    return s.pick_up(a["id"], a["cid"], b.get("object_id", ""), int(b.get("f", 0)), b.get("side"),
+                     int(b.get("frames") or 8), b.get("carry") is not False, by)
+
+
+@route("POST", "/api/shots/{id}/cast/{cid}/put-down")
+def _put_down(s, a, q, b, by):
+    return s.put_down(a["id"], a["cid"], int(b.get("f", 0)), b.get("object_id"), b.get("onto"), b.get("at"),
+                      int(b.get("frames") or 8), by)
 
 
 @route("GET", "/api/assets/{id}/mannequin.png")
@@ -870,8 +903,9 @@ def _blob_upload(s, a, q, b, by):
 # The person's edits of a shot's content (cast, poses, cameras, set, layers, sound cues) need a reason (X-Animator-Why);
 # requests for drawings, plates, takes and exports carry their own direction text and need none.
 EDIT_SUFFIX = re.compile(r"^/api/shots/[^/]+(/cast(/[^/]+(/keys(/[^/]+)?|/preset|/walk|/turn|/jump|/part-layer|/reach"
-                         r"|/look|/sit|/stand|/plant)?)?"
-                         r"|/(camera3d|camera)/keys(/[^/]+)?|/(?:[^/]+)/keys/[^/]+|/objects(/[^/]+(/fit)?)?"
+                         r"|/look|/sit|/stand|/plant|/pick-up|/put-down)?)?"
+                         r"|/(camera3d|camera)/keys(/[^/]+)?|/(?:[^/]+)/keys/[^/]+"
+                         r"|/objects(/[^/]+(/fit|/keys(/[^/]+)?|/release|/holds/[^/]+)?)?"
                          r"|/layers(/[^/]+(/keys(/[^/]+/[^/]+)?|/clear)?)?|/titles(/[^/]+)?|/depth-order|/lights|/stage-plan|/plan-camera"
                          r"|/audio(/[^/]+)?|/to-scene)?$")
 # A scene's cameras, their keys and its cuts: the same kind of edit, with the scene's own routes.

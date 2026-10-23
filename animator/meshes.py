@@ -142,9 +142,13 @@ def fit(model, block: dict, yaw: float = 0.0, stretch: bool = False):
         k = np.array([w / max(1e-6, ext[0]), h, d / max(1e-6, ext[2])])
     else:
         k = min(h, w / max(1e-6, ext[0]), d / max(1e-6, ext[2]))
-    a = math.radians(float(block.get("rot_y") or 0))
-    c, s = math.cos(a), math.sin(a)
-    rot = np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]])
+    if block.get("rot") is not None:   # a block that moves can be tilted (rig.object_at)
+        from . import rig
+        rot = np.array(rig.euler_matrix(block["rot"]))
+    else:
+        a = math.radians(float(block.get("rot_y") or 0))
+        c, s = math.cos(a), math.sin(a)
+        rot = np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]])
     pts = (v * k) @ rot.T + np.asarray(block["pos"], float)
     return pts[f], _smooth_normals(pts, f)
 
