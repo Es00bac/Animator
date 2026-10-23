@@ -3,13 +3,36 @@
 // One frame: the sky and the floor (a full-screen pass that also writes their depth), then every opaque block and character as triangles into a
 // 4x multisampled float target, then the see-through blocks blended over it far to near. The target is resolved, the characters outlined, what is
 // bright (and what glows) blurred at a quarter of the size and added back, and the result square-rooted to the canvas. Light is added in linear space.
-import { blockMatrix, cameraAt, objectsAt } from './rig3d.js';
+import { apply, blockMatrix, cameraAt, objectsAt } from './rig3d.js';
 import { effectiveLook, lightsAt } from './lit-data.js';
 import { buildBlock, buildFigure, EYE_DIRS, MOUTH } from './lit-geom.js';
 import { C, MOUTHS, makeScene, lightCoef } from './lit-shade.js';
 import { figureBoxes, viewOf } from './lit-cpu.js';
 
 const NEAR = 0.05, FAR = 4000, MAXL = 8, MAXF = 12;
+
+// Whether any of a block can be on the picture: not wholly behind the lens, nor wholly off one side of it (its bounding box, through the camera). A scene holds
+// every set its cuts visit (an episode's opening: 1,667 blocks) and one cut sees a few dozen; a block left out changes no pixel, since blocks cast no shadows.
+function inView(ob, V) {
+  const R = blockMatrix(ob), [w, h, d] = (ob.size || [1, 1, 1]).map((v) => Math.max(Math.abs(+v), 1e-3)), pos = ob.pos || [0, 0, 0];
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, behind = 0;
+  for (const y of [0, h]) {
+    for (const [sx, sz] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+      const q = apply(R, [sx * w / 2, y, sz * d / 2]);
+      const dx = pos[0] + q[0] - V.E[0], dy = pos[1] + q[1] - V.E[1], dz = pos[2] + q[2] - V.E[2];
+      const z = dx * V.fwd[0] + dy * V.fwd[1] + dz * V.fwd[2];
+      if (z <= NEAR) { behind++; continue; }
+      const k = V.focal / z, x = V.cx + (dx * V.right[0] + dy * V.right[1] + dz * V.right[2]) * k, yy = V.cy - (dx * V.up[0] + dy * V.up[1] + dz * V.up[2]) * k;
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (yy < y0) y0 = yy;
+      if (yy > y1) y1 = yy;
+    }
+  }
+  if (behind === 8) return false;
+  if (behind) return true;   // through the lens plane: its outline on the picture is not this box
+  return x1 >= 0 && y1 >= 0 && x0 <= V.w && y0 <= V.h;
+}
 const f2 = (x) => (Number.isInteger(x) ? `${x}.0` : String(x));
 const v2 = (a) => `vec2(${f2(a[0])}, ${f2(a[1])})`;
 const v3 = (a) => `vec3(${a.map(f2).join(', ')})`;
@@ -285,6 +308,18 @@ function packMeshes(parts, V) {
 }
 
 export function createLitGL() {
+  // Built blocks, kept by what they are: a set seldom moves, and building a block is a few hundred small arrays (playing makes a picture a frame).
+  const built = new Map();
+  const blockOf = (ob) => {
+    const key = JSON.stringify(ob);
+    let b = built.get(key);
+    if (!b) {
+      b = buildBlock(ob, blockMatrix(ob));
+      built.set(key, b);
+      if (built.size > 4000) built.delete(built.keys().next().value);
+    }
+    return b;
+  };
   const canvas = document.createElement('canvas');
   const gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false, preserveDrawingBuffer: true });
   if (!gl || !gl.getExtension('EXT_color_buffer_float')) return null;
@@ -378,7 +413,7 @@ export function createLitGL() {
     const scene = o.scene !== false;
     const cast = shot.cast || [];
     const chosen = cast.filter((c) => !o.castIds || o.castIds.includes(c.id));
-    const objs = objectsAt(shot, f).map((ob) => buildBlock(ob, blockMatrix(ob)));
+    const objs = objectsAt(shot, f).filter((ob) => inView(ob, V)).map(blockOf);
     const solid = objs.filter((b) => b.opacity >= 0.999), glass = objs.filter((b) => b.opacity < 0.999);
     const figures = chosen.map((c) => buildFigure(rig, c, f, cast.indexOf(c), { mouth: o.mouths ? o.mouths[c.id] ?? null : null, blink: o.eyes ? o.eyes[c.id] === 'blink' : false }));
     if (o.parts) o.parts.push(...figureBoxes(V, figures, chosen));
