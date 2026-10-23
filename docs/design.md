@@ -1302,6 +1302,26 @@ with and without them and compare). Before 2026-10-22 the cap was 10 and the lig
 view and backdrop were dropped from most in-betweens. A picture that does not fit under the cap is not attached; its
 label is kept in `frozen.dropped` so it can be shown.
 
+### Context strategies (`animator/context.py`, the project setting `context`)
+Whether each of those extra pictures helps or crowds the model is measured, not assumed ("Quality reel"), so what a character's drawing
+is given beyond its pose guide is named by a *strategy* that the project's `context` setting chooses (only the person sets it: `update_project`,
+`create_project`; an agent is refused). `Studio.freeze` makes one test, `ctx.uses(input)`, at each optional input (and `ctx.views(...)` for how
+many model-sheet views), for key, in-between and face drawings, and records the name in the job it freezes (`frozen["context"]`). Nothing else
+changes: a project that names nothing is `full`, today's behaviour, bit for bit (`tests/test_reel.py FreezeCase` freezes the same job both
+ways). The optional inputs are `detail_sheets`, `anchors`, `held_design`, `motion_strip`, `overlays` (each neighbour with its own mannequin),
+`labeled`, `light_study`, `turnaround`, `backdrop` and `style`, and the number of model-sheet views. Never optional: the pose guide, the
+drawings an in-between is drawn between (a key's nearest drawings, the endpoints), the hero view, and what a split cel joins or is laid on.
+
+| strategy | gives |
+|---|---|
+| `full` (default) | everything above |
+| `lean` | the hero view, the pose guide and the endpoints only |
+| `no_motion_strip`, `no_turnaround`, `no_anchors`, `no_detail_sheets` | everything but that one input (without anchors a deep in-between gets all four sheet views again: the one fewer only made room for them) |
+| `one_view` | everything, with the hero view as the only model-sheet view |
+
+A mouth or eyes drawing follows the same table where it has the input (its mouth shapes and expressions sheet are the detail sheets, its
+views the sheet views); the head drawing it is laid on and its close-up copy are not optional, because its words name them.
+
 ### Seeing it (`Studio.job_inputs`, `GET /api/jobs/{id}/inputs`, `animator/sees.py`, `web/js/model-sees.js`)
 The route is read-only and answers for any job. A job that was queued returns its frozen prompt and images exactly as
 stored (`preview: false`, `frozen_at`). A job that was not (waiting, or failed before it was frozen) returns a **preview**
@@ -1449,6 +1469,81 @@ painted regions and their refusals; the whole run (aligned, pasted, every byte o
 refusal, an edit of a candidate replacing it; policy refusals through `approve`, `reject` and the placement routes; `auto`; colour match and take-from-frame; placement fixes and
 the reason; `job_redraw` with a region over HTTP and MCP. `tests/test_review_ui.py` (node): the candidate drawings, exposure, A/B, the pointer's pixels, moving and resizing, the
 words of the live line and the chip.
+
+## Quality reel (`reel.py`, `reel_shots.py`, `reel_report.py`, `context.py`; `python3 -m animator reel ...`)
+A repeatable reel of the hard cases, to compare how well different context strategies hold up: the same six shots drawn once for each
+strategy, measured by the studio's own checks and judged by the person side by side. Nothing here is the person's studio: a run is a sandbox
+in a data directory of its own (`~/.local/share/animator-reel/<name>`; the commands refuse the person's own data directory, and a run
+refuses a tmpfs, a disk with under 2 GB free, and a directory drawn with another strategy).
+- **What it is** (`reel_shots.py`). A library of two characters (Mara, Otis, each with a distinctive design: Otis's glasses, beard and
+  cardigan; Mara's bob and yellow jacket; both `dressed`, drawn in the costume the description gives rather than as the neutral base body an
+  outfit would go over), one environment (a courtyard), a mug (`prop`) and a stone pillar (`furniture`), and six shots of 96
+  frames at 24 fps on a 1280 x 720 project, each staged with the studio's own motion tools and given a plan with acceptance criteria:
+
+  | | shot | the hard case | staged with |
+  |---|---|---|---|
+  | 1 | dialogue close-up | lip sync, blinks, split cels | one fixed line (a take), two blinks, body, head, eyes and mouth cels; the head turns 20 degrees halfway, so the second half needs a head, mouths and eyes of its own |
+  | 2 | planted walk | feet that stay planted (contacts) | `walk` of 3.6 m at a pace these legs hold without slipping, static camera; the plan lists every planted stretch of both feet |
+  | 3 | head turn | the design across angles | head from three-quarters left to three-quarters right in close-up (pose keys) |
+  | 4 | mug | hand and prop in contact | `pick_up` of the mug from a counter at frame 36, then a reach to lift it; the mug on the counter is a cut-out layer that goes at frame 36 |
+  | 5 | jump | fast action | `jump` with a crouch before and after |
+  | 6 | pillar | occlusion | `walk` while the 3D staging camera pans; a pillar cut-out layer in front, `depth_sort`, a camera-mapped plate behind |
+
+  Each plan has a purpose, composition, beats (every drawing is told its moment), key poses and 5 to 7 criteria: the studio measures coverage,
+  length, direction, contacts and framing from the rig, and **sequence** (below); the person judges the rest.
+- **Deterministic.** `reel build` makes the same documents every time. Ids are made from the scope they are made in (`asset:mara`, `shot:walk`,
+  ...) and a counter (`reel.deterministic_ids` stands in for `secrets.token_hex` while it builds, so a shot built alone has the ids it has in the
+  whole reel), and nothing random is chosen. `reel.snapshot` is every document without its timestamps; `project["reel"]["fingerprint"]` is its hash.
+  `build` does no model turn and writes no picture.
+- **Fixed designs: the bundle.** `reel bundle --data D --out B` saves the approved library (each asset document and its approved pictures, details
+  included), the approved dialogue take (its audio, alignment and lip sync) and the approved backgrounds, each with the staging it was painted for.
+  A bundle is never overwritten (it is what keeps the designs fixed) and its files are checked against their own hashes. `build --bundle B` and
+  `run --bundle B` start from it: the same ids and pictures for every design, the same voice and take (no ElevenLabs call), the same sets (a
+  background whose shot was staged differently since is painted again, with a warning). The first bundle is made by drawing the sheets once:
+  `reel run --data D --strategy full --sheets-only` draws and approves the library (and the take; it needs `--voice ID` or picks the first female
+  voice of the account), then `reel bundle`. Look at the sheets before you bundle them; redo any in a studio served on that directory.
+- **Running** (`reel run --data D --strategy NAME [--bundle B] [--shots 2,5] [--workers N] [--remote host:N]`). Builds the reel (or carries on in
+  the one there), sets the sandbox's review policy to `auto` for every class, `image_workers` and `remote_workers`, the project's `context`, and
+  approves each shot's previs as the sandbox's own person; asks for the library's missing sheets, a background per shot (camera-mapped plates for
+  the pillar shot, drawn without the pillar), the cut-outs of the props, then for each character layer a **chain of key drawings** (each waits
+  for the one before, so it is drawn from it; a head waits for the body) at the frames the shot names, and `fill_motion` for the in-betweens
+  and, on a split character, the mouths and eyes by their own plan. The in-betweens are timed on twos (`reel_shots.FILL`: bound 0.05, every 2: a held
+  drawing never strays from the rig by more than 5% of the figure's height, under the 6% (`sequence.HOLD_POSE`) at which the sequence review
+  flags a hold, so a complete run is not flagged for its own timing; a bound of 0.15 draws an eighth fewer pictures and leaves the walk, the jump
+  and the pillar shot flagged; the dialogue's body and head, which hold, have a timing of their own; `--fill-bound 0.03` is the studio's own
+  finer default, about a fifth more pictures, the walk on ones where the legs fly). The engine draws everything; a failed picture is asked for
+  again `--retries` times (default 1) after the queue has settled; `--max-minutes` stops and reports what is there; Ctrl-C does the same. It
+  then exports the reel as `reel.mp4` (the project export, with the sound) and writes `report.json` and `report.md`. A full run draws about
+  215 pictures per strategy (the walk 65, the pillar shot 56, the jump 44, the head turn 21, the mug 19 and the dialogue 9) besides the library
+  (17 sheets) and 8 backgrounds and cut-outs: plan on an hour or two with 4 or 5 workers, and on about 0.7 GB of disk for one strategy (measured in a live run: a drawing keeps about 2.5 MB under `lean`, the model's picture
+  1.4 MB, the cut-out 0.5 MB and the guide and neighbours it was shown 0.6 MB, and about 3 MB under `full`, whose strip, overlays, labeled copy,
+  light study and turnaround add half a megabyte or so; a library sheet is about 2 MB; and a local worker's own copy of each picture, another
+  1.4 MB, stays in Codex's `~/.codex/generated_images`, which the reel never touches). `run` refuses to start with under 2 GB free, stops
+  with its report when 0.6 GB is left and, when it ends, removes what remote workers fetched into `work/` (every picture is kept in the blobs).
+  `--shots 2` and `--fill-bound` make a cheaper run: keep them the same for every strategy that is compared.
+- **The sequence criterion.** The plan's `sequence` check ("the drawn frames read well in a row") was a hook that read "cannot measure yet".
+  The reel registers it while it measures (`reel_report.checks_registered`; the check is put back afterwards): the sequence review of the shot's character layers (the body, head and
+  whole-figure cels; the small mouth and eyes patches have their own report, `faces.report`) passes with no high flag and at most two medium
+  ones, and says "cannot tell" while frames have no drawing. A plain studio opened on a reel's data directory still reads it as not measurable.
+- **The report** (`reel_report.measure`): per shot the sequence review's flags by kind (pop, colour flicker, foot slip, size drift, off-model
+  colours, pose off the guide, a drawing held while the pose moves on, no drawing) and severity with their sentences; the acceptance criteria as measured, each with its sentence;
+  **pose agreement**, how much each drawing's outline overlaps its pose guide's (1 is perfect; `sequence`'s `overlap`, the median of the shot);
+  **design drift**, how far the colours of each drawing are from the approved front sheet (`sequence.compare`'s shift in delta E, averaged over the
+  shot's drawings; 2 is a just noticeable difference, 12 plainly another colour); drawings made, shown again, never drawn and failed (every job
+  of the reel, by type), the pictures each drawing was given (`frozen.images`, which is where the strategies differ), and wall times from the
+  jobs' own events; the face cels' own numbers. The report says in plain words, at its head and its foot, that **the numbers find faults but
+  cannot judge acting, appeal or timing, and that a run with fewer flags is not therefore better: the person's eyes decide.**
+- **Comparing** (`reel compare DIR... [--out O]`): a table of the runs (totals and, per shot, flags, criteria passing, pose agreement, design
+  drift), a warning for runs that did not start from the same build and bundle, and `compare.mp4`: one tile for each run labelled with its
+  strategy and a caption that names the shot on screen (the reels have the same shots in the same order, so the same times), with the first
+  run's sound. Watch it: that is the judgement.
+- **Looking at it.** A reel is an ordinary project: `python3 -m animator serve --data D --paused` (another port than your own studio's) shows its
+  shots, plans, timelines, drawings and the pictures each drawing was given ("What the model sees": the job's `context` is in its frozen record).
+  The reel adds no tab and no tool of the director's: it is a command line for the person, and `context` is not in the director's tool list.
+- **What is not known.** The thresholds of the sequence review were set with synthetic drawings ("What was measured"); how real image-model
+  drawings fare, and which strategy wins, is what the reel is for. Tests: `tests/test_reel.py` (the strategies against the frozen inputs, the
+  build twice, the bundle round trip, a run on the offline fakes, the report and comparison on synthetic drawings with a fault put in, the
+  command line); no model turn is ever started.
 
 ## Audio (`audio.py`, `lipsync.py`, `elevenlabs.py`, `audio_worker.py`, `studio_audio.py`)
 Sound is made like drawings: written as text, made by a service, reviewed by the person, and then it is a source of truth

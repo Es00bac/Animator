@@ -23,6 +23,9 @@ a browser interface (`web/`), an MCP server that lets Claude Code or Codex direc
   file on the laptop, never print or log it. Tests use `tests/fake_elevenlabs.py` and never touch the network; a live check goes
   on a throwaway studio (`serve --port N --data "$(mktemp -d)" --paused`), never on the person's data, and spends little.
 - Codex image workers get no shell, no sub-agents and refuse every approval request.
+- The quality reel (`animator/reel.py`, docs/design.md "Quality reel") is a sandbox: it runs only in a data directory of its own
+  (`~/.local/share/animator-reel/<name>`), never in the person's studio and never on /tmp (a small shared tmpfs); `context` (what a drawing
+  is given) is the person's setting like the review policy. Its tests use the fakes.
 - The person owns limits, models and the review policy; agents cannot change them via the API.
 
 ## Production invariants

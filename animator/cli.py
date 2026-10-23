@@ -5,6 +5,7 @@
     python3 -m animator status | assets [kind] | jobs [status] | approve JOB | reject JOB [note...]
     python3 -m animator export SHOT [--format mp4|png] [--mode final|animatic]
     python3 -m animator mcp-config [--codex]              ready-to-paste MCP config for this checkout
+    python3 -m animator reel build|bundle|run|report|compare   the quality reel: hard cases drawn once per context strategy (reel.py)
 """
 
 import argparse
@@ -119,6 +120,11 @@ def cmd_export(api, a):
     print(f"{st['status']}: {where if where.exists() else st['file']}" + (f"  ({api.base}{st['url']})" if st.get("url") else ""))
 
 
+def cmd_reel(a):
+    from . import reel   # (its report and comparison need Pillow, imported only when they are asked for)
+    return reel.main(a)
+
+
 def cmd_mcp_config(a):
     spec = server_spec("codex" if a.codex else "claude")
     spec["command"] = "python3"
@@ -169,6 +175,10 @@ def main(argv=None) -> int:
     x = sub.add_parser("mcp-config", help="print MCP config for this checkout (Claude Code .mcp.json, or --codex TOML)")
     x.add_argument("--codex", action="store_true")
     x.set_defaults(run=cmd_mcp_config, local=True)
+    x = sub.add_parser("reel", help="the quality reel: build, run, report and compare the hard cases per context strategy")
+    from .reel import add_parsers
+    add_parsers(x)
+    x.set_defaults(run=cmd_reel, local=True)
     a = p.parse_args(argv)
     if getattr(a, "local", False):
         return a.run(a) or 0

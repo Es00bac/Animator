@@ -1008,6 +1008,7 @@ class BlinkTest(FaceCase):
         s = self.s
         s.update_shot(self.sid, {"duration": 480})                                        # twenty seconds
         shot, member = self.view()
+        still = (shot, member)
         a = faces.blink_schedule(shot, member)
         self.assertEqual(a, faces.blink_schedule(shot, member))                           # the same every time...
         self.assertNotEqual(a, faces.blink_schedule(shot, member, seed=4))                # ...unless asked for another
@@ -1023,7 +1024,10 @@ class BlinkTest(FaceCase):
         shot, member = self.view()
         turned = faces.blink_schedule(shot, member)
         self.assertTrue(any(188 <= b <= 200 for b in turned), turned)
-        self.assertFalse(any(188 <= b <= 200 for b in a))                                   # (it was not there without the turn)
+        # (it is the turn's: a natural schedule, whose gaps are random from the member's id, may happen to blink there too, so the proof
+        # is made with a seed whose blinks keep clear of those frames: without the turn it has none there, with it it has one)
+        clear = next(n for n in range(100) if not any(188 <= b <= 200 for b in faces.blink_schedule(*still, seed=n)))
+        self.assertTrue(any(188 <= b <= 200 for b in faces.blink_schedule(shot, member, seed=clear)))
         self.assertTrue(all(abs(x - y) > 12 for x, y in zip(turned, turned[1:])))         # (never two within half a second)
 
     def test_even_a_short_shot_has_a_natural_blink(self):
