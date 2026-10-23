@@ -31,9 +31,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageColor
+from PIL import Image, ImageColor, ImageDraw, ImageFont
 
-from . import guide, rig, timing, vector
+from . import framing, guide, rig, timing, vector
 from .model import CAMERA2D_PROPS, LAYER_PROPS
 
 CAMERA_DEFAULT = {"pan_x": 0, "pan_y": 0, "zoom": 1.0, "rotation": 0}
@@ -374,6 +374,35 @@ def _drawings(store, shot_id: str, layer_id: str, cache):
     return result
 
 
+def job_placement(job: dict, W: int = 1920, H: int = 1080):
+    """The window [x, y, w, h] a drawing job's result will have once approved, as Studio.approve stores it: the window of the registered
+    result (registration may have grown the canvas), else the one the job was frozen with, else the whole-canvas window of a drawing
+    requested before windows existed."""
+    res, fz = job.get("result") or {}, job.get("frozen") or {}
+    p = res.get("placement") or fz.get("placement")
+    if not p and fz.get("size"):
+        p = framing.legacy_window(W, H, fz["size"])
+    return list(p) if p else None
+
+
+def _candidates(store, shot, layer_id: str, cache):
+    """{frame: (blob, placement, job id)} of the drawings of a cel layer waiting for review (the newest job wins a frame): what
+    render_frame(candidates=True) shows in place of the layer's own."""
+    key = ("candidates", shot.get("id"), layer_id)
+    if cache is not None and key in cache:
+        return cache[key]
+    W, H = int(shot.get("width", 1920)), int(shot.get("height", 1080))
+    out = {}
+    jobs = sorted(store.list("jobs", shot_id=shot.get("id"), layer_id=layer_id, status="review"), key=lambda j: j.get("created", 0))
+    for j in jobs:
+        blob = (j.get("result") or {}).get("blob")
+        if j.get("type") in ("key", "inbetween", "edit") and j.get("frame") is not None and blob and store.has_blob(blob):
+            out[int(j["frame"])] = (blob, job_placement(j, W, H), j["id"])
+    if cache is not None:
+        cache[key] = out
+    return out
+
+
 def _layout_image(shot, f, size):
     cam = rig.camera_at(shot, f)
     sig = json.dumps([rig.objects_at(shot, f), cam, list(size), shot.get("width"), shot.get("height")], sort_keys=True,
@@ -434,7 +463,7 @@ def _stale(shot, layer, shown, f, cache) -> bool:
     return err > STALE_POSE
 
 
-def _source(store, shot, layer, f, mode, scale, cache):
+def _source(store, shot, layer, f, mode, scale, cache, candidates=False, marks=None):
     """What a layer shows at frame f: (premultiplied image, nominal width, nominal height, (ox, oy, sx, sy)) or None.
 
     The nominal size is the image the placement math sees; the image itself may be a cropped or resampled
@@ -463,6 +492,10 @@ def _source(store, shot, layer, f, mode, scale, cache):
         return _premultiplied(full.crop(box)), W, H, (box[0] * sx, box[1] * sy, sx, sy)
     if kind == "cel":
         frames, blobs = _drawings(store, shot.get("id"), layer["id"], cache)
+        cand = _candidates(store, shot, layer["id"], cache) if candidates else None
+        if cand:   # drawings awaiting review stand where they will once approved: they take the frames they are for, and hold like any
+            frames = sorted(set(frames) | set(cand))
+            blobs = {**blobs, **{n: (b, p) for n, (b, p, _j) in cand.items()}}
         shown = timing.exposure(frames, f, layer.get("cycle"))
         if shown is not None and animatic and shown != f and layer.get("cast_id") and \
                 _stale(shot, layer, shown, f, cache):
@@ -471,6 +504,8 @@ def _source(store, shot, layer, f, mode, scale, cache):
             return placed(_stand_in(shot, f, _frame_sized(shot, scale), [layer["cast_id"]]), None)
         if shown is not None:
             blob, rect = blobs[shown]
+            if cand and shown in cand and marks is not None:
+                marks[layer["id"]] = cand[shown][2]
             img = _blob_image(store, blob)
             src = placed(img, rect) if rect else plain(img)
             if src and rect and layer.get("carry") and shown != f and layer.get("cast_id"):
@@ -704,13 +739,15 @@ def depth_keys(shot: dict, f: float) -> dict:
 
 
 def render_frame(store, shot: dict, f: float, mode: str = "animatic", size=None, cache: dict | None = None,
-                 rig: float = 0.0, trace: list | None = None) -> Image.Image:
+                 rig: float = 0.0, trace: list | None = None, candidates: bool = False) -> Image.Image:
     """Composite frame f of a shot (RGB) at the shot's size or `size` (width, height).
 
     cache: optional dict reused across the frames of one render (the export passes one); decoded images
     are cached process-wide regardless. rig: opacity (0..1) of the animated mannequins drawn over every visible
     cel layer at this exact frame, following that layer's transform and camera move, so the rig moves on every
-    frame even while drawings are held.
+    frame even while drawings are held. candidates: show the drawings awaiting review in place of what their layers would show
+    (at their frames, with their windows, holds and carry), each outlined and marked "IN REVIEW"; a preview aid for judging a
+    drawing in context. Exports never pass it, so a finished render never holds an unapproved drawing.
     """
     if mode not in ("animatic", "final"):
         raise ValueError("mode must be 'animatic' or 'final'")
@@ -723,6 +760,7 @@ def render_frame(store, shot: dict, f: float, mode: str = "animatic", size=None,
     to_out = _S(ow / W, oh / H)
     out = np.zeros((oh, ow, 3), np.float32)
     layers = [(layer, None) for layer in plate_order(shot.get("layers") or [], f, shot)]
+    marks, outlines = {}, []   # layer id -> the job of the candidate it shows; where those candidates landed (candidates=True)
     if rig > 0:  # the rig overlay: each cast member's mannequin, on top, through its cel layer's placement
         for layer in shot.get("layers") or []:
             if layer.get("kind") == "cel" and layer.get("cast_id") and layer.get("visible", True):
@@ -740,7 +778,7 @@ def render_frame(store, shot: dict, f: float, mode: str = "animatic", size=None,
             opacity = max(0.0, min(1.0, float(rig)))
         if opacity <= 0:
             continue
-        src = given or _source(store, shot, layer, f, mode, ow / W, cache)
+        src = given or _source(store, shot, layer, f, mode, ow / W, cache, candidates, marks)
         if src is None:
             continue
         img, nw, nh, (ox, oy, sx, sy), *placed = src
@@ -759,6 +797,8 @@ def render_frame(store, shot: dict, f: float, mode: str = "animatic", size=None,
         if piece is None:
             continue
         x, y, im = piece
+        if candidates and layer["id"] in marks and given is None:
+            outlines.append((m, img))
         if trace is not None and given is None:  # where each layer landed: the corners of its picture and its pixels
             corners = [m @ np.array([cx, cy, 1.0]) for cx, cy in ((0, 0), (img.width, 0), (img.width, img.height),
                                                                     (0, img.height))]
@@ -771,7 +811,32 @@ def render_frame(store, shot: dict, f: float, mode: str = "animatic", size=None,
         out *= k
     out += 0.5
     np.clip(out, 0, 255, out=out)
-    return Image.fromarray(out.astype(np.uint8), "RGB")
+    frame = Image.fromarray(out.astype(np.uint8), "RGB")
+    if outlines:
+        _mark_candidates(frame, outlines)
+    return frame
+
+
+def _mark_candidates(frame: Image.Image, outlines: list):
+    """Outline each drawing awaiting review where it landed (its pixels' box through the matrix that placed it) and label it, so a
+    picture of the shot says which part of it is not approved yet."""
+    d = ImageDraw.Draw(frame)
+    w = max(1, round(frame.width / 640))
+    try:
+        font = ImageFont.load_default(size=max(11, round(frame.width / 90)))
+    except (OSError, TypeError):
+        font = ImageFont.load_default()
+    for m, img in outlines:
+        box = img.getchannel(3).getbbox()
+        if not box:
+            continue
+        pts = [tuple(m @ np.array([cx, cy, 1.0]))[:2] for cx, cy in ((box[0], box[1]), (box[2], box[1]), (box[2], box[3]), (box[0], box[3]))]
+        d.line(pts + [pts[0]], fill=(255, 190, 40), width=w)
+        x, y = min(p[0] for p in pts), min(p[1] for p in pts)
+        tw = d.textlength("IN REVIEW", font=font)
+        th = font.size if hasattr(font, "size") else 11
+        d.rectangle([x, y - th - 4, x + tw + 8, y], fill=(255, 190, 40))
+        d.text((x + 4, y - th - 2), "IN REVIEW", fill=(30, 30, 30), font=font)
 
 
 # Export -------------------------------------------------------------------------------------------

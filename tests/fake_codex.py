@@ -3,6 +3,7 @@
 
 FAKE_CODEX_MODE: ok (default) | fail (turn fails) | noimage (completes without an image) | apikey (not ChatGPT)
 FAKE_CODEX_LOG: optional file receiving each request as a JSON line.
+FAKE_EDIT_SHIFT: "dx,dy" (default "3,2"), how far a region edit's answer drifts from its crop, like a real model's.
 """
 import json
 import os
@@ -34,6 +35,21 @@ def trace(guide_path):
         mask = mask.transform((w, h), Image.AFFINE, data, resample=Image.BILINEAR)
     out.paste(body, (0, 0), mask)
     return out
+
+
+def edit(crop_path, mask_path):
+    """'Redraw' the marked part of an edit crop: the same picture, drifted a few pixels the way a real model's answer is, with
+    the area the mask marks painted a solid red."""
+    crop = Image.open(crop_path).convert("RGB")
+    mask = Image.open(mask_path).convert("L").resize(crop.size)
+    out = crop.copy()
+    out.paste(Image.new("RGB", crop.size, (200, 40, 40)), (0, 0), mask.point(lambda v: 255 if v > 127 else 0))
+    dx, dy = (int(v) for v in os.environ.get("FAKE_EDIT_SHIFT", "3,2").split(","))
+    moved = Image.new("RGB", crop.size, (0, 255, 0))
+    moved.paste(out, (dx, dy))
+    return moved
+
+
 log = os.environ.get("FAKE_CODEX_LOG")
 threads = {}
 if os.environ.get("FAKE_CODEX_ARGV"):  # tests check how workers are started
@@ -79,7 +95,11 @@ for line in sys.stdin:
             text = " ".join(i.get("text", "") for i in inputs if i.get("type") == "text")
             images = [i["path"] for i in inputs if i.get("type") == "localImage"]
             m = re.search(r"Image (\d+): POSE GUIDE", text)
-            if m and int(m.group(1)) <= len(images):
+            e = re.search(r"Image (\d+): EDIT CROP", text)
+            k = re.search(r"Image (\d+): MASK of the edit", text)
+            if e and k:
+                img = edit(images[int(e.group(1)) - 1], images[int(k.group(1)) - 1])
+            elif m and int(m.group(1)) <= len(images):
                 img = trace(images[int(m.group(1)) - 1])
             else:
                 # A figure on a flat green key background, like a model that ignored transparency.

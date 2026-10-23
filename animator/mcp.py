@@ -304,7 +304,7 @@ def _render_guide(api, a):
 
 def _render_frame(api, a):
     mode, w = a.get("mode", "animatic"), min(int(a.get("width") or 1024), 1536)
-    return _png(api, f"/api/shots/{a['shot_id']}/frame.png", {"f": a.get("frame", 0), "mode": mode, "w": w},
+    return _png(api, f"/api/shots/{a['shot_id']}/frame.png", {"f": a.get("frame", 0), "mode": mode, "w": w, "candidates": "1" if a.get("candidates") else None},
                 f"Composite of the shot at frame {a.get('frame', 0)} ({mode}).", w)
 
 
@@ -677,30 +677,29 @@ tool("draw_prop", "Queue a layout block's linked library item (the block's asset
      ["shot_id", "object_id"], http=("POST", "/api/shots/{shot_id}/objects/{object_id}/draw"), post=lambda r, a: _job(r))
 
 # Tools: jobs and review ---------------------------------------------------------------------------------------------
-tool("jobs_list", "Recent image jobs (digest, newest last). status: waiting, queued, running, review, approved, rejected, "
-     "failed, cancelled (comma-separated for several). `blob` is the result image: look with view_image.",
+tool("jobs_list", "Recent jobs (digest, newest last). status: waiting, queued, running, review, approved, rejected, failed or "
+     "cancelled (comma-separate several). `blob` is the result: view_image it.",
      {"status": STR(), "shot_id": SHOT, "limit": INT("Default 40")}, http=("GET", "/api/jobs"), ren={"shot_id": "shot"},
      post=lambda r, a: [_job(j) for j in r[-int(a.get("limit") or 40):]])
-tool("job_get", "One job in full: request, the exact prompt and labeled images that were sent, result, review history, error.",
+tool("job_get", "One job in full: request, the exact prompt and images sent, result, review history, error.",
      {"job_id": STR("Job id (job_...)")}, http=("GET", "/api/jobs/{job_id}"))
-tool("review_queue", "Images waiting for review, with the review policy and whether YOU may approve each (you_may_approve). "
-     "Look at each with view_image against its references (library_get) and the pose guide.",
+tool("review_queue", "Images awaiting review, the review policy and whether YOU may approve each (you_may_approve). "
+     "view_image each against its references (library_get) and the pose guide.",
      {"shot_id": SHOT}, fn=_review_queue, ro=True)
-tool("job_approve", "Approve an image in review so it becomes a source of truth. Allowed only when the review policy lets "
-     "agents approve that class, else refused: give your opinion with note_add. Approve only what matches the references "
-     "and the pose guide.", {**JOBID, "note": NOTE},
+tool("job_approve", "Approve an image in review so it becomes a source of truth, if the review policy lets agents approve "
+     "that class (else refused: leave a note_add). Approve only what matches the references and pose guide.", {**JOBID, "note": NOTE},
      ["job_id"], http=("POST", "/api/jobs/{job_id}/approve"), post=lambda r, a: _job(r))
-tool("job_reject", "Reject an image in review (rejected images never become references or endpoints). regenerate=true queues "
-     "a fresh attempt with your note as corrections: say precisely what to fix and which reference to follow.", {**JOBID, "note": NOTE_DOC, "regenerate": BOOL()},
+tool("job_reject", "Reject an image in review (it never becomes a reference or endpoint). regenerate=true queues a fresh "
+     "attempt with your note as corrections: say what to fix and which reference to follow.", {**JOBID, "note": NOTE_DOC, "regenerate": BOOL()},
      http=("POST", "/api/jobs/{job_id}/reject"))
-tool("job_redraw", "Queue another attempt of a job with correction notes (the earlier result stays in review until you "
-     "reject it). One image.", {**JOBID, "note": NOTE}, ["note"], http=("POST", "/api/jobs/{job_id}/redraw"),
-     post=lambda r, a: _job(r))
+tool("job_redraw", "Queue another attempt with correction notes (the earlier result stays in review until rejected). "
+     "region: redraw only that part, the rest kept exactly.",
+     {**JOBID, "note": NOTE, "region": OBJ("{x, y, w, h} or [[x, y], ...], frame px")}, ["note"],
+     http=("POST", "/api/jobs/{job_id}/redraw"), post=lambda r, a: _job(r))
 tool("job_cancel", "Cancel a job that has not finished (stops it if running).", JOBID, http=("POST", "/api/jobs/{job_id}/cancel"),
      post=lambda r, a: _job(r))
 tool("job_retry", "Retry a failed or cancelled job.", JOBID, http=("POST", "/api/jobs/{job_id}/retry"), post=lambda r, a: _job(r))
-tool("job_bump", "Move a waiting or queued job to the front of the queue (e.g. a background plate other drawings or plates "
-     "depend on).", JOBID, http=("POST", "/api/jobs/{job_id}/bump"), post=lambda r, a: _job(r))
+tool("job_bump", "Move a waiting or queued job to the front of the queue (e.g. a plate others depend on).", JOBID, http=("POST", "/api/jobs/{job_id}/bump"), post=lambda r, a: _job(r))
 
 # Tools: sound -------------------------------------------------------------------------------------------------------
 CUE = STR()  # cue_…, from audio_list or audio_cue_add
@@ -834,14 +833,14 @@ tool("render_guide", "SEE the pose guide for a frame (layout, mannequin with a c
       "onion": ARR("Frames to ghost, e.g. neighboring keys", INT()), "layout": BOOL(), "cutout": BOOL(), "width": WIDTH_DOC},
      ["shot_id"],
      fn=_render_guide, ro=True)
-tool("render_frame", "SEE the composite of all layers at a frame (animatic = fast preview, final = approved pixels only): judge "
-     "timing, layering, parallax and camera moves.",
-     {"shot_id": SHOT, "frame": FRAME, "mode": STR(enum=["animatic", "final"]), "width": WIDTH}, ["shot_id"],
+tool("render_frame", "SEE the composite at a frame (animatic = fast preview, final = approved pixels only): judge timing, "
+     "layering, parallax, camera moves. candidates=true shows drawings awaiting review in place.",
+     {"shot_id": SHOT, "frame": FRAME, "mode": STR(enum=["animatic", "final"]), "width": WIDTH, "candidates": BOOL()}, ["shot_id"],
      fn=_render_frame, ro=True)
-tool("view_image", "SEE any stored image by blob id: an approved view's (library_get), a job's (jobs_list, review_queue), a "
-     "drawing's or layer's. Transparent areas show on light gray.",
+tool("view_image", "SEE any stored image by blob id (library_get views, jobs_list and review_queue results, drawings, "
+     "layers). Transparent areas show on light gray.",
      {"blob": STR("64-hex blob id"), "width": WIDTH}, ["blob"], fn=_view_image, ro=True)
-tool("export_shot", "Render a shot to mp4 or a PNG zip, or with project_id join every shot into one mp4, approved sound "
+tool("export_shot", "Render a shot to mp4 or a PNG zip (project_id: every shot joined in one mp4), approved sound "
      "mixed in. mode final = approved pixels, animatic = mannequin stand-ins. Waits up to wait_s (20, max 90); "
      "if still running call again with export_id.",
      {"shot_id": SHOT, "project_id": STR("Export all shots of this project as one mp4"),

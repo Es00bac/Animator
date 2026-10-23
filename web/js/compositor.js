@@ -372,7 +372,9 @@ export function createCompositor(options = {}) {
   function drawingSource(env, layer, d, tag = 'drawing') {
     const e = load(blobUrl(d.blob));
     if (e.state !== 'ready') return waiting(e, d.frame);
-    return d.placement ? placed(env, e.img, d.placement, tag, d.frame) : fromImage(env, layer, e.img, tag, d.frame);
+    const src = d.placement ? placed(env, e.img, d.placement, tag, d.frame) : fromImage(env, layer, e.img, tag, d.frame);
+    if (src && d.candidate) src.candidate = d.candidate;   // a drawing waiting for review (stage-review.js): its report entry says so
+    return src;
   }
 
   function celSource(env, layer) {
@@ -494,7 +496,7 @@ export function createCompositor(options = {}) {
     const alpha = clamp01((layer.opacity ?? 1) * v.opacity);
     if (env.opts.onion && env.opts.onion.layerId === layer.id && layer.kind === 'cel' && alpha > 0) { flushPlates(env); drawOnion(env, layer, v, shake); }
     const src = resolve(env, layer);
-    const entry = { id: layer.id, name: layer.name, kind: layer.kind, source: src ? src.tag : 'none', frame: src?.frame ?? null, carried: !!src?.carry };
+    const entry = { id: layer.id, name: layer.name, kind: layer.kind, source: src ? src.tag : 'none', frame: src?.frame ?? null, carried: !!src?.carry, candidate: src?.candidate ?? null };
     report.layers.push(entry);
     if (!src) return;
     if (src.pending) report.pending++;

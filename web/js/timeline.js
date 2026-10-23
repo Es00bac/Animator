@@ -422,6 +422,7 @@ export function mount(container, ctx) {
       }
       const job = hit.strip && hit.strip.job_id;   // a cell of the frame strip: its frame, and the job behind it
       if (job && ctx.state.selection.jobId !== job) ctx.select('jobId', job);
+      if (job && hit.strip.state === 'review') ctx.emit('review-cell', { job_id: job, frame: hit.frame });   // an "In review" frame: the Composite view shows it in place (stage-review.js)
     }
     ctx.state.playing = false;
     scrub = { id: e.pointerId };

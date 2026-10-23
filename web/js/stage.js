@@ -12,6 +12,8 @@ import { onLockChange } from './layer-lock.js';
 import * as SC from './scene-cams.js';
 import { applyDraft } from './titles.js';
 import { MOUTH_NAME, mouthAt } from './sound-math.js';
+import { createReview } from './stage-review.js';
+import { createLive } from './stage-live.js';
 
 const PAD = 18;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -28,8 +30,9 @@ export function timecode(f, fps) {
 
 // How each layer's picture is sourced: [chip style, label, tooltip].
 const SOURCE_LABEL = {
-  drawing: (l) => ['ok', `drawing f${l.frame}${l.carried ? ' · carried' : ''}`, l.carried
-    ? `Approved drawing from frame ${l.frame}, carried along with the rig until the next one.` : `Approved drawing from frame ${l.frame}, held until the next one.`],
+  drawing: (l) => (l.candidate ? ['review', `in review f${l.frame}${l.carried ? ' · carried' : ''}`, `A drawing waiting for your approval, shown where it will sit once approved (from frame ${l.frame}).`]
+    : ['ok', `drawing f${l.frame}${l.carried ? ' · carried' : ''}`, l.carried
+      ? `Approved drawing from frame ${l.frame}, carried along with the rig until the next one.` : `Approved drawing from frame ${l.frame}, held until the next one.`]),
   image: () => ['ok', 'image', 'An approved or uploaded picture.'],
   mapped: () => ['ok', 'mapped plate', 'A picture pinned in the 3D world, re-projected through the staging camera on every frame.'],
   offview: () => ['muted', 'out of view', 'A camera-mapped plate the staging camera is not looking at on this frame.'],
@@ -61,7 +64,7 @@ export async function mount(container, ctx) {
   const btn = (label, title, onclick, cls = '') => el('button', { type: 'button', class: `stg-btn ${cls}`, title, onclick }, label);
   const modeBtns = {
     animatic: btn('Animatic', 'Animatic: unfinished pieces show stand-ins (layout guide, mannequin) so you can judge timing and camera.', () => setMode('animatic')),
-    final: btn('Final', 'Final: only approved art, exactly what an export will contain.', () => setMode('final')),
+    final: btn('Final', 'Final: only approved art, exactly what an export will contain. (Drawings waiting for review still show here, outlined, while “In review” is on: an export never has them.)', () => setMode('final')),
   };
   const onionBtn = btn('Onion skin', 'Onion skin: faint red = the previous drawing, green = the next drawing of the selected character.', () => toggle('onion'), 'tog');
   const safeBtn = btn('Safe areas', 'Safe areas: outer line = action-safe, inner line = title-safe (what TVs may crop).', () => toggle('safe'), 'tog');
@@ -101,9 +104,14 @@ export async function mount(container, ctx) {
   const pop = el('div', { class: 'stg-pop', hidden: true });
   const emptyTitle = el('b'), emptyText = el('span', { class: 'muted' });
   const empty = el('div', { class: 'stg-empty' }, el('div', { class: 'stg-empty-box' }, emptyTitle, emptyText));
-  const gizmo = createGizmo(ctx, { view: () => view, enabled: () => S.transform && S.tool === 'view', geo: () => ({ x: frame.x, y: frame.y, s: V.scale }), redraw: () => invalidate() });
+  const gizmo = createGizmo(ctx, { view: () => view, enabled: () => S.transform && S.tool === 'view' && !rv.active(), geo: () => ({ x: frame.x, y: frame.y, s: V.scale }), redraw: () => invalidate() });
   const view = el('div', { class: 'stg-view checker', tabindex: '0' }, shadow, canvas, frameEl, gizmo.svg, gizmo.readout, pop, empty);
-  container.replaceChildren(el('div', { class: 'stg-root' }, toolbar, el('div', { class: 'stg-body' }, palette.root, view)));
+  // Reviewing in the shot (stage-review.js) and what is happening (stage-live.js): the rows above the picture, the layers over it.
+  const hostFor = { view: () => view, geo: () => ({ x: frame.x, y: frame.y, s: V.scale }), comp, redraw: () => invalidate(), selectedCel, focusBox: (box, right) => focusBox(box, right) };
+  const rv = createReview(ctx, hostFor), live = createLive(ctx, hostFor);
+  toolbar.append(el('span', { class: 'stg-sep' }), ...rv.buttons);
+  view.insertBefore(live.layer, pop); view.insertBefore(rv.layer, pop);
+  container.replaceChildren(el('div', { class: 'stg-root' }, toolbar, live.row, rv.bar, el('div', { class: 'stg-body' }, palette.root, view)));
   const notes = createNotes(ctx, { view, pins, pop });
 
   // ---- State helpers ---------------------------------------------------------------------------------
@@ -127,6 +135,17 @@ export async function mount(container, ctx) {
   function setTool(t) { S.tool = t; if (t !== 'note') notes.close(); paintToolbar(); }
   function zoomFit() { V.fit = true; draw(); }
   function zoom100() { V.fit = false; V.scale = 1; V.dx = 0; V.dy = 0; draw(); }
+  // Zoom to a box [x0, y0, x1, y1] of the composition, leaving `right` pixels of the view free (the region tool's panel); returns the
+  // function that puts the view back as it was.
+  function focusBox(box, right = 0) {
+    const was = { fit: V.fit, scale: V.scale, dx: V.dx, dy: V.dy };
+    const vw = view.clientWidth - right, vh = view.clientHeight;
+    V.fit = false; V.scale = clamp(Math.min((vw - PAD * 2) / (box[2] - box[0]), (vh - PAD * 2) / (box[3] - box[1])), 0.05, 8);
+    V.dx = vw / 2 - ((box[0] + box[2]) / 2) * V.scale - (view.clientWidth - frame.W * V.scale) / 2;
+    V.dy = vh / 2 - ((box[1] + box[3]) / 2) * V.scale - (vh - frame.H * V.scale) / 2;
+    invalidate();
+    return () => { Object.assign(V, was); invalidate(); };
+  }
   function invalidate() { if (!raf) raf = requestAnimationFrame(() => { raf = 0; draw(); }); }
 
   // The cel layer onion skin and "layer outline" refer to: the selected cel layer, else the selected cast member's.
@@ -181,13 +200,14 @@ export async function mount(container, ctx) {
     g.setTransform(dpr * V.scale, 0, 0, dpr * V.scale, dpr * frame.x, dpr * frame.y);
     const cel = selectedCel(shot);
     const rep = comp.render(g, applyDraft(gizmo.preview(shot, f), ctx.state.draft), f, {
-      W: frame.W, H: frame.H, mode: S.mode, drawings: ctx.state.drawings, rig, playing: ctx.state.playing,
+      W: frame.W, H: frame.H, mode: S.mode, drawings: rv.drawings(ctx.state.drawings), rig, playing: ctx.state.playing,
       genSize: ctx.state.overview?.settings?.gen_size || GEN_SIZE,
       onion: S.onion && cel ? { layerId: cel.id, opacity: 0.25 } : null,
       selectedLayerId: S.outline ? ctx.state.selection.layerId : null,
       rigOverlay: rigOn() && rig ? { opacity: S.rigOpacity } : null,
     });
     lastRep = rep;
+    rv.update(rep, shot, f); live.update(rep);
     gizmo.update(rep);
     if (rep.outline && !gizmo.shown()) outline(g, rep.outline);   // the gizmo's box is the outline when it is up
     g.setTransform(1, 0, 0, 1, 0, 0);
@@ -326,7 +346,7 @@ export async function mount(container, ctx) {
   ctx.on('tab', ({ area, tab }) => { if (area === 'center' && tab === 'stage') { invalidate(); palette.place(); } });
   palette.onChange(() => { paintToolbar(); invalidate(); });
   onLockChange(() => invalidate());   // a locked layer loses its handles
-  ctx.stage = { comp, state: S, view: V, draw, ro, gizmo, palette, setMode, get report() { return lastRep; } };   // setMode: the previs banner's Play shows the animatic
+  ctx.stage = { comp, state: S, view: V, draw, ro, gizmo, palette, setMode, review: rv, live, get report() { return lastRep; } };   // setMode: the previs banner's Play shows the animatic
 
   // Dev hook for screenshots: #final #onion #safe #outline #zoom100 #frame=24 #note=<n> (open the nth pin) #lpfloat (palette floating)
   // #notransform (transform tools off); with the Shot tab's &layer=<n> the nth layer from the top is selected and shows its box.

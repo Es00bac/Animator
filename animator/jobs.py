@@ -344,7 +344,9 @@ class JobEngine:
             img = imaging.prepare(result["path"], cutout=frozen["cutout"], key_color=frozen["key_color"],
                                   size=frozen.get("size"), fit=frozen.get("fit", "contain"))
             extra = {}
-            if frozen.get("register"):
+            if frozen.get("edit"):   # one part of a drawing: scaled, aligned and pasted in under the mark (studio_edit.py)
+                img, extra = st.finish_edit(frozen, img)
+            elif frozen.get("register"):
                 raw, reg = img, frozen["register"]
                 candidates = st._register_candidates(reg)
                 if candidates:
