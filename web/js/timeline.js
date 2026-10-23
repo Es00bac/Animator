@@ -465,7 +465,7 @@ export function mount(container, ctx) {
       return;
     }
     const hit = hitTest(M, geo, x, y, S.noteHits);
-    const key = JSON.stringify([hit.area, hit.row?.id, hit.frame, hit.diamond && [hit.diamond.kind, hit.diamond.f], hit.drawing?.id, hit.note, !!hit.strip, hit.cut?.index, hit.edge?.index, hit.gap, hit.cue?.id, hit.zone]);
+    const key = JSON.stringify([hit.area, hit.row?.id, hit.frame, hit.diamond && [hit.diamond.kind, hit.diamond.f], hit.drawing?.id, hit.note, !!hit.strip, hit.cut?.index, hit.edge?.index, hit.gap, hit.cue?.id, hit.zone, hit.beat]);
     if (key !== S.hoverKey) {
       S.hoverKey = key;
       S.hover = hit.area === 'row' ? { row: hit.row, frame: hit.frame, diamond: hit.diamond, drawing: hit.drawing, strip: !!hit.strip, cx: hit.diamond ? geo.cx(hit.diamond.f) : 0, cut: hit.cut, edge: hit.edge, gap: hit.gap, cue: hit.cue?.id } : null;

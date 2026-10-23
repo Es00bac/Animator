@@ -154,6 +154,15 @@ plain words to relay). Until it is approved and current the studio holds every d
 so do not queue before the approval. Work already queued or being drawn carries on when the staging changes; library sheets and sound are
 never held. You cannot approve it (the studio answers 403 and says to ask the person); in a scene one approval covers all its cuts.
 
+Shot plans (docs/design.md "Shot plans"): a shot's intent and its definition of done, kept on the shot so that it outlasts any one conversation. Write it
+with `shot_update` (`plan`: purpose, beats, composition, screen direction, contacts, key poses, timing, layer strategy, acceptance) before you stage or draw, and keep it
+current; `shot_get` shows it. Fields are merged by field (a list you send replaces that list; acceptance is merged by criterion id, so send only what you add or change), and
+every beat that covers a frame is told to the drawing of that frame as "This moment: ...". Acceptance criteria are *measured* (`check` type coverage, direction, contacts, framing
+or duration: the studio works them out from the rig and the shot, no pictures) or *judged* (only the person ticks them: you may add a note saying what you saw, and are refused
+with a 403 if you tick one, or remove or clear one the person ticked; rewording a ticked one asks them again).
+`shot_qa` answers each as pass, fail or unknown with the reason, under `acceptance`; a shot is done when all pass. A wrong plan or check comes back as an error that says what
+was expected, so the details are not repeated in the tool list.
+
 List results are digests (jobs and assets without prompts or history) and failures come back as `isError` results with the
 studio's own message. Agents cannot delete library items or shots, approve a previs or change settings; the review policy decides whether an
 agent may approve an image or a take (`review_queue` shows `you_may_approve`); when it may not, the agent leaves a note

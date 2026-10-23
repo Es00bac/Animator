@@ -81,6 +81,10 @@ workspace they came from.
   paths in Rig & staging, the block's movement in plain words with *Let go here*, and *Pick up & put down* for a character.
   Still to come: props that need both hands, a door that swings on its hinge from one key (today its position and turn are
   keyed together), and a hand-over as one move (today the second character's pick up takes it from the first one's hand).
+- **Shot plans (built, docs/design.md "Shot plans"):** each shot has a plan (purpose, beats, contacts, key poses, notes, and a "done when" checklist) that the director writes
+  before it stages or draws, the person reads and edits in the Shot tab, and every drawing is told its story moment from. Acceptance points are measured by the studio from the rig
+  (every frame drawn, direction, planted feet and hands, framing, length) or judged and ticked by the person alone; beats show on the timeline's ruler. Still to come: the pixel
+  review of a drawn sequence as one more kind of check (a hook is in place), plans per scene.
 - **What the model sees, visible:** for any frame, the exact attachments (guide, side view, labeled copy, light study,
   neighbours with overlays) and the prompt, in the interface. *Built* (docs/design.md "Seeing it"): a panel opened from the
   timeline's selected frame (and a background row's menu), Review items and reference-sheet views, with a preview for a

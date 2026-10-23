@@ -419,7 +419,13 @@ def _fill(s, a, q, b, by):
 def _qa(s, a, q, b, by):
     from . import qa
 
-    return qa.report(s.store, s.shot(a["id"]), float(q.get("pose_bound") or 0.06), float(q.get("jump_bound") or 0.05))
+    report = qa.report(s.store, s.shot(a["id"]), float(q.get("pose_bound") or 0.06), float(q.get("jump_bound") or 0.05))
+    return {"acceptance": s.acceptance(a["id"]), **report}   # (the plan's acceptance criteria, measured: docs/design.md "Shot plans")
+
+
+@route("GET", "/api/shots/{id}/acceptance")
+def _acceptance(s, a, q, b, by):
+    return s.acceptance(a["id"])
 
 
 @route("POST", "/api/shots/{id}/layers/{lid}/reregister")
@@ -984,6 +990,18 @@ def is_preview(method: str, path: str, raw: bytes) -> bool:
         return False
 
 
+def is_plan_edit(method: str, path: str, raw: bytes) -> bool:
+    """Is this a change to nothing but a shot's plan? The plan is the person's own words about what the shot is for (and their
+    ticks of its criteria), so they are not asked why."""
+    if method != "PATCH" or not re.match(r"^/api/shots/[^/]+$", path):
+        return False
+    try:
+        body = json.loads(raw or b"{}")
+    except ValueError:
+        return False
+    return isinstance(body, dict) and set(body) == {"plan"}
+
+
 def is_edit(method: str, path: str) -> bool:
     if path.startswith("/api/scenes/"):
         return method in ("POST", "PUT", "PATCH", "DELETE") and bool(SCENE_EDIT.match(path))
@@ -1037,7 +1055,7 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length") or 0)
             raw = self.rfile.read(length) if length else b""   # (read first: a refused request's unread body would be taken
             # for the start of the browser's retry on this keep-alive connection, 501)
-            if by == "user" and is_edit(method, path) and not why and not is_preview(method, path, raw):
+            if by == "user" and is_edit(method, path) and not why and not is_preview(method, path, raw) and not is_plan_edit(method, path, raw):
                 raise NeedsReason("Say why you are making this change: the director reads every change you make, "
                                   "and the reason tells it what you are after.")
             if method == "GET" and path == "/api/events":

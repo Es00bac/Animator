@@ -11,12 +11,13 @@ import threading
 import numpy as np
 from PIL import Image
 
-from . import audio, carry as carrying, fonts, lights, model, previs, prompts, rig, scenes, timing, titles
+from . import audio, carry as carrying, fonts, lights, model, previs, prompts, rig, scenes, shotplan, timing, titles
 from .config import DEFAULT_SETTINGS
 from .errors import Forbidden, NeedsReason, NotFound, StudioError  # noqa: F401 - re-exported for the rest of the studio
 from .events import EventBus
 from .store import Store, new_id, now
 from .studio_audio import AudioMixin
+from .studio_plan import PlanMixin
 from .studio_script import ScriptMixin
 from .studio_previs import PrevisMixin
 
@@ -43,7 +44,7 @@ def _footprint_gap(block: dict, x: float, z: float) -> float:
     return math.hypot(max(0.0, abs(lx) - hw), max(0.0, abs(lz) - hd))
 
 
-class Studio(AudioMixin, ScriptMixin, PrevisMixin):
+class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin):
     def __init__(self, store: Store, bus: EventBus):
         self.store = store
         self.bus = bus
@@ -503,6 +504,7 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin):
         state), "previs" (a drawing for this frame is waiting for the person to approve the shot's previs), "empty"
         (nothing yet). {layer_id: {"name", "states": [...], "jobs": {frame: job_id}}}."""
         from . import compose
+        sig = self._frames_signature(shot_id)   # what this answer is made from, so that Studio.acceptance can reuse it (studio_plan.py)
         shot = self.shot(shot_id)
         out = {}
         jobs = [j for j in self.store.list("jobs", shot_id=shot_id) if j.get("layer_id")
@@ -538,6 +540,7 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin):
                     else:
                         states.append("held")
             out[layer["id"]] = {"name": layer["name"], "states": states, "jobs": ids}
+        self._keep_frames(shot_id, sig, out)
         return out
 
     def recent_actions(self, since: float = 0.0, project_id: str | None = None, limit: int = 60) -> list:
@@ -863,9 +866,10 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin):
 
     def update_shot(self, id: str, changes: dict, by: str = "user") -> dict:
         allowed = {"name", "action", "duration", "fps", "environment_id", "transition_in", "transition_out",
-                   "depth_sort", "lights"}
+                   "depth_sort", "lights", "plan"}
         with self.lock:
             shot = self.shot(id)
+            planned = None   # what the plan's change was, in words (docs/design.md "Shot plans")
             for k, v in changes.items():
                 if k not in allowed:
                     raise StudioError(f"cannot change {k} here")
@@ -873,7 +877,19 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin):
                     # The cut list is the edit: a later set_cuts would put the length back, and the next shot would overlap.
                     raise StudioError("This shot is a cut of a scene, so its length is the length of its cut: move the cut "
                                       "point on the timeline's Cuts row (scene_cuts) instead.")
+                if k == "plan":
+                    plan, planned = shotplan.merge(shot.get("plan"), v, by)   # (the person alone ticks a judged criterion)
+                    if plan:
+                        shot["plan"] = plan
+                    else:
+                        shot.pop("plan", None)
+                    continue
                 shot[k] = v
+            if set(changes) == {"plan"}:
+                if not planned:
+                    return shot   # nothing in it was new
+                self.set_why("")   # the plan is the person's own words about the shot: a reason given for an earlier edit is not its reason
+                return self._save_shot(shot, by, f"Updated the plan of “{shot['name']}”: {'; '.join(planned)}", plan=True)
             return self._save_shot(shot, by, f"Updated shot “{shot['name']}”: {', '.join(changes)}")
 
     def delete_shot(self, id: str, by: str = "user") -> dict:
@@ -3420,4 +3436,5 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin):
             "audio": self.audio_summary(shot),
             "previs_state": self.previs_state(shot_id),
             "open_notes": len([n for n in self.list_notes(shot_id) if n["status"] == "open"]),
+            **({"plan": shot["plan"]} if shot.get("plan") else {}),
         }

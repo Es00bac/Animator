@@ -187,7 +187,7 @@ function onEvent(ev) {
   if (t === 'voice.designed' || t === 'voice.assigned') { schedule('assets'); schedule('audio'); }
   if (t === 'shot.updated' && ev.data.shot_id === shotId) {   // a pose or camera edit can make a held drawing stale; a sound cue edit cannot
     schedule('shot');
-    if (ev.data.cue_id) schedule('audio'); else schedule('frames');
+    if (ev.data.cue_id) schedule('audio'); else if (!ev.data.plan) schedule('frames');   // (a sound cue or a change to the plan moves no drawing)
     if (ctx.state.shot?.scene) schedule('scene');
   }
   // Another cut of the open shot's scene was edited: the action is the scene's, shared by every cut, so what this shot is staged as (and so
