@@ -38,7 +38,11 @@ SFX_SECONDS, MUSIC_SECONDS = (0.5, 30.0), (3.0, 600.0)  # what ElevenLabs makes
 SFX_CREDITS_PER_SECOND, SFX_CREDITS_AUTO, MUSIC_CREDITS_PER_SECOND = 20, 100, 40
 MIX_RATE = 48000
 
-CUE_FIELDS = ("start", "text", "cast_id", "direction", "length", "volume_db", "fade_in", "fade_out", "loop")
+CUE_FIELDS = ("start", "text", "cast_id", "direction", "length", "volume_db", "fade_in", "fade_out", "loop", "plan")
+# A song's composition plan (music cues only; ElevenLabs Music `composition_plan`): styles for the whole piece and its
+# sections in order, each with its own styles, length and lyric lines. Without one, music is made from the cue's prompt.
+PLAN_SECTION_MS = (3_000, 120_000)
+PLAN_TOTAL_MS = (10_000, 300_000)
 
 
 # Cues ---------------------------------------------------------------------------------------------------------------
@@ -82,7 +86,58 @@ def clean(kind: str, field: str, value):
         return " ".join(str(value or "").split())[:300]
     if field == "cast_id":
         return str(value) if value else None
+    if field == "plan":
+        return clean_plan(kind, value)
     raise ValueError(f"cannot set {field}")
+
+
+def _styles(value, name) -> list:
+    if value in (None, ""):
+        return []
+    if not isinstance(value, (list, tuple)) or not all(isinstance(v, str) for v in value):
+        raise ValueError(f"{name} is a list of short style phrases")
+    return [" ".join(v.split())[:120] for v in value if v.strip()][:20]
+
+
+def clean_plan(kind: str, value):
+    """A composition plan checked and put into ElevenLabs' shape, or None to make the music from the prompt alone:
+    {positive_global_styles, negative_global_styles, sections: [{section_name, positive_local_styles,
+    negative_local_styles, duration_ms, lines}]}; each section 3-120 s, the whole 10 s - 5 min."""
+    if value in (None, "", {}):
+        return None
+    if kind != "music":
+        raise ValueError("only music has a composition plan")
+    if not isinstance(value, dict) or not isinstance(value.get("sections"), list) or not value["sections"]:
+        raise ValueError("a plan is {positive_global_styles, negative_global_styles, sections: [...]} with at least one section")
+    sections, total = [], 0
+    for i, sec in enumerate(value["sections"]):
+        if not isinstance(sec, dict):
+            raise ValueError(f"section {i + 1} is not an object")
+        try:
+            ms = int(sec.get("duration_ms"))
+        except (TypeError, ValueError):
+            raise ValueError(f"section {i + 1} needs duration_ms") from None
+        lo, hi = PLAN_SECTION_MS
+        if not lo <= ms <= hi:
+            raise ValueError(f"section {i + 1} lasts {ms} ms; a section is {lo}-{hi} ms")
+        lines = sec.get("lines") or []
+        if not isinstance(lines, list) or not all(isinstance(x, str) for x in lines):
+            raise ValueError(f"section {i + 1}: lines is a list of lyric lines")
+        sections.append({"section_name": " ".join(str(sec.get("section_name") or f"Section {i + 1}").split())[:60],
+                         "positive_local_styles": _styles(sec.get("positive_local_styles"), "positive_local_styles"),
+                         "negative_local_styles": _styles(sec.get("negative_local_styles"), "negative_local_styles"),
+                         "duration_ms": ms, "lines": [x.strip()[:200] for x in lines if x.strip()]})
+        total += ms
+    lo, hi = PLAN_TOTAL_MS
+    if not lo <= total <= hi:
+        raise ValueError(f"the plan lasts {total} ms; a song is {lo}-{hi} ms")
+    return {"positive_global_styles": _styles(value.get("positive_global_styles"), "positive_global_styles"),
+            "negative_global_styles": _styles(value.get("negative_global_styles"), "negative_global_styles"),
+            "sections": sections}
+
+
+def plan_ms(plan: dict | None) -> int:
+    return sum(s["duration_ms"] for s in (plan or {}).get("sections") or [])
 
 
 def new_cue(kind: str, text: str, start: int = 0, **fields) -> dict:

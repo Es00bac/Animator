@@ -188,9 +188,14 @@ class FakeElevenLabs:
             self.used += cost
             return 200, "audio/mpeg", tone(seconds, 220.0, fmt), {"character-cost": cost, "request-id": "req-sfx"}
         if method == "POST" and path == "/v1/music":
-            if (body or {}).get("prompt") is None:
+            plan = (body or {}).get("composition_plan")
+            if plan is not None and (body or {}).get("prompt") is not None:
+                return self._error(422, "invalid_request", "send a prompt or a composition plan, not both")
+            if plan is None and (body or {}).get("prompt") is None:
                 return self._error(422, "invalid_request", "music needs a prompt")
-            seconds = ((body or {}).get("music_length_ms") or 10000) / 1000
+            self.last_music = body
+            seconds = (sum(s["duration_ms"] for s in plan["sections"]) if plan else
+                       ((body or {}).get("music_length_ms") or 10000)) / 1000
             return 200, "audio/mpeg", tone(seconds, 330.0, fmt, 0.3), {"song-id": "song-1"}
         if method == "POST" and path == "/v1/text-to-voice/design":
             return self._design(body or {})

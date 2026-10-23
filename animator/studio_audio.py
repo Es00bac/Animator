@@ -285,7 +285,7 @@ class AudioMixin:
 
     def add_cue(self, shot_id: str, kind: str, text: str, start: int = 0, cast_id: str | None = None,
                 direction: str = "", length: int | None = None, volume_db: float | None = None, fade_in: int = 0,
-                fade_out: int = 0, loop: bool | None = None, by: str = "user", source=None) -> dict:
+                fade_out: int = 0, loop: bool | None = None, by: str = "user", source=None, plan: dict | None = None) -> dict:
         """Put a sound on the shot's timeline (a scene's shots share the scene's sound). Frames are the shot's; it makes no
         sound until a take is made and approved (queue_take). source: the script line it is made from (script_get)."""
         source = self.script_source(source, self._get("shots", shot_id)["project_id"], by) if source else None
@@ -293,7 +293,7 @@ class AudioMixin:
             shot = self.shot(shot_id)
             try:
                 cue = audio.new_cue(kind, text, start, cast_id=cast_id, direction=direction, length=length,
-                                    volume_db=volume_db, fade_in=fade_in, fade_out=fade_out, loop=loop)
+                                    volume_db=volume_db, fade_in=fade_in, fade_out=fade_out, loop=loop, plan=plan)
             except ValueError as e:
                 raise StudioError(str(e)) from None
             if source:
@@ -365,11 +365,14 @@ class AudioMixin:
         extra = f" {cue['direction']}." if cue.get("direction") else ""
         fix = f" Correct these problems from the previous attempt: {note}" if note else ""
         if kind == "music":
-            asked = audio.clamp_seconds(kind, seconds if seconds else 30.0)
+            plan = cue.get("plan")
+            asked = audio.plan_ms(plan) / 1000 if plan else audio.clamp_seconds(kind, seconds if seconds else 30.0)
             text = cue["text"].rstrip(". ") + "." + extra + fix
-            vocal = any(w in text.lower() for w in ("vocal", "sing", "lyric", "choir"))
+            vocal = any(w in text.lower() for w in ("vocal", "sing", "lyric", "choir")) or any(
+                sec["lines"] for sec in (plan or {}).get("sections") or [])
             return {"kind": kind, "api": "music", "text": text, "length_ms": int(round(asked * 1000)),
                     "instrumental": not vocal, "model": s.get("music_model") or "",
+                    **({"plan": plan} if plan else {}),   # (a song with sections and lyrics: the plan is what is sent)
                     "format": "mp3_44100_128" if str(fmt).startswith("wav_") else fmt, "fps": fps, "cue": snapshot,
                     "chars": audio.estimate_chars(kind, seconds=asked)}
         asked = audio.clamp_seconds(kind, seconds)

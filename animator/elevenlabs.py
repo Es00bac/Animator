@@ -302,11 +302,15 @@ class Client:
         return {"audio": r.body, "ext": extension_of(r.body), "cost": _cost(r), "request_id": r.headers.get("request-id")}
 
     def music(self, prompt: str, length_ms: int | None = None, instrumental: bool = True, model: str | None = None,
-              fmt: str = "mp3_44100_128") -> dict:
-        """A piece of music (3 s to 10 min) from a text prompt. Returns {audio, ext, cost, request_id}."""
-        body = {"prompt": prompt, "force_instrumental": bool(instrumental)}
-        if length_ms:
-            body["music_length_ms"] = int(length_ms)
+              fmt: str = "mp3_44100_128", plan: dict | None = None) -> dict:
+        """A piece of music (3 s to 10 min) from a text prompt, or a song from a composition plan (sections with styles,
+        lengths and lyric lines: audio.clean_plan). Returns {audio, ext, cost, request_id}."""
+        if plan:
+            body = {"composition_plan": plan}
+        else:
+            body = {"prompt": prompt, "force_instrumental": bool(instrumental)}
+            if length_ms:
+                body["music_length_ms"] = int(length_ms)
         if model:
             body["model_id"] = model
         r = self.ok("POST", "/v1/music", {"output_format": fmt}, body, timeout=420)

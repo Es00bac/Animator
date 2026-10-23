@@ -318,6 +318,31 @@ class TakeFlowTest(SoundCase):
         with self.assertRaisesRegex(StudioError, "1000 characters"):
             s.add_cue(shot["id"], "sfx", "x" * 1001, 0)
 
+    def test_a_song_is_made_from_its_composition_plan(self):
+        """An opening song with sections, styles and lyrics: the plan is sent as it is (no prompt beside it), the take is
+        as long as its sections, and it is a vocal piece because it has lines."""
+        s = self.s
+        _bob, _p, shot, _cast = self.studio_with_bob()
+        plan = {"positive_global_styles": ["anime opening", "J-rock", "techno"], "negative_global_styles": ["lo-fi"],
+                "sections": [{"section_name": "Intro", "positive_local_styles": ["koto riff"], "duration_ms": 8000},
+                             {"section_name": "Chorus", "duration_ms": 12000,
+                              "lines": ["Root and Relay 走れ 走れ", "Remember us before they count us"]}]}
+        cue = s.add_cue(shot["id"], "music", "RELAY // ROOT, the opening song", 0, plan=plan)
+        self.assertEqual(cue["plan"]["sections"][1]["lines"][0], "Root and Relay 走れ 走れ")
+        job = self.take(shot["id"], cue["id"], approve=False)[0]
+        self.assertEqual((job["frozen"]["length_ms"], job["frozen"]["instrumental"]), (20000, False))
+        body = [r["body"] for r in self.fake.requests if r["path"] == "/v1/music"][-1]
+        self.assertEqual(set(body), {"composition_plan"})
+        self.assertEqual([x["duration_ms"] for x in body["composition_plan"]["sections"]], [8000, 12000])
+        self.assertEqual(body["composition_plan"]["sections"][0]["lines"], [])
+        for bad, why in (({"sections": []}, "at least one section"),
+                         ({"sections": [{"duration_ms": 500}]}, "3000-120000"),
+                         ({"sections": [{"duration_ms": 5000}]}, "10000-300000")):
+            with self.assertRaisesRegex(StudioError, why):
+                s.update_cue(shot["id"], cue["id"], {"plan": bad})
+        with self.assertRaisesRegex(StudioError, "only music"):
+            s.add_cue(shot["id"], "sfx", "a door", 0, plan=plan)
+
     def test_a_model_with_no_timestamps_still_records_the_line(self):
         s = self.s
         _bob, _p, shot, _cast = self.studio_with_bob()

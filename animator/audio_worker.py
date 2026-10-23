@@ -29,5 +29,5 @@ class AudioWorker:
                                      frozen.get("model") or None, frozen["format"])
         if api == "music":
             return self.client.music(frozen["text"], frozen.get("length_ms"), bool(frozen.get("instrumental", True)),
-                                     frozen.get("model") or None, frozen["format"])
+                                     frozen.get("model") or None, frozen["format"], plan=frozen.get("plan"))
         raise ElevenLabsError(f"unknown kind of take {api!r}")

@@ -637,7 +637,7 @@ def _audio(s, a, q, b, by):
 def _cue_new(s, a, q, b, by):
     return s.add_cue(a["id"], b.get("kind", ""), b.get("text", ""), b.get("start") or 0, b.get("cast_id"),
                      b.get("direction", ""), b.get("length"), b.get("volume_db"), b.get("fade_in") or 0,
-                     b.get("fade_out") or 0, b.get("loop"), by, b.get("source"))
+                     b.get("fade_out") or 0, b.get("loop"), by, b.get("source"), b.get("plan"))
 
 
 @route("PATCH", "/api/shots/{id}/audio/{cid}")

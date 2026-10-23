@@ -1607,6 +1607,13 @@ Measured 2026-10-22 on the real service: eleven_v3 answers with timestamps (mono
 (the `character-cost` header); a 2 s effect was billed 20 and arrived as 2.000 s of stereo mp3; 10 s of music arrived as 10.03 s
 with no cost header (the account's counter, which lags a call behind, moved by 382).
 
+### Songs: composition plans (`audio.clean_plan`, `Client.music(plan=...)`)
+A music cue may carry `plan`, ElevenLabs Music's composition plan: `{positive_global_styles, negative_global_styles,
+sections: [{section_name, positive_local_styles, negative_local_styles, duration_ms, lines}]}` (each section 3–120 s, the
+whole 10 s – 5 min; `lines` are the lyrics, in any language). With a plan the take sends `composition_plan` alone (no
+prompt), lasts the sum of its sections and is a vocal piece when any section has lines; without one, music is made from
+the cue's prompt as before. Openings and endings are made this way, so their picture can be cut to known sections.
+
 ### Takes in the engine (`jobs.py`)
 Audio jobs run on their own pool (`audio-1` … `audio-N`, kind `audio` in the agents list) next to the Codex image workers: they
 wait for no drawing and hold up none, ignore the production focus, and are promoted (frozen) and started on every tick. Requests
