@@ -195,9 +195,10 @@ class _Head:
 class Figure:
     """One cast member posed at one frame and seen from `cam` (a guide._Cam): bone triangles and a head ellipsoid."""
 
-    def __init__(self, member, f, cam, ghost=None, style="body", part=None, lights=None):
+    def __init__(self, member, f, cam, ghost=None, style="body", part=None, lights=None, mouth=None):
         body = member.get("body") or {}
         self.style = style
+        self.mouth = mouth  # lip sync: a lipsync.SHAPES name while the character speaks; None draws the resting line
         self.study = lights  # a light study: neutral material lit by the shot's lights (lights.evaluate)
         self.markers = member.get("markers") or []
         self.ghost = ghost  # None | "onion" | "gray"
@@ -667,6 +668,27 @@ def _hide_behind_blocks(alpha, zb, cam, ss, ox, oy, blocks, bias, zfar):
         sub[rr[hidden], cc[hidden]] = 0
 
 
+def _mouth_mask(x, y, shape):
+    """Which face-disc points are mouth, in the head's unit-sphere coordinates (x across, y = height above the resting
+    line's center, which sits 0.47 below the middle). None and rest are the plain line the mannequin always had; the other
+    shapes are the lip-sync shapes of animator/lipsync.py: a pressed line, a small oval, a wide open oval, a round O, a
+    slit with teeth and a wide flat grin."""
+    f = np.float32
+    if shape == "closed":
+        return (np.abs(x) < 0.2) & (np.abs(y) < 0.03)
+    if shape == "small":
+        return (x / f(0.12)) ** 2 + (y / f(0.055)) ** 2 < 1
+    if shape == "wide":
+        return (x / f(0.17)) ** 2 + ((y - f(0.01)) / f(0.10)) ** 2 < 1
+    if shape == "round":
+        return (x / f(0.085)) ** 2 + ((y - f(0.01)) / f(0.095)) ** 2 < 1
+    if shape == "teeth":
+        return (np.abs(x) < 0.2) & (np.abs(y) < 0.04)
+    if shape == "ee":
+        return (np.abs(x) < 0.3) & (np.abs(y) < 0.05)
+    return (np.abs(x) < 0.24) & (np.abs(y) < 0.045)
+
+
 def _shade_head(fg, h, cam, light, ss, cols, rows, z, edge):
     """Colors (N, 3) of head pixels (absolute supersampled pixel columns, rows; camera depth z).
 
@@ -701,9 +723,13 @@ def _shade_head(fg, h, cam, light, ss, cols, rows, z, edge):
     disc = np.flatnonzero(s[2] >= DISC)  # the face stays light even when turned from the light, so it reads from any side
     col[disc] = fg.face * np.minimum(f(1), (f(0.8) + f(0.2) * lit[disc]) * depth[disc])[:, None]
     d = [x[disc] for x in s]
-    if fg.style == "body":  # the mouth: a short dark line below the nose
-        mouth = disc[(np.abs(d[0]) < 0.24) & (np.abs(d[1] + 0.47) < 0.045)]
+    if fg.style == "body":  # the mouth: a short dark line below the nose, open or round while the character speaks
+        shape = getattr(fg, "mouth", None)
+        mouth = disc[_mouth_mask(d[0], d[1] + f(0.47), shape)]
         col[mouth] = fg.nose_color * np.minimum(f(1), lit[mouth] * depth[mouth])[:, None]
+        if shape == "teeth":  # a row of upper teeth over the lower lip
+            teeth = disc[(np.abs(d[0]) < 0.17) & (np.abs(d[1] + f(0.47)) < 0.012)]
+            col[teeth] = fg.face * np.minimum(f(1), (f(0.8) + f(0.2) * lit[teeth]) * depth[teeth])[:, None]
     for e in EYES:
         dark = disc[(d[0] - e[0]) ** 2 + (d[1] - e[1]) ** 2 + (d[2] - e[2]) ** 2 < EYE_R2]
         col[dark] = fg.nose_color * np.minimum(f(1), lit[dark] * depth[dark])[:, None]

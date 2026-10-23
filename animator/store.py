@@ -1,4 +1,4 @@
-"""Document store (SQLite) plus immutable content-addressed image blobs."""
+"""Document store (SQLite) plus immutable content-addressed blobs: PNG images and mp3/wav audio takes."""
 
 import hashlib
 import json
@@ -10,8 +10,23 @@ import time
 from pathlib import Path
 
 
+# Blob types: images are PNG; audio keeps its real extension (the studio stores what ElevenLabs returns).
+AUDIO_EXTS = ("mp3", "wav")
+BLOB_EXTS = ("png", *AUDIO_EXTS)
+CONTENT_TYPES = {"png": "image/png", "mp3": "audio/mpeg", "wav": "audio/wav"}
+
+
 def new_id(prefix: str) -> str:
     return f"{prefix}_{secrets.token_hex(4)}"
+
+
+def sniff_audio(data: bytes) -> str | None:
+    """The type of an audio file from its first bytes: "wav", "mp3" or None."""
+    if data[:4] == b"RIFF" and data[8:12] == b"WAVE":
+        return "wav"
+    if data[:3] == b"ID3" or (len(data) > 1 and data[0] == 0xFF and data[1] & 0xE0 == 0xE0):
+        return "mp3"
+    return None
 
 
 def now() -> float:
@@ -79,6 +94,28 @@ class Store:
             docs = [d for d in docs if all(v is None or d.get(k) == v for k, v in match.items())]
         return docs
 
+    def total(self, coll: str, field: str, since: float = 0.0, until: float | None = None, skip_status=(), **match) -> tuple:
+        """(sum of a numeric field, how many documents) over the documents of a collection created in [since, until) that
+        match the given top-level fields and whose status is not in skip_status; `field` may be dotted ("cost.chars").
+        Counted by SQLite, so a long history costs nothing to add up."""
+        for name in [*field.split("."), *match]:
+            if not name.replace("_", "").isalnum():
+                raise ValueError("bad field name")
+        where, args = ["coll=?", "json_extract(body, '$.created') >= ?"], [coll, since]
+        if until is not None:
+            where.append("json_extract(body, '$.created') < ?")
+            args.append(until)
+        for k, v in match.items():
+            where.append(f"json_extract(body, '$.{k}') = ?")
+            args.append(v)
+        if skip_status:
+            where.append(f"COALESCE(json_extract(body, '$.status'), '') NOT IN ({','.join('?' * len(skip_status))})")
+            args += list(skip_status)
+        with self._lock:
+            row = self._db.execute(f"SELECT COALESCE(SUM(json_extract(body, '$.{field}')), 0), COUNT(*) FROM docs "
+                                   f"WHERE {' AND '.join(where)}", args).fetchone()
+        return int(row[0]), int(row[1])
+
     def count_by(self, coll: str, field: str) -> dict:
         """{value: count} of a top-level field over a collection, counted by SQLite."""
         if not field.replace("_", "").isalnum():
@@ -93,28 +130,42 @@ class Store:
         return self._lock
 
     # Blobs ---------------------------------------------------------------------
-    def blob_path(self, digest: str) -> Path:
+    def blob_path(self, digest: str, ext: str = "png") -> Path:
+        """Where a blob lives: images are `<hash>.png`, audio takes `<hash>.mp3` or `<hash>.wav`."""
         if not digest or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
             raise ValueError("bad blob id")
-        return self.root / "blobs" / digest[:2] / f"{digest}.png"
+        if ext not in BLOB_EXTS:
+            raise ValueError("bad blob type")
+        return self.root / "blobs" / digest[:2] / f"{digest}.{ext}"
 
-    def has_blob(self, digest: str) -> bool:
+    def has_blob(self, digest: str, ext: str = "png") -> bool:
         try:
-            return self.blob_path(digest).exists()
+            return self.blob_path(digest, ext).exists()
         except ValueError:
             return False
+
+    def _write_blob(self, path: Path, data: bytes):
+        if not path.exists():
+            path.parent.mkdir(exist_ok=True)
+            tmp = path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
+            tmp.write_bytes(data)
+            os.replace(tmp, path)
 
     def put_blob(self, data: bytes) -> str:
         if not data.startswith(b"\x89PNG\r\n\x1a\n"):
             raise ValueError("blobs must be PNG images")
         digest = hashlib.sha256(data).hexdigest()
-        path = self.blob_path(digest)
-        if not path.exists():
-            path.parent.mkdir(exist_ok=True)
-            tmp = path.with_suffix(f".{os.getpid()}.tmp")
-            tmp.write_bytes(data)
-            os.replace(tmp, path)
+        self._write_blob(self.blob_path(digest), data)
         return digest
+
+    def put_audio(self, data: bytes) -> tuple:
+        """Store an audio take by content hash with its real extension: (digest, "mp3" | "wav")."""
+        ext = sniff_audio(data)
+        if ext is None:
+            raise ValueError("audio blobs must be mp3 or wav")
+        digest = hashlib.sha256(data).hexdigest()
+        self._write_blob(self.blob_path(digest, ext), data)
+        return digest, ext
 
     def model_path(self, digest: str) -> Path:
         if not digest or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):

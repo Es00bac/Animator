@@ -19,7 +19,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from . import __version__, config, model, rig
+from . import __version__, audio, config, model, rig
 
 PROTOCOL = "2025-06-18"
 GUIDE = Path(__file__).with_name("director_prompt.md")
@@ -137,13 +137,20 @@ def ARR(desc="", items=None, **kw): return _t("array", desc, **({"items": items}
 def VEC(desc="", n=3): return ARR(desc, NUM(), minItems=n, maxItems=n)
 
 
-SHOT, CAST, LAYER = STR("Shot id (sht_…)"), STR("Cast member id (cst_…), see shot_get"), STR("Layer id (lyr_…), see shot_get")
-ASSET, JOBID = STR("Asset id (ast_…)"), {"job_id": STR("Job id (job_…)")}
-FRAME = INT("Frame number; 0 is the first frame", minimum=0)
-EASE = STR("Easing of the segment that STARTS at this key", enum=model.EASES)
-DIRECTION = STR("Extra art direction for the image worker, e.g. 'low angle, rim light from the left'")
-NOTE = STR("Your reasoning or corrections in plain words; shown to the person and fed to any redraw")
-WIDTH = INT("Max pixel width of the picture (default 1024; smaller saves tokens)", minimum=128, maximum=1536)
+# Every tool takes these, so their prose is kept out of the manual (the argument names say it); the *_DOC forms carry it once.
+SHOT, CAST, LAYER, ASSET, JOBID = STR(), STR(), STR(), STR(), {"job_id": STR()}
+SHOT_DOC, CAST_DOC = STR("Shot id (sht_…)"), STR("Cast member id (cst_…), see shot_get")
+LAYER_DOC, ASSET_DOC = STR("Layer id (lyr_…), see shot_get"), STR("Asset id (ast_…)")
+FRAME = INT(minimum=0)
+FRAME_DOC = INT("Frame number; 0 is the first frame", minimum=0)
+EASE = STR(enum=model.EASES)
+EASE_DOC = STR("Easing of the segment that STARTS at this key", enum=model.EASES)
+DIRECTION = STR()
+DIRECTION_DOC = STR("Extra art direction for the image worker, e.g. 'low angle, rim light from the left'")
+NOTE = STR()
+NOTE_DOC = STR("Your reasoning or corrections in plain words; shown to the person and fed to any redraw")
+WIDTH = INT(minimum=128, maximum=1536)
+WIDTH_DOC = INT("Max pixel width of the picture (default 1024; smaller saves tokens)", minimum=128, maximum=1536)
 VIEWS = "; ".join(f"{k}: {', '.join(model.view_keys(k))}" for k in model.KINDS)
 PRESETS = "; ".join(f"{k} ({v.get('note', '')})" for k, v in rig.PRESETS.items())
 RIG = ("Angles are degrees [x, y, z], same meaning on both sides (the rig mirrors the right side). x = flex: shoulder/hip "
@@ -208,14 +215,17 @@ def _asset(a):
     desc = " ".join((a.get("description") or "").split())
     return {"id": a["id"], "kind": a["kind"], "name": a["name"], "description": desc if len(desc) < 160 else desc[:159] + "…",
             "tags": a.get("tags") or [], "parents": a.get("parents") or [], "views": views,
-            "ready": all(v is not None for v in views.values())}
+            "ready": all(v is not None for v in views.values()),
+            **({"voice": a["voice"]["name"]} if a.get("voice") else {})}
 
 
 def _job(j):
     d = {k: j[k] for k in ("id", "type", "status", "title", "shot_id", "layer_id", "frame", "asset_id", "view",
-                           "review_class", "attempt", "requested_by", "error") if j.get(k) is not None}
+                           "review_class", "attempt", "requested_by", "error", "cue_id") if j.get(k) is not None}
     if (j.get("result") or {}).get("blob"):
         d["blob"] = j["result"]["blob"]
+    if (j.get("result") or {}).get("audio"):  # a take: heard by the person, not seen (no blob for view_image)
+        d["audio"] = {k: j["result"]["audio"][k] for k in ("seconds", "ext") if k in j["result"]["audio"]}
     if (j.get("review") or {}).get("note"):
         d["review_note"] = j["review"]["note"]
     return d
@@ -335,8 +345,9 @@ tool("set_status", "Show your state on your chip in the interface: working, thin
      "a short task phrase. Set working when you start and waiting/idle when you stop.",
      {"state": STR(enum=["working", "thinking", "waiting", "idle"]), "task": STR("e.g. 'Posing the walk cycle'")},
      ["state"], http=("POST", "/api/agents/status"), post=lambda r, a: "ok")
-tool("settings_get", "Studio settings: review_policy (human | agent | auto for reference, key, inbetween, background), "
-     "image_workers, queue_paused, gen_size. Only the person can change them.", http=("GET", "/api/settings"))
+tool("settings_get", "Studio settings: review_policy (human | agent | auto for reference, key, inbetween, background, "
+     "audio), image_workers, queue_paused, gen_size, audio_enabled, elevenlabs_month_chars. Only the person can change them.",
+     http=("GET", "/api/settings"))
 
 # Tools: library -----------------------------------------------------------------------------------------------------
 tool("library_list", "List library assets (digest): kind, name, description, tags, parents and each view's approved version "
@@ -344,7 +355,7 @@ tool("library_list", "List library assets (digest): kind, name, description, tag
      "existing characters, outfits, props and places.", {"kind": STR(enum=model.KINDS), "q": STR("Search name/description/tags")},
      http=("GET", "/api/assets"), post=lambda r, a: [_asset(x) for x in r])
 tool("library_get", "One asset in full: description, body, parents, every view with its approved image (blob: look at it with "
-     "view_image) and history.", {"asset_id": ASSET}, http=("GET", "/api/assets/{asset_id}"))
+     "view_image) and history.", {"asset_id": ASSET_DOC}, http=("GET", "/api/assets/{asset_id}"))
 tool("library_create", "Add a library item. Conventions: character = the BASE body in plain neutral gray underwear (no "
      "clothes, shoes or accessories) so any outfit can be added later, unless base='dressed': then the sheet shows the "
      "character exactly as described, costume included (for androids, creatures and one-costume characters); "
@@ -401,7 +412,7 @@ tool("shot_create", "One continuous setup. Give `duration` in frames or `seconds
      http=("POST", "/api/projects/{project_id}/shots"), post=lambda r, a: _shot(r))
 tool("shot_get", "Compact shot summary: cast with pose-key frames, layers with drawing status per frame, camera keys, layout "
      "blocks, open notes. full=true returns the whole document (large; only for exact keys).",
-     {"shot_id": SHOT, "full": BOOL()}, ["shot_id"],
+     {"shot_id": SHOT_DOC, "full": BOOL()}, ["shot_id"],
      fn=lambda api, a: api.get(f"/api/shots/{a['shot_id']}" + ("" if a.get("full") else "/summary")), ro=True)
 tool("shot_update", "Change name, action, duration (frames), fps, environment_id, or transition_in / transition_out "
      "({type, frames}; default cut).",
@@ -427,11 +438,11 @@ tool("pose_set", "Create or edit the pose key at `frame`. Keys persist; between 
      "by the EARLIER key's ease; expression switches at the midpoint. Unless replace=true, joints you omit keep their "
      "evaluated value, so you can nudge one joint. Start from pose_preset, then adjust; render_guide to check "
      "before drawing. " + RIG,
-     {"shot_id": SHOT, "cast_id": CAST, "frame": FRAME,
+     {"shot_id": SHOT, "cast_id": CAST_DOC, "frame": FRAME_DOC,
       "joints": OBJ("{joint: [x, y, z]} degrees. Joints: " + ", ".join(rig.POSABLE)),
       "root": OBJ("{pos: [x, y, z], yaw, pitch, roll}"), "expression": STR("Face for the drawing prompt (the mannequin has none), e.g. "
                                                             "'smiling', 'shouting'"),
-      "ease": EASE, "replace": BOOL("Drop the evaluated pose; keep only the joints you give"),
+      "ease": EASE_DOC, "replace": BOOL("Drop the evaluated pose; keep only the joints you give"),
       "hands": OBJ("{l|r: shape or {shape, curl[5] 0..1, spread}}; shapes: " + ", ".join(rig.HAND_SHAPES))},
      ["frame"], http=("PUT", "/api/shots/{shot_id}/cast/{cast_id}/keys"), ren={"frame": "f"})
 tool("pose_preset", "Set the pose key at `frame` from a preset (replaces that key's joints, keeps root x/z, adjusts height). "
@@ -521,7 +532,7 @@ tool("layer_delete", "Delete a non-cel layer (remove the cast member to drop a c
 tool("layer_key", "Key a layer transform property at a frame (pixels for x/y, factor for scale, degrees for rotation/skew, "
      "0..1 opacity). Slides, zooms, squash-and-stretch, fades and held cuts need no new drawings; ease 'hold' keeps the "
      "value until the next key.",
-     {"shot_id": SHOT, "layer_id": LAYER, "prop": STR(enum=model.LAYER_PROPS), "frame": FRAME, "value": NUM(), "ease": EASE},
+     {"shot_id": SHOT, "layer_id": LAYER_DOC, "prop": STR(enum=model.LAYER_PROPS), "frame": FRAME, "value": NUM(), "ease": EASE},
      ["prop", "frame", "value"],
      http=("PUT", "/api/shots/{shot_id}/layers/{layer_id}/keys"), ren={"frame": "f", "value": "v"}, post=_layer_keys)
 tool("layer_key_delete", "Delete a layer property key.",
@@ -532,7 +543,7 @@ tool("layer_key_delete", "Delete a layer property key.",
 tool("draw_key", "Queue ONE key drawing on a cast member's cel layer at `frame`. The worker gets the sheet, pose guide "
      "(plus side view, labeled copy, light study), neighbouring drawings and the plate. Give `after` the previous key's "
      "frame so keys are drawn in order from each other. render_guide first.",
-     {"shot_id": SHOT, "layer_id": LAYER, "frame": FRAME, "direction": DIRECTION,
+     {"shot_id": SHOT, "layer_id": LAYER, "frame": FRAME, "direction": DIRECTION_DOC,
       "after": ARR("Frames of drawings on this layer to wait for and draw from", INT())}, ["frame"],
      http=("POST", "/api/shots/{shot_id}/layers/{layer_id}/key-drawing"), ren={"frame": "f"}, post=lambda r, a: _job(r))
 tool("plan_inbetweens", "Plan in-betweens between two key drawings (`start`, `end`, both already requested with draw_key) "
@@ -640,7 +651,7 @@ tool("jobs_list", "Recent image jobs (digest, newest last). status: waiting, que
      {"status": STR(), "shot_id": SHOT, "limit": INT("Default 40")}, http=("GET", "/api/jobs"), ren={"shot_id": "shot"},
      post=lambda r, a: [_job(j) for j in r[-int(a.get("limit") or 40):]])
 tool("job_get", "One job in full: request, the exact prompt and labeled images that were sent, result, review history, error.",
-     JOBID, http=("GET", "/api/jobs/{job_id}"))
+     {"job_id": STR("Job id (job_…)")}, http=("GET", "/api/jobs/{job_id}"))
 tool("review_queue", "Images waiting for review with the review policy and whether YOU may approve each (you_may_approve). "
      "Look at each with view_image and compare it with its references (library_get) and the pose guide before judging.",
      {"shot_id": SHOT}, fn=_review_queue, ro=True)
@@ -650,7 +661,7 @@ tool("job_approve", "Approve an image in review so it becomes a source of truth 
      ["job_id"], http=("POST", "/api/jobs/{job_id}/approve"), post=lambda r, a: _job(r))
 tool("job_reject", "Reject an image in review (rejected images never become references or endpoints). regenerate=true queues "
      "a fresh attempt with your note as corrections: say precisely what to fix (proportions, hands, outfit detail, pose "
-     "mismatch) and which reference to follow.", {**JOBID, "note": NOTE, "regenerate": BOOL()},
+     "mismatch) and which reference to follow.", {**JOBID, "note": NOTE_DOC, "regenerate": BOOL()},
      http=("POST", "/api/jobs/{job_id}/reject"))
 tool("job_redraw", "Queue another attempt of a job with correction notes (the earlier result stays in review until you "
      "reject it). One image.", {**JOBID, "note": NOTE}, ["note"], http=("POST", "/api/jobs/{job_id}/redraw"),
@@ -660,6 +671,70 @@ tool("job_cancel", "Cancel a job that has not finished (stops it if running).", 
 tool("job_retry", "Retry a failed or cancelled job.", JOBID, http=("POST", "/api/jobs/{job_id}/retry"), post=lambda r, a: _job(r))
 tool("job_bump", "Move a waiting or queued job to the front of the queue (e.g. a background plate other drawings or plates "
      "depend on).", JOBID, http=("POST", "/api/jobs/{job_id}/bump"), post=lambda r, a: _job(r))
+
+# Tools: sound -------------------------------------------------------------------------------------------------------
+CUE = STR()  # cue_…, from audio_list or audio_cue_add
+
+
+def _cue_view(c):
+    d = {k: c[k] for k in ("id", "kind", "start", "end", "text", "direction", "speaker", "volume_db", "length", "loop",
+                           "stale") if c.get(k) not in (None, "", False)}
+    d["take"] = {"seconds": c["take"]["seconds"], "job": c["take"]["job"]} if c.get("take") else None
+    d["takes"] = [{k: t[k] for k in ("job_id", "status", "seconds", "error", "current") if t.get(k) not in (None, False)}
+                  for t in c.get("takes_info") or []]
+    if c.get("voice"):
+        d["voice"] = c["voice"]["name"]
+    return d
+
+
+def _audio_list(api, a):
+    r = api.get(f"/api/shots/{a['shot_id']}/audio")
+    return {"fps": r["fps"], "duration": r["duration"], "cues": [_cue_view(c) for c in r["cues"]],
+            "cast_voices": {v["name"]: (v["voice"] or {}).get("name") for v in r["voices"]}, "usage": r["usage"]}
+
+
+CUE_FIELDS = {"start": INT("Frame (a shot of a scene: scene frames shifted; before the shot is negative)"),
+              "text": STR(), "cast_id": CAST, "direction": STR("Dialogue delivery: short phrases, 'whispering, urgent'"),
+              "length": INT("Frames; sfx/music: the length asked for; a loop's end"), "volume_db": NUM("-60..12"),
+              "fade_in": INT("Frames"), "fade_out": INT("Frames"), "loop": BOOL("Repeat to fill `length`")}
+CUE_BARE = {k: {a: b for a, b in v.items() if a != "description"} for k, v in CUE_FIELDS.items()}
+tool("voices_list", "Voices of the ElevenLabs account to cast characters with: id, name, category, description, labels "
+     "(gender, age, accent, use case), preview_url. search matches name, description and labels.",
+     {"search": STR(), "category": STR(enum=["premade", "cloned", "generated", "professional"]), "limit": INT("Default 25"),
+      "page_token": STR()}, http=("GET", "/api/voices"))
+tool("voice_design", "Design a voice from a description (20-1000 characters: age, gender, accent, tone, pace, character): "
+     "three previews cost credits and are auditioned by the PERSON in the interface (you cannot hear). Ask which they "
+     "like, then voice_save with design_id and index.",
+     {"description": STR(), "text": STR("Sample line, 100-1000 characters (default: ElevenLabs writes one)"),
+      "asset_id": ASSET}, ["description"], http=("POST", "/api/voices/design"),
+     post=lambda r, a: {"design_id": r["id"], "previews": [{"index": p["index"], "seconds": p["seconds"]} for p in r["previews"]],
+                        "text": r["text"]})
+tool("voice_save", "Give a character its voice: voice_id (voices_list), or design_id + index (a voice_design preview, kept "
+     "as a new voice of the account). Composites and variants speak with their character's voice. settings: stability "
+     "(eleven_v3: 0 creative, 0.5 natural, 1 robust), similarity_boost, style, speed 0.7-1.2.",
+     {"asset_id": ASSET, "voice_id": STR(), "design_id": STR(), "index": INT(), "name": STR(), "description": STR(),
+      "settings": OBJ(), "model": STR("Overrides the studio's tts_model for this voice")}, ["asset_id"],
+     http=("POST", "/api/assets/{asset_id}/voice"), post=lambda r, a: r["voice"])
+tool("audio_cue_add", "Put a sound on a shot's timeline; a scene's shots share the scene's sound. kind: dialog (text = the "
+     "words, cast_id = speaker; eleven_v3 also reads [laughs] [whispers] in the text), sfx (text = the effect, length "
+     "frames), music (text = prompt, instrumental, default length to the shot's end), ambience (looped bed). Silent until "
+     "an audio_take is approved.",
+     {"shot_id": SHOT, "kind": STR(enum=list(audio.KINDS)), **CUE_FIELDS}, ["kind", "text"],
+     http=("POST", "/api/shots/{shot_id}/audio"))
+tool("audio_cue_update", "Change a cue. An approved take stays (stale=true when the words changed): queue a new take.",
+     {"shot_id": SHOT, "cue_id": CUE, **CUE_BARE}, ["shot_id", "cue_id"],
+     http=("PATCH", "/api/shots/{shot_id}/audio/{cue_id}"))
+tool("audio_cue_delete", "Remove a cue and cancel its takes in flight.", {"shot_id": SHOT, "cue_id": CUE},
+     http=("DELETE", "/api/shots/{shot_id}/audio/{cue_id}"))
+tool("audio_take", "Queue take(s) of a cue with ElevenLabs (count 1-4 alternatives). Takes wait for review like drawings; "
+     "you cannot hear them, so tell the person to listen unless policy lets you approve (job_approve / job_redraw as for "
+     "drawings; note = what to change). A line needs its speaker's voice. Refused past the monthly allowance.",
+     {"shot_id": SHOT, "cue_id": CUE, "count": INT(), "note": NOTE}, ["shot_id", "cue_id"],
+     http=("POST", "/api/shots/{shot_id}/audio/{cue_id}/take"), post=lambda r, a: [_job(j) for j in r])
+tool("audio_list", "A shot's sound: cues (start, end, text, speaker, voice, approved take, stale, each take's status) and "
+     "which cast members have a voice. Look here before queueing.", {"shot_id": SHOT}, ["shot_id"], fn=_audio_list, ro=True)
+tool("audio_quota", "This month's sound spending against the studio's allowance (characters = ElevenLabs credits; cap 0 = "
+     "none) and the account's credits. Check before long music or many takes.", http=("GET", "/api/audio/quota"))
 
 # Tools: notes -------------------------------------------------------------------------------------------------------
 NOTE_ID = {"note_id": STR("Note id (note_…)")}
@@ -683,7 +758,7 @@ tool("render_guide", "SEE the pose guide for a frame (layout, mannequin with a c
      "before draw_key / plan_inbetweens.",
      {"shot_id": SHOT, "frame": FRAME, "cast_id": STR("Show only this cast member"),
       "onion": ARR("Frames to ghost, e.g. neighboring keys", INT()), "layout": BOOL(),
-      "cutout": BOOL("Show the cut-out canvas a drawing of cast_id is generated on"), "width": WIDTH}, ["shot_id"],
+      "cutout": BOOL("Show the cut-out canvas a drawing of cast_id is generated on"), "width": WIDTH_DOC}, ["shot_id"],
      fn=_render_guide, ro=True)
 tool("render_frame", "SEE the composite of all layers at a frame (animatic = fast preview, final = approved pixels only): judge "
      "timing, layering, parallax and camera moves.",
@@ -693,7 +768,8 @@ tool("view_image", "SEE any stored image by blob id: an approved view's `blob` (
      "review_queue), a drawing's or layer's `blob`. Transparent areas show on light gray.",
      {"blob": STR("64-hex blob id"), "width": WIDTH}, ["blob"], fn=_view_image, ro=True)
 tool("export_shot", "Render a shot to video (mp4) or a PNG-sequence zip (png), or pass project_id instead to join every "
-     "shot of the project into one mp4 (the episode cut). mode final = approved pixels, animatic = preview with "
+     "shot of the project into one mp4 (the episode cut), with the approved sound mixed in (the result lists cues still "
+     "silent). mode final = approved pixels, animatic = preview with "
      "mannequin stand-ins. Waits up to wait_s seconds (default 20, max 90); if still running, call again with export_id.",
      {"shot_id": SHOT, "project_id": STR("Export all shots of this project as one mp4"),
       "format": STR(enum=["mp4", "png"]), "mode": STR(enum=["final", "animatic"]), "wait_s": NUM(),

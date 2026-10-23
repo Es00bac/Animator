@@ -15,7 +15,7 @@ import copy
 from . import model
 from .store import new_id
 
-SCENE_FIELDS = ("cast", "objects", "lights", "environment_id")
+SCENE_FIELDS = ("cast", "objects", "lights", "environment_id", "audio")
 
 
 def new_scene(project: dict, name: str, duration: int) -> dict:
@@ -24,7 +24,7 @@ def new_scene(project: dict, name: str, duration: int) -> dict:
     return {"id": new_id("scn"), "project_id": project["id"], "name": name.strip() or "Scene",
             "duration": int(duration), "fps": project.get("fps", 24), "width": project.get("width", 1920),
             "height": project.get("height", 1080), "environment_id": None, "cast": [], "objects": [], "lights": [],
-            "cameras": [cam], "cuts": [{"camera_id": cam["id"], "start": 0, "end": int(duration)}]}
+            "audio": [], "cameras": [cam], "cuts": [{"camera_id": cam["id"], "start": 0, "end": int(duration)}]}
 
 
 def _shift_keys(keys, d):
@@ -43,6 +43,16 @@ def _shift_lights(lights, d):
         if L.get("keys"):
             L["keys"] = _shift_keys(L["keys"], d)
         out.append(L)
+    return out
+
+
+def _shift_cues(cues, d):
+    """Sound cues moved by d frames: a scene's cues are in scene frames, a linked shot sees them in its own."""
+    out = []
+    for c in cues or []:
+        c = dict(c)
+        c["start"] = c["start"] + d
+        out.append(c)
     return out
 
 
@@ -69,6 +79,7 @@ def resolve(store, shot: dict | None) -> dict | None:
         out["cast"].append(m)
     out["objects"] = copy.deepcopy(sc.get("objects") or [])
     out["lights"] = _shift_lights(copy.deepcopy(sc.get("lights") or []), -start)
+    out["audio"] = _shift_cues(copy.deepcopy(sc.get("audio") or []), -start)  # every cue, even before or after this shot
     out["environment_id"] = sc.get("environment_id")
     cam = next((c for c in sc.get("cameras") or [] if c["id"] == ln.get("camera_id")), None)
     if cam:
@@ -99,6 +110,8 @@ def split(store, view: dict) -> dict:
     sc["cast"] = cast
     sc["objects"] = copy.deepcopy(view.get("objects") or [])
     sc["lights"] = _shift_lights(copy.deepcopy(view.get("lights") or []), start)
+    if "audio" in view:  # a view built without sound must not wipe the scene's
+        sc["audio"] = _shift_cues(copy.deepcopy(view["audio"]), start)
     sc["environment_id"] = view.get("environment_id")
     if view.get("camera3d"):
         for c in sc.get("cameras") or []:

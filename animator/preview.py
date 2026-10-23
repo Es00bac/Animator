@@ -65,11 +65,12 @@ class Previews:
 
     # Previews -----------------------------------------------------------------------------------------
     def signature(self, shot: dict) -> str:
-        from . import scenes
+        from . import audio, scenes
         shot = scenes.resolve(self.store, shot)
         drawings = sorted(f"{d['id']}:{d.get('blob')}:{d.get('placement')}"
                           for d in self.store.list("drawings", shot_id=shot["id"]))
-        raw = json.dumps(shot, sort_keys=True, default=str) + "|".join(drawings)
+        # previews are pictures: of the sound only the mouths that move on stand-in mannequins matter
+        raw = json.dumps({**shot, **audio.picture_signature(shot)}, sort_keys=True, default=str) + "|".join(drawings)
         return hashlib.sha1(raw.encode()).hexdigest()[:16]
 
     def get(self, shot_id: str, kind: str = "final") -> dict:

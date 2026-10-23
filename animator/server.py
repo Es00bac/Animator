@@ -19,7 +19,7 @@ from urllib.parse import unquote, parse_qs, urlparse
 from . import config, rig, scenes
 from .events import EventBus
 from .jobs import JobEngine
-from .store import Store, new_id
+from .store import CONTENT_TYPES, Store, new_id
 from .studio import NeedsReason, Studio, StudioError
 
 ROUTES = []
@@ -363,7 +363,7 @@ def _plates(s, a, q, b, by):
 
 @route("GET", "/api/jobs")
 def _jobs(s, a, q, b, by):
-    return s.list_jobs(q.get("status"), q.get("shot"), _int(q, "limit", 300))
+    return s.list_jobs(q.get("status"), q.get("shot"), _int(q, "limit", 300), q.get("type"))
 
 
 @route("GET", "/api/jobs/{id}")
@@ -392,6 +392,75 @@ def _job_action(s, a, q, b, by):
 @route("GET", "/api/review")
 def _review(s, a, q, b, by):
     return s.list_jobs("review", q.get("shot"))
+
+
+# Sound (docs/design.md "Audio") ---------------------------------------------------------------------
+@route("GET", "/api/audio/quota")
+def _audio_quota(s, a, q, b, by):
+    return s.audio_quota(q.get("live") != "0")  # live=0: the studio's own count only, no call to ElevenLabs
+
+
+@route("GET", "/api/voices")
+def _voices(s, a, q, b, by):
+    return s.list_voices(q.get("search"), q.get("category"), _int(q, "limit", 25), q.get("page_token"))
+
+
+@route("POST", "/api/voices/design")
+def _voice_design(s, a, q, b, by):
+    return s.design_voice(b.get("description", ""), b.get("text"), b.get("asset_id"), by)
+
+
+@route("GET", "/api/voices/designs")
+def _voice_designs(s, a, q, b, by):
+    return s.voice_designs(q.get("asset"))
+
+
+@route("GET", "/api/voices/designs/{id}")
+def _voice_design_get(s, a, q, b, by):
+    return s.voice_design(a["id"])
+
+
+@route("POST", "/api/assets/{id}/voice")
+def _asset_voice(s, a, q, b, by):
+    return s.assign_voice(a["id"], b.get("voice_id"), b.get("design_id"), int(b.get("index") or 0), b.get("name"),
+                          b.get("description"), b.get("settings"), b.get("model"), by)
+
+
+@route("DELETE", "/api/assets/{id}/voice")
+def _asset_voice_clear(s, a, q, b, by):
+    return s.clear_voice(a["id"], by)
+
+
+@route("GET", "/api/shots/{id}/audio")
+def _audio(s, a, q, b, by):
+    return s.audio_view(a["id"])
+
+
+@route("POST", "/api/shots/{id}/audio")
+def _cue_new(s, a, q, b, by):
+    return s.add_cue(a["id"], b.get("kind", ""), b.get("text", ""), b.get("start") or 0, b.get("cast_id"),
+                     b.get("direction", ""), b.get("length"), b.get("volume_db"), b.get("fade_in") or 0,
+                     b.get("fade_out") or 0, b.get("loop"), by)
+
+
+@route("PATCH", "/api/shots/{id}/audio/{cid}")
+def _cue_patch(s, a, q, b, by):
+    return s.update_cue(a["id"], a["cid"], b, by)
+
+
+@route("DELETE", "/api/shots/{id}/audio/{cid}")
+def _cue_del(s, a, q, b, by):
+    return s.delete_cue(a["id"], a["cid"], by)
+
+
+@route("POST", "/api/shots/{id}/audio/{cid}/take")
+def _cue_take(s, a, q, b, by):
+    return s.queue_take(a["id"], a["cid"], int(b.get("count") or 1), b.get("note", ""), by)
+
+
+@route("POST", "/api/shots/{id}/audio/{cid}/use")
+def _cue_use(s, a, q, b, by):
+    return s.use_take(a["id"], a["cid"], b.get("job_id", ""), by)
 
 
 # Notes and agents -------------------------------------------------------------------------------
@@ -637,6 +706,11 @@ def _export(s, a, q, b, by):
     name = f"{re.sub(r'[^A-Za-z0-9_-]+', '_', shot['name'])}_{task}.{'mp4' if fmt == 'mp4' else 'zip'}"
     out = s.store.root / "exports" / name
     s.exports[task] = {"id": task, "shot_id": shot["id"], "status": "running", "progress": 0, "file": name}
+    if fmt == "mp4":  # which sound goes in, and which cues are silent for want of an approved take
+        from . import audio as sound
+        report = sound.export_report(s.store, [(shot, 0.0)], int(shot["duration"]) / float(shot.get("fps") or 24))
+        if report:
+            s.exports[task]["audio"] = report
 
     def run():
         try:
@@ -666,6 +740,16 @@ def _export_project(s, a, q, b, by):
     name = f"{re.sub(r'[^A-Za-z0-9_-]+', '_', project['name'])}_{task}.mp4"
     out = s.store.root / "exports" / name
     s.exports[task] = {"id": task, "project_id": project["id"], "status": "running", "progress": 0, "file": name}
+    from . import audio as sound
+    placed, at = [], 0.0
+    for sid in project["shots"]:
+        sh = scenes.resolve(s.store, s.store.get("shots", sid))
+        if sh and int(sh.get("duration") or 0) > 0:
+            placed.append((sh, at))
+            at += int(sh["duration"]) / float(sh.get("fps") or 24)
+    report = sound.export_report(s.store, placed, at)
+    if report:
+        s.exports[task]["audio"] = report
 
     def run():
         try:
@@ -723,12 +807,13 @@ def _blob_upload(s, a, q, b, by):
     raise StudioError("send raw PNG bytes with Content-Type: image/png")
 
 
-# The person's edits of a shot's content (cast, poses, cameras, set, layers) need a reason (X-Animator-Why); requests for
-# drawings, plates and exports carry their own direction text and need none.
+# The person's edits of a shot's content (cast, poses, cameras, set, layers, sound cues) need a reason (X-Animator-Why);
+# requests for drawings, plates, takes and exports carry their own direction text and need none.
 EDIT_SUFFIX = re.compile(r"^/api/shots/[^/]+(/cast(/[^/]+(/keys(/[^/]+)?|/preset|/walk|/jump|/part-layer|/reach"
                          r"|/look|/sit|/plant)?)?"
                          r"|/(camera3d|camera)/keys(/[^/]+)?|/(?:[^/]+)/keys/[^/]+|/objects(/[^/]+(/fit)?)?"
-                         r"|/layers(/[^/]+(/keys(/[^/]+/[^/]+)?|/clear)?)?|/depth-order|/lights|/stage-plan|/plan-camera)?$")
+                         r"|/layers(/[^/]+(/keys(/[^/]+/[^/]+)?|/clear)?)?|/depth-order|/lights|/stage-plan|/plan-camera"
+                         r"|/audio(/[^/]+)?)?$")
 
 
 def is_edit(method: str, path: str) -> bool:
@@ -790,7 +875,8 @@ class Handler(BaseHTTPRequestHandler):
             if method == "GET" and path == "/api/events":
                 return self._sse(int(q.get("since", self.studio.bus.seq)))
             if method == "GET" and path.startswith("/blobs/"):
-                return self._file(self.studio.store.blob_path(path[7:].removesuffix(".png")), immutable=True)
+                digest, _dot, ext = path[7:].partition(".")  # <hash>.png for images, <hash>.mp3 / .wav for audio takes
+                return self._file(self.studio.store.blob_path(digest, ext or "png"), immutable=True)
             if method == "GET" and path.startswith("/previews/"):
                 name = path[10:]
                 if "/" in name or name.startswith("."):
@@ -835,9 +921,19 @@ class Handler(BaseHTTPRequestHandler):
     def _file(self, path: Path, immutable: bool = False):
         if not path.exists():
             return self._json(404, {"error": "not found"})
-        ctype = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
+        ctype = CONTENT_TYPES.get(path.suffix[1:]) or mimetypes.guess_type(str(path))[0] or "application/octet-stream"
         extra = {"Cache-Control": "public, max-age=31536000, immutable"} if immutable else {}
-        self._send(200, path.read_bytes(), ctype, extra)
+        extra["Accept-Ranges"] = "bytes"
+        data = path.read_bytes()
+        span = re.match(r"^bytes=(\d*)-(\d*)$", self.headers.get("Range") or "")  # players seek in audio and video
+        if span and (span.group(1) or span.group(2)):
+            size = len(data)
+            first = int(span.group(1)) if span.group(1) else max(0, size - int(span.group(2)))
+            last = min(size - 1, int(span.group(2))) if span.group(1) and span.group(2) else size - 1
+            if first > last:
+                return self._send(416, b"", ctype, {"Content-Range": f"bytes */{size}"})
+            return self._send(206, data[first:last + 1], ctype, {**extra, "Content-Range": f"bytes {first}-{last}/{size}"})
+        self._send(200, data, ctype, extra)
 
     def _static(self, path: str):
         rel = path.lstrip("/") or "index.html"

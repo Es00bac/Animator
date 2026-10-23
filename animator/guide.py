@@ -451,8 +451,15 @@ def render_pose_guide(shot: dict, f: float, size=(1536, 1024), cast_ids=None, on
     for of in onion or ():
         if of != f:
             figures += [guide_mesh.Figure(c, of, cam, "onion") for c in chosen]
-    figures += [guide_mesh.Figure(c, f, cam) for c in chosen]
+    figures += [guide_mesh.Figure(c, f, cam, mouth=_mouth(shot, c, f)) for c in chosen]
     return _render(shot, f, size, figures, floor=True, blocks=True, cam=cam, occlude=occlude)
+
+
+def _mouth(shot: dict, member: dict, f: float):
+    """The lip-sync mouth shape of a cast member at frame f (animator/lipsync.py), None when no line of theirs sounds."""
+    from . import audio
+
+    return audio.mouth_at(shot, member.get("id"), f)
 
 
 LABEL_JOINTS = (("l_hand", "LEFT HAND", (40, 100, 215)), ("r_hand", "RIGHT HAND", (215, 55, 45)),
@@ -625,7 +632,7 @@ def render_pose_side(shot: dict, f: float, member: dict, size=(768, 768), turn: 
     el = math.radians(elevation)  # looking down on the figure from this many degrees above
     pos = [cx - math.sin(yaw) * dist * math.cos(el), cy + 0.08 * h + dist * math.sin(el), cz - math.cos(yaw) * dist * math.cos(el)]
     cam = _Cam({"pos": pos, "target": [cx, cy, cz], "fov": fov, "roll": 0.0}, int(size[0]), int(size[1]))
-    figures = [guide_mesh.Figure(member, f, cam)]
+    figures = [guide_mesh.Figure(member, f, cam, mouth=_mouth(shot, member, f))]
     return _render(shot, f, size, figures, floor=True, blocks=False, cam=cam, occlude=False)
 
 
@@ -670,7 +677,7 @@ def render_mannequins(shot: dict, f: float, size=(1536, 1024), cast_ids=None, wi
     the parts behind them (what the pose guide shows), without drawing the blocks."""
     chosen, _ = _cast(shot, cast_ids)
     cam = _camera(shot, f, size, window)
-    figures = [guide_mesh.Figure(c, f, cam, part=part) for c in chosen]
+    figures = [guide_mesh.Figure(c, f, cam, part=part, mouth=_mouth(shot, c, f)) for c in chosen]
     return _render(shot, f, size, figures, floor=False, blocks=occlude, transparent=True, cam=cam)
 
 

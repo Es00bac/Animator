@@ -68,5 +68,16 @@ workspace they came from.
   parts directly for small motions, and only frames that need real drawing are generated. Split head layers (done)
   generalize to any part.
 
+## Phase 7 — Sound
+- **Backend built** (docs/design.md "Audio"): ElevenLabs character voices, dialogue, sound effects, music and ambience as
+  text cues on the shot or scene timeline that become takes, reviewed like drawings; lip sync from each dialogue take (the
+  mannequin's mouth and the drawing prompts follow it); the approved sound mixed into shot and project exports; HTTP routes,
+  events, MCP tools and a short section in the director's guide.
+- **Interface to build**: a sound lane on the timeline (cue blocks with waveforms, drag to retime, take status, stale marks), voice
+  casting in the Character workspace (search the account's voices, design from a description and audition the previews), take
+  review with playback and A/B against the other takes, the mouth shapes shown on the mannequin as the playhead moves, audio
+  playback in the composite player, and the sound settings and allowance in Settings.
+- Later: sung lines with music, voice cloning from a recording, pronunciation dictionaries, ducking music under dialogue.
+
 ## Order
-Phase 1 first (it changes how we work every day), then 2 and 3 (direct manipulation, scenes and cameras), 4 (character + environment workspaces first), 5, 6.
+Phase 1 first (it changes how we work every day), then 2 and 3 (direct manipulation, scenes and cameras), 4 (character + environment workspaces first), 5, 6, and 7's interface (its backend is done).

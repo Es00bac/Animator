@@ -61,6 +61,11 @@ def cmd_status(api, a):
     print(f"Animator studio at {api.base}")
     print(f"Queue: {'PAUSED' if s['queue_paused'] else 'running'}; {', '.join(words) or 'nothing queued'}")
     print("Review policy: " + " ".join(f"{k}={v}" for k, v in s["review_policy"].items()))
+    a = o.get("audio")
+    if a:
+        u = a["usage"]
+        print(f"Sound: {'on' if a['enabled'] else 'OFF'}, {a['workers']} workers on {a['host']}; this month "
+              f"{u['chars']:,} characters spent" + (f" of {u['cap']:,}" if u["cap"] else ""))
     print("Library: " + (", ".join(f"{n} {k}" for k, n in o["library"].items() if n) or "empty"))
     print("Projects: " + (", ".join(f"{p['name']} ({len(p['shots'])} shots)" for p in o["projects"]) or "none"))
     print(f"Open notes: {o['open_notes']}")

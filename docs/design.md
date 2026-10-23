@@ -11,8 +11,8 @@ references, so characters, clothes, props and places stay consistent across fram
  person ──chat──► director (Claude Code / Codex, via MCP tools) ──┐
    │                                                              ▼
    └──browser UI◄──SSE events──  studio server (Python, localhost) ──► job engine ──► Codex image workers
-                                   │ SQLite docs + content-addressed PNG blobs
-                                   └ guide renderer · compositor · ffmpeg export
+                                   │ SQLite docs + content-addressed PNG / mp3 / wav blobs      └────► audio workers ─ssh─► ElevenLabs
+                                   └ guide renderer · compositor · ffmpeg export (picture + mixed sound)
 ```
 
 ## Production model
@@ -26,7 +26,9 @@ references, so characters, clothes, props and places stay consistent across fram
 | **Cast member** | An asset placed in a shot, with mannequin pose keys and its own cel layer. |
 | **Layer** | `background`, `cel` (generated drawings of one cast member), `vector` (shapes and effects), `image` (a still), `guide`. Each has opacity, blend, parallax, cadence (`step`: ones/twos/threes), keyframed transform, effects and optional cycle. |
 | **Drawing** | A generated image at one frame of one cel layer. `origin` is `key` or `inbetween`. |
-| **Job** | A frozen generation request: prompt + numbered images (references, pose guide, endpoints). Status: waiting → queued → running → review → approved / rejected / failed / cancelled. |
+| **Job** | A frozen generation request: prompt + numbered images (references, pose guide, endpoints). Status: waiting → queued → running → review → approved / rejected / failed / cancelled. A job of type `audio` is a *take* of a sound cue. |
+| **Cue** | One sound written as text on a shot's (or scene's) timeline: `dialog`, `sfx`, `music` or `ambience`; made into audio by takes ("Audio"). |
+| **Voice** | `asset.voice` of a character: an ElevenLabs voice with its settings; composites and variants speak with their parent's. |
 | **Note** | A review annotation pinned to a shot, frame (or range, `frame`…`frame_end`, with the `primary` frame it is mainly about), layer and optional point; verdict good / fix / idea / question; for a range an `intent` (conform / replace / add / retime / other); replies; open/resolved. |
 
 ## Animation method
@@ -452,6 +454,108 @@ image), the backdrop, the style sample and a split cel's other part. Extra viewp
 attachment slot; whether more views help or crowd the model is to be measured on real frames (draw the same frames
 with and without them and compare). Before 2026-10-22 the cap was 10 and the light study, side
 view and backdrop were dropped from most in-betweens.
+
+## Audio (`audio.py`, `lipsync.py`, `elevenlabs.py`, `audio_worker.py`, `studio_audio.py`)
+Sound is made like drawings: written as text, made by a service, reviewed by the person, and then it is a source of truth
+that the export mixes. Characters get voices, shots get cues, cues become takes.
+
+### Model
+- **Cue**, in `shot.audio` (or `scene.audio` for a shot cut from a scene: `audio` is in `scenes.SCENE_FIELDS`, so every camera
+  shot of a scene shares its sound; cue frames are scene frames and `scenes.resolve` shifts `start` by `-start` of the shot like
+  pose keys, `split` shifts it back, and a cue may start before or after the shot it is seen from):
+  `{id, kind: dialog|sfx|music|ambience, start (frame), text (the line, the effect, the music prompt), cast_id (the speaker),
+  direction (delivery: short phrases such as "whispering, urgent"; for sfx and music it is added to the prompt), length (frames:
+  what sfx and music are asked for, where a loop ends, else the take's own), volume_db, fade_in, fade_out (frames), loop, take,
+  takes: [job ids], lipsync, history}`. Defaults:
+  dialog 0 dB; sfx −3; music −14; ambience −16 and looped; music, ambience and loops default to the rest of the scene.
+- **Take** = a job of type `audio` (`review_class "audio"`; the policy defaults to `human`: the person listens, a director
+  cannot). `frozen` is what ElevenLabs is asked: `{kind, api: speech|sound|music, text, voice, model, voice_settings | seconds,
+  loop | length_ms, instrumental, format, chars, fps, cue: {text, direction, length}}`. `result.audio` is `{blob, ext, seconds,
+  channels, alignment, lipsync}`. Approving stores it on the cue: `cue.take = {job, blob, ext, seconds, channels, alignment, text,
+  direction, length, voice_id, model, by, ts}` and `cue.lipsync`; the take it replaces goes to `cue.history` and can come back
+  (`use_take`). A take is *stale* when the cue's words changed since it was made. Rejected takes never become the cue's take.
+- **Voice**, `asset.voice = {voice_id, name, model, settings: {stability, similarity_boost, style, speed}, description}`. Empty
+  `model` means the studio's `tts_model` (default `eleven_v3`). Eleven v3 reads `stability` as one of three presets (0 creative,
+  0.5 natural, 1 robust), so other values snap to the nearest; it also reads audio tags, so a dialogue cue's `direction` is sent as
+  `[whispering] [urgent] text` (models before v3 get the plain text). A designed voice comes as three previews
+  (`voice_designs` collection, each an audio blob to audition); keeping one creates it in the account (one voice slot).
+  `Studio.voice_of` finds a character's voice, else its parents' (composites and variants speak with their character's).
+- **Blobs**: audio keeps its real extension, content-addressed: `/blobs/<sha256>.mp3` or `.wav` (`audio/mpeg`, `audio/wav`,
+  `Range` requests answered, immutable); images are `.png` as before. `Store.put_audio` sniffs the bytes.
+- **Settings** (the person's, like the others): `audio_enabled`, `audio_workers` (parallel requests, default 2), `elevenlabs_host`
+  (default `qinda`; `local` = this machine), `elevenlabs_keyfile`, `elevenlabs_url`, `tts_model`, `sfx_model`, `music_model`
+  (empty = ElevenLabs' default), `audio_format` (`mp3_44100_128` or a `wav_*`; music is always mp3), `elevenlabs_month_chars`,
+  and `review_policy.audio`. `queue_paused` holds takes too: they are prepared and wait, nothing reaches ElevenLabs.
+
+### ElevenLabs through a proxy on the key's host (`elevenlabs.py`)
+The API key exists only on the desktop host (`~/Adulting/api-keys.env`, a line `export ELEVENLABS_API_KEY=...`); the studio never
+reads it. Every request is made on `elevenlabs_host` by `ssh -T -o BatchMode=yes <host> python3 -` (the `ssh_command` setting
+applies): its stdin is `PROXY_SCRIPT`, a fixed text, followed by one line that calls it with the request as base64 JSON (method,
+URL, headers, body, timeout and the key file's path: nothing secret). The script takes the last exact `ELEVENLABS_API_KEY=`
+assignment of the key file, calls the API with urllib (redirects are not followed, so the key goes nowhere else) and writes one
+JSON line `{status, type, headers, length}` and then the body. The key is in no argv, request, answer, event, log or error message
+(the script removes it from anything it says). `elevenlabs_url` points the proxy at `tests/fake_elevenlabs.py`. Used endpoints:
+text-to-speech with timestamps (`POST /v1/text-to-speech/{voice_id}/with-timestamps`: `audio_base64` and a character `alignment`;
+a model without timestamps falls back to the plain endpoint and the lip sync is estimated from the text), voices
+(`GET /v2/voices`), voice design (`POST /v1/text-to-voice/design`, `POST /v1/text-to-voice`), sound effects
+(`POST /v1/sound-generation`: `duration_seconds` 0.5-30, `loop`), music (`POST /v1/music`: `prompt`, `music_length_ms` 3000-600000,
+`force_instrumental`) and `GET /v1/user/subscription`. Transient failures (429, 5xx, a dropped ssh) are retried twice by the engine.
+Measured 2026-10-22 on the real service: eleven_v3 answers with timestamps (mono mp3, 44.1 kHz) and bills one credit per character
+(the `character-cost` header); a 2 s effect was billed 20 and arrived as 2.000 s of stereo mp3; 10 s of music arrived as 10.03 s
+with no cost header (the account's counter, which lags a call behind, moved by 382).
+
+### Takes in the engine (`jobs.py`)
+Audio jobs run on their own pool (`audio-1` … `audio-N`, kind `audio` in the agents list) next to the Codex image workers: they
+wait for no drawing and hold up none, ignore the production focus, and are promoted (frozen) and started on every tick. Requests
+(`Studio.queue_take`) are refused when sound is off, the cue cannot be made (a line with no speaker or no voice) or the month's
+allowance would be passed. The review policy decides who approves a take like any image (`auto` approves on arrival); redo
+(`job_redraw`, reject with `regenerate`) asks again with a note: for dialogue the note is read as delivery tags (short phrases),
+for effects and music it is added to the prompt. Take jobs publish the usual `job.*` events with `job_type: "audio"`, `cue_id` and,
+once there is audio, `audio_blob`; a cue edit publishes `shot.updated` with `cue_id`; `voice.designed` and `voice.assigned` for voices.
+
+### Allowance
+`elevenlabs_month_chars` (0 = no cap) is the studio's own monthly spending in ElevenLabs characters (credits), counted from the
+month's takes and voice designs (the billed `character-cost` when ElevenLabs says, else an estimate made high: dialogue 1 per
+character (half for flash models), effects 20 per second (100 with no length), music 40 per second, a voice design its text or 100).
+A request that would pass it is refused with a message saying what is spent. `GET /api/audio/quota` also asks ElevenLabs for the
+account's `character_count`, `character_limit`, reset time and voice slots.
+
+### Lip sync (`lipsync.py`)
+A dialogue take's character alignment becomes a mouth shape for every frame of the cue: `rest`, `closed` (M B P), `small` (most
+consonants, small vowels), `wide` (A), `round` (O U W), `teeth` (F V), `ee` (E I). The alignment is loose (ElevenLabs books a pause
+to the characters after it: on the real service "Nice" owned 0.78-1.36 s though it sounded from 1.16 s), so the take's own
+loudness decides where there is sound: `envelope` (ffmpeg, RMS every 10 ms) gives the voiced runs, each word goes to the run
+nearest its alignment time (never to an earlier run than the word before) and shares it with the letters weighted vowel 2,
+labial 1.2, other 1, a small rest between words; characters in [audio tags] are not sounds. A frame takes the letter filling most
+of it, except that M B P or F V filling a third of it win; a frame that is mostly silent is `rest`, a voiced frame no letter reaches
+`small`. Without ffmpeg the alignment's own times are used, without alignment the text is spread over the take. Stored on the cue
+(and on `result.audio`) as `{fps, frames: [shape per frame from cue.start], estimated}`; `lipsync.shape_at` resamples it when the
+frame rate changed. `audio.mouth_at(shot, cast_id, f)` finds the shape at a shot frame. It reaches pictures in two places: the guide
+mannequin's mouth (`guide_mesh._mouth_mask`: the resting line, a pressed line, a small oval, a wide oval, a round O, a slit with a
+row of teeth, a wide grin; study and ghost figures are unchanged) in the pose guide, the stand-ins of the animatic and the
+registration masks (the silhouette does not change); and the prompt of a key or in-between drawing, which says the frame's mouth
+shape (`prompts.cel_drawing(mouth=)`, never for a body-only cel). Previews are signed with the mouths, not the whole sound.
+
+### The mix (`audio.mix_tracks`, `audio.mix_graph`, `compose._add_sound`)
+`compose.export` of a shot (and `export_project` over the joined shots) adds the sound of every cue with an approved take to the
+finished mp4; a shot with none keeps no audio stream. The picture is encoded as before and copied; the sound is one ffmpeg graph:
+each cue is a slice of its shot (a cue that spans a cut is cut into slices that join exactly; in a project each shot's slice sits
+at the shot's start in the cut), looped when `loop` (`-stream_loop`), trimmed (`atrim`) to `min(take, length)` or `length`, a mono
+take sent to both sides at its own level (`pan`; ffmpeg's own upmix would take 3 dB off), faded (`afade` in and out, in frames),
+set to `volume_db`, delayed to its start in samples (`adelay=<n>S`), then all summed with `amix=normalize=0` (levels stay as set),
+padded and cut to the picture's length, limited at 0.95 (`alimiter`, only to stop overlapping cues clipping) and encoded as AAC
+192 kb/s at 48 kHz. The export's status reports `audio: {cues, mixed, silent: [{cue_id, shot_id, why}]}`: cues still without an
+approved take. A PNG sequence has no sound.
+
+### Routes
+`GET /api/audio/quota[?live=0]`; `GET /api/voices?search&category&limit&page_token`; `POST /api/voices/design`
+`{description, text?, asset_id?}`; `GET /api/voices/designs[?asset=]`, `GET /api/voices/designs/{id}`;
+`POST /api/assets/{id}/voice` `{voice_id | design_id + index, name?, description?, settings?, model?}`, `DELETE` the same;
+`GET /api/shots/{id}/audio` (cues with `takes_info`, `end`, `stale`, `label`, speaker and voice, plus `voices` of the cast and the
+`usage`); `POST /api/shots/{id}/audio` `{kind, text, start, cast_id?, direction?, length?, volume_db?, fade_in?, fade_out?, loop?}`;
+`PATCH` / `DELETE /api/shots/{id}/audio/{cue}`; `POST …/{cue}/take` `{count?, note?}`; `POST …/{cue}/use` `{job_id}`; takes are
+approved, rejected, redone, cancelled with the job routes (`/api/jobs/{id}/…`), listed with `GET /api/jobs?type=audio` and
+`/api/review`. The person's edits of cues (add, change, delete) need `X-Animator-Why` like other shot edits; asking for takes does not.
 
 ## API
 `animator/server.py` lists every route; the MCP server wraps the same routes as tools. Mutations
