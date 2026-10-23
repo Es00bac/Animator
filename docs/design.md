@@ -83,7 +83,11 @@ what balance asks in a walk) and a standing foot pivots on its ball rather than 
 confident, happy, march, waddle) are small overrides on the gait (posture, arm swing, bounce, crouch, step length,
 foot lift); bodies whose feet outsize their legs waddle on their own: feet under the hips, the body rocking over them.
 Very short-legged bodies (the duck) still slide a little: a waddle that lifts each foot by rocking the whole body is to
-come. Feet much longer than the legs (penguin, duck) need a
+come. **Turning on the spot** (`turn_keys`, pose_turn) steps around instead of spinning: a step per ~55°, the foot on
+the turning side first, the head leading. **Sitting down and standing up** (`transitions.py`: pose_sit with `start`,
+pose_stand) keep both feet planted and solve the legs every frame: the hips go back first while the trunk hinges forward
+and the arms reach to balance, then the knees fold onto the seat with a small give; rising leans nose over toes, pushes up
+and forward over the feet and straightens last. Feet much longer than the legs (penguin, duck) need a
 flat-footed waddle (roadmap); until then they are only kept out of the floor.
 
 ## Scenes and cameras (`scenes.py`)

@@ -1295,18 +1295,45 @@ class Studio:
         return self.set_pose_key(shot_id, cast_id, f, joints=joints, by=by)
 
     def pose_sit(self, shot_id: str, cast_id: str, f: int, seat: float | None = None, object_id: str | None = None,
-                 forward: float = 0.3, apart: float = 0.09, by: str = "user") -> dict:
+                 forward: float = 0.3, apart: float = 0.09, by: str = "user", start: int | None = None) -> dict:
         """Seat `cast_id` at frame f on the floor (seat 0), at a height, or on a layout block's top: the hips rest on it,
-        both feet are solved flat onto the floor in front."""
+        both feet are solved flat onto the floor in front. With `start`, they sit down over start..f from where they
+        stand (transitions.sit_down_keys: the seat is behind them)."""
         shot = self.shot(shot_id)
         m = self._cast(shot, cast_id)
         if object_id:
             o = self._find(shot["objects"], object_id, "layout block")
             seat = o["pos"][1] + o["size"][1]
+        if start is not None:
+            from . import transitions
+            if int(start) >= int(f):
+                raise StudioError("start must come before the seated frame")
+            return self._replace_keys(shot_id, cast_id, int(start), int(f), lambda keys, body: transitions.sit_down_keys(
+                keys, body, int(start), int(f), seat=float(seat or 0.45), forward=forward), by, "sits down")
         pose = rig.evaluate(m["keys"], f)
         out = rig.sit(pose, m.get("body"), seat=float(seat or 0.0), forward=forward, apart=apart)
         out["joints"].update(rig.flat_feet(out, m.get("body")))
         return self.set_pose_key(shot_id, cast_id, f, joints=out["joints"], root=out["root"], by=by)
+
+    def pose_stand(self, shot_id: str, cast_id: str, start: int, f: int, by: str = "user") -> dict:
+        """Stand up from sitting at `start` to standing over the feet at f (transitions.stand_up_keys)."""
+        from . import transitions
+        if int(start) >= int(f):
+            raise StudioError("start must come before the standing frame")
+        return self._replace_keys(shot_id, cast_id, int(start), int(f), lambda keys, body: transitions.stand_up_keys(
+            keys, body, int(start), int(f)), by, "stands up")
+
+    def _replace_keys(self, shot_id, cast_id, start, end, make, by, what) -> dict:
+        with self.lock:
+            shot = self.shot(shot_id)
+            m = self._cast(shot, cast_id)
+            new = make(m["keys"], m.get("body"))
+            keys = [k for k in m["keys"] if not (start <= k["f"] <= end)]
+            for k in new:
+                keys = timing.upsert_key(keys, k)
+            m["keys"] = keys
+            self._save_shot(shot, by, f"“{m['name']}” {what} from frame {start} to {end}", cast_id=cast_id)
+        return {"keys": len(new)}
 
     def pose_plant(self, shot_id: str, cast_id: str, frames=None, by: str = "user") -> dict:
         """Ground the cast member's keys (all, or `frames`): soles flat, the lowest point on the floor (not through it,

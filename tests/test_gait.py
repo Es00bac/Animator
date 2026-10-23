@@ -93,6 +93,23 @@ class GaitTest(unittest.TestCase):
             self.assertAlmostEqual(end["pos"][0], 0.5, delta=0.02)
             self.assertAlmostEqual(end["pos"][2], -1, delta=0.02)
 
+    def test_sit_down_and_stand_up(self):
+        # Feet planted throughout, the hips coming to rest just above the seat, standing again over the feet.
+        from animator import transitions
+        stand = [{"f": 0, "root": {"pos": [0, 0, 0], "yaw": 90}, "joints": rig.preset("stand")["joints"], "ease": "linear"}]
+        down = transitions.sit_down_keys(stand, BODY, 0, 36, seat=0.45)
+        up = transitions.stand_up_keys(down, BODY, 36, 72)
+        keys = sorted({k["f"]: k for k in down + up}.values(), key=lambda k: k["f"])
+        rows = contacts(keys, BODY)
+        self.assertTrue(all(r["l"][0] and r["r"][0] for r in rows))                     # both feet stay down
+        self.assertGreater(min(min(r["l"][1], r["r"][1]) for r in rows), -0.005)
+        for f in range(73):
+            self.assertEqual(rig.violations(rig.evaluate(keys, f)), [])
+        seated = rig.solve(rig.evaluate(keys, 36), BODY)
+        self.assertAlmostEqual(min(seated["l_hip"]["pos"][1], seated["r_hip"]["pos"][1]), 0.45 + 0.1 * 1.65 / 1.7, delta=0.03)
+        self.assertLess(seated["pelvis"]["pos"][0], -0.2)                                  # the hips went back to the seat
+        self.assertAlmostEqual(keys[-1]["root"]["pos"][1], 0.0, delta=0.01)               # standing again
+
     def test_steps_follow_speed(self):
         slow = gait.plan(0, 96, [0, 0], [3, 0], BODY)
         fast = gait.plan(0, 48, [0, 0], [3, 0], BODY)

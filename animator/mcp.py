@@ -30,7 +30,8 @@ INSTRUCTIONS = (
     "person's plan, but drawings take time, need review and can drift: prefer layer transforms, camera moves, holds and "
     "cycles where they serve the shot, check poses with render_guide before draw_key, and say how many drawings you "
     "will queue. Approved references are the source of truth. "
-    "If job_approve is refused, the review policy reserves approval for the person: leave a note instead.")
+    "If job_approve is refused, the review policy reserves approval for the person: leave a note instead. "
+    "Ids (sht_, cst_, lyr_, ast_, job_) come from shot_get, library_list and jobs_list; frames count from 0.")
 
 
 class ToolError(Exception):
@@ -137,11 +138,13 @@ def ARR(desc="", items=None, **kw): return _t("array", desc, **({"items": items}
 def VEC(desc="", n=3): return ARR(desc, NUM(), minItems=n, maxItems=n)
 
 
-SHOT, CAST, LAYER = STR("Shot id (sht_…)"), STR("Cast member id (cst_…), see shot_get"), STR("Layer id (lyr_…), see shot_get")
-ASSET, JOBID = STR("Asset id (ast_…)"), {"job_id": STR("Job id (job_…)")}
-FRAME = INT("Frame number; 0 is the first frame", minimum=0)
+# Shared parameters say little: the names explain themselves and the manual is paid for on every turn (ids come from
+# shot_get, library_list and jobs_list; frames count from 0).
+SHOT, CAST, LAYER = STR(), STR(), STR()
+ASSET, JOBID = STR(), {"job_id": STR()}
+FRAME = INT(minimum=0)
 EASE = STR("Easing of the segment that STARTS at this key", enum=model.EASES)
-DIRECTION = STR("Extra art direction for the image worker, e.g. 'low angle, rim light from the left'")
+DIRECTION = STR("Extra art direction for the image worker")
 NOTE = STR("Your reasoning or corrections in plain words; shown to the person and fed to any redraw")
 WIDTH = INT("Max pixel width of the picture (default 1024; smaller saves tokens)", minimum=128, maximum=1536)
 VIEWS = "; ".join(f"{k}: {', '.join(model.view_keys(k))}" for k in model.KINDS)
@@ -345,14 +348,11 @@ tool("library_list", "List library assets (digest): kind, name, description, tag
      http=("GET", "/api/assets"), post=lambda r, a: [_asset(x) for x in r])
 tool("library_get", "One asset in full: description, body, parents, every view with its approved image (blob: look at it with "
      "view_image) and history.", {"asset_id": ASSET}, http=("GET", "/api/assets/{asset_id}"))
-tool("library_create", "Add a library item. Conventions: character = the BASE body in plain neutral gray underwear (no "
-     "clothes, shoes or accessories) so any outfit can be added later, unless base='dressed': then the sheet shows the "
-     "character exactly as described, costume included (for androids, creatures and one-costume characters); "
-     "outfit = garments only on a ghost mannequin; "
-     "accessory/prop/furniture = the object alone; architecture/environment = places, empty of characters; style = an "
-     "art-style sample. `description` is the design brief fed into every prompt for this item: be concrete (age, build, "
-     "face, hair, colors, materials, marks). For 'Bob in uniform A' use create_composite. "
-     "request_sheet=true queues the reference images now (one image per view; the hero view first).",
+tool("library_create", "Add a library item. character = the BASE body in plain gray underwear (so outfits can be added), "
+     "unless base='dressed' (the costume is the character: androids, creatures, one-costume characters); outfit = garments "
+     "on a ghost mannequin; accessory/prop/furniture = the object alone; architecture/environment = places, empty; style = "
+     "an art sample. `description` is the brief in every prompt: concrete (age, build, face, hair, colors, materials, "
+     "marks). 'Bob in uniform A' is create_composite. request_sheet=true queues the views now, hero first.",
      {"kind": STR(enum=[k for k in model.KINDS if k != "composite"]), "name": STR(), "description": STR("The design brief"),
       "body": OBJ(BODY_DOC), "tags": ARR(items=STR()),
       "style_id": STR("Style asset whose sample is a style reference"), "request_sheet": BOOL(),
@@ -554,9 +554,13 @@ tool("pose_reach", "Solve a hand or foot onto a point (or block, or another memb
 tool("pose_look", "Turn the head toward a point, block or another member at frame f.",
      {"shot_id": SHOT, "cast_id": CAST, "f": FRAME, **WHERE}, ["shot_id", "cast_id", "f"],
      http=("POST", "/api/shots/{shot_id}/cast/{cast_id}/look"))
-tool("pose_sit", "Seat a member at frame f on the floor, a height or a block's top; feet planted flat.",
-     {"shot_id": SHOT, "cast_id": CAST, "f": FRAME, "seat": NUM("Seat height m"), "object_id": STR("Block to sit on")},
-     ["shot_id", "cast_id", "f"], http=("POST", "/api/shots/{shot_id}/cast/{cast_id}/sit"))
+tool("pose_sit", "Seat a member at frame f on the floor, a height or a block's top, feet flat; with `start` they sit "
+     "down over start..f from standing (the seat behind them).",
+     {"shot_id": SHOT, "cast_id": CAST, "f": FRAME, "seat": NUM("Seat height m"), "object_id": STR("Block to sit on"),
+      "start": FRAME}, ["shot_id", "cast_id", "f"], http=("POST", "/api/shots/{shot_id}/cast/{cast_id}/sit"))
+tool("pose_stand", "Stand up from sitting at `start` to standing over the feet at f.",
+     {"shot_id": SHOT, "cast_id": CAST, "start": FRAME, "f": FRAME}, ["shot_id", "cast_id", "start", "f"],
+     http=("POST", "/api/shots/{shot_id}/cast/{cast_id}/stand"))
 tool("pose_plant", "Ground a member's keys: soles flat, lowest point on the floor.",
      {"shot_id": SHOT, "cast_id": CAST, "frames": ARR("Key frames (default all)", INT())}, ["shot_id", "cast_id"],
      http=("POST", "/api/shots/{shot_id}/cast/{cast_id}/plant"))
