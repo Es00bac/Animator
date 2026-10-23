@@ -79,12 +79,16 @@ workspace they came from.
 - **Tools explain themselves.** The person is not an animator: every control says in plain words what it does and why
   it matters, with sensible defaults, so nothing needs a manual.
 
-## Phase 7 — Sound (ElevenLabs)
-- Character voices designed from the character's description (Character workspace), dialogue lines from the script as
-  cues with delivery notes, sound effects for visible actions, music beds and ambience; takes reviewed like drawings.
-- Lip sync from the dialogue's timing: mouth shapes per frame reach the guide and the drawing prompts.
-- Mixed into exports; audio rows with waveforms on the timeline; the animatic plays with sound.
-- Requests run on qinda, where the key lives, never on the laptop.
+## Phase 7 — Sound
+- **Backend built** (docs/design.md "Audio"): ElevenLabs character voices, dialogue, sound effects, music and ambience as
+  text cues on the shot or scene timeline that become takes, reviewed like drawings; lip sync from each dialogue take (the
+  mannequin's mouth and the drawing prompts follow it); the approved sound mixed into shot and project exports; HTTP routes,
+  events, MCP tools and a short section in the director's guide.
+- **Interface to build**: a sound lane on the timeline (cue blocks with waveforms, drag to retime, take status, stale marks), voice
+  casting in the Character workspace (search the account's voices, design from a description and audition the previews), take
+  review with playback and A/B against the other takes, the mouth shapes shown on the mannequin as the playhead moves, audio
+  playback in the composite player, and the sound settings and allowance in Settings.
+- Later: sung lines with music, voice cloning from a recording, pronunciation dictionaries, ducking music under dialogue.
 
 ## Phase 8 — Script-driven production
 - A **Script workspace**: write or dictate a screenplay (scenes, action, dialogue, parentheticals); the director breaks
@@ -98,4 +102,4 @@ workspace they came from.
   automatically.
 
 ## Order
-Phase 1 first (it changes how we work every day), then 2 and 3 (direct manipulation, scenes and cameras), 4 (character + environment workspaces first), 5, 6. Phases 7-9 started 2026-10-22 alongside: sound, titles and the desktop app in parallel; the Script workspace next.
+Phase 1 first (it changes how we work every day), then 2 and 3 (direct manipulation, scenes and cameras), 4 (character + environment workspaces first), 5, 6. Phases 7-9 started 2026-10-22 alongside: sound (backend done, interface next), titles and the desktop app; the Script workspace next.

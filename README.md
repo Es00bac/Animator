@@ -44,8 +44,13 @@ live in the browser.
 5. **Review and notes.** New pictures wait in **Review** next to everything the model was given
    (references, guide, end frames), with an A/B flip against the pose guide. Pin notes on the
    frame (*good*, *fix*, *idea*, *question*); the director reads them and redraws.
-6. **Export** an MP4 or a PNG sequence, either as the finished frames or as an animatic in which
-   mannequins stand in for drawings that don't exist yet.
+6. **Sound.** Characters get voices (ElevenLabs), and a shot or scene gets dialogue, effects, music
+   and ambience written as text cues. Each cue becomes takes that wait in Review like drawings (you
+   listen and approve); a dialogue take's lip sync moves the mannequin's mouth and tells the drawing
+   prompts which mouth shape each frame needs.
+7. **Export** an MP4 or a PNG sequence, either as the finished frames or as an animatic in which
+   mannequins stand in for drawings that don't exist yet. MP4 exports carry the approved sound mixed
+   in, per shot or for the whole project.
 
 ## The interface
 
@@ -84,13 +89,17 @@ a screening room playing every shot as it currently stands (previews re-rendered
   limit are closed.
 - Directors run `claude -p` (or `codex exec`) on your subscription. They can use only the studio's
   MCP tools: no shell, no file access, no web.
+- Sound is made by ElevenLabs. Its API key stays on the desktop host (`elevenlabs_host`, default
+  `qinda`; `local` for a machine that has the key itself): every request runs there through a small
+  proxy over ssh, so the key never reaches the studio, its logs or the agents. `elevenlabs_month_chars`
+  caps what the studio may spend a month (0 = no cap); only you change these settings.
 - See [docs/agents.md](docs/agents.md) to direct from Claude Code or Codex in a terminal, and
   [docs/design.md](docs/design.md) for the production model and the compositing math.
 
 ## Data
 
 Everything lives in `~/.local/share/animator/` (or `$ANIMATOR_HOME`): `studio.db` (SQLite
-documents), `blobs/` (immutable, content-addressed PNGs), `exports/`, and `events.jsonl` (the
+documents), `blobs/` (immutable, content-addressed PNGs and mp3/wav takes), `exports/`, and `events.jsonl` (the
 activity log). Start with `--paused` to inspect a studio without starting any queued drawings.
 
 ## Command line
@@ -100,8 +109,9 @@ python3 -m animator serve [--port N] [--data DIR] [--paused]
 python3 -m animator status | assets [kind] | jobs [status]
 python3 -m animator approve JOB | reject JOB [note]
 python3 -m animator export SHOT [--format mp4|png] [--mode final|animatic]
-python3 -m unittest discover -s tests -v      # offline: fake Codex and Claude, no model turns
+python3 -m unittest discover -s tests -v      # offline: fake Codex, Claude and ElevenLabs, no model turns
 ```
 
-Requirements, all from Portage: Python 3 with numpy and Pillow, ffmpeg, the Codex CLI and Claude
-Code. The browser code is plain ES modules with no external libraries.
+Requirements, all from Portage: Python 3 with numpy and Pillow, ffmpeg (with ffprobe), the Codex CLI
+and Claude Code, and ssh to the desktop for sound. The browser code is plain ES modules with no
+external libraries.

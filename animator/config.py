@@ -52,7 +52,22 @@ DEFAULT_SETTINGS = {
         "key": "human",
         "inbetween": "agent",
         "background": "human",
+        "audio": "human",    # voice, effect and music takes (a director cannot hear them: the person approves)
     },
     # Generation canvas. GPT image sizes: 1536x1024, 1024x1024, 1024x1536.
     "gen_size": [1536, 1024],
+    # Sound, made with ElevenLabs (docs/design.md "Audio"). The API key exists only on the desktop host: every request
+    # runs on `elevenlabs_host` ("local" = this machine) through a small proxy that reads the key from
+    # `elevenlabs_keyfile` there, so it never reaches the studio. ANIMATOR_ELEVENLABS_URL points the proxy at
+    # tests/fake_elevenlabs.py.
+    "audio_enabled": True,
+    "audio_workers": 2,             # parallel ElevenLabs requests (takes)
+    "elevenlabs_host": "qinda",
+    "elevenlabs_keyfile": "~/Adulting/api-keys.env",
+    "elevenlabs_url": os.environ.get("ANIMATOR_ELEVENLABS_URL", "https://api.elevenlabs.io"),
+    "elevenlabs_month_chars": 0,    # characters (credits) the studio may spend a month on takes; 0 = no cap
+    "tts_model": "eleven_v3",       # voices speak with this model unless the voice names its own
+    "sfx_model": "",                # empty = ElevenLabs' current default
+    "music_model": "",
+    "audio_format": "mp3_44100_128",  # mp3_* or wav_*: the takes are stored as returned (music is always mp3)
 }

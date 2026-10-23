@@ -3,9 +3,12 @@
 Collections in the store:
   assets    library items (characters, outfits, props, environments, composites ...)
   projects  a film or episode: ordered shots and global look
-  shots     one continuous camera setup: cast, rig keys, cameras, layers, transitions
+  shots     one continuous camera setup: cast, rig keys, cameras, layers, transitions, sound cues (`audio`)
+  scenes    one continuous action filmed by several cameras; its shots share its cast, set, lights and sound
   drawings  one generated image placed on a cel/background layer at one frame
-  jobs      a frozen image-generation request and its outcome
+  jobs      a frozen generation request and its outcome: an image (reference, key, in-between, background, prop) or a
+            take of a sound cue (type "audio", see animator/audio.py)
+  voice_designs  voice previews designed from a description, to audition and keep as a character's voice
   notes     review annotations pinned to a shot, frame, layer or region
   agents    registry of agent sessions (directors and image workers)
   settings  the single "studio" settings document
@@ -140,6 +143,7 @@ def new_shot(project: dict, name: str, action: str = "", duration_frames: int = 
         "camera": {"keys": [{"f": 0, "pan_x": 0, "pan_y": 0, "zoom": 1.0, "rotation": 0, "ease": "ease_in_out"}]},
         "objects": [],     # layout blocks: {id,name,shape:box|cylinder|sphere,pos,size,rot_y,color,asset_id}
         "cast": [],        # {id,asset_id,name,body,keys:[pose keys],layer_id}
+        "audio": [],       # sound cues (animator/audio.py): dialogue, effects, music, ambience at start frames
         "layers": [],      # bottom to top
         "transition_in": {"type": "cut", "frames": 0},
         "transition_out": {"type": "cut", "frames": 0},

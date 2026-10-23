@@ -10,18 +10,12 @@ import threading
 import numpy as np
 from PIL import Image
 
-from . import lights, model, prompts, rig, scenes, timing
+from . import audio, lights, model, prompts, rig, scenes, timing
 from .config import DEFAULT_SETTINGS
+from .errors import Forbidden, NeedsReason, NotFound, StudioError  # noqa: F401 - re-exported for the rest of the studio
 from .events import EventBus
 from .store import Store, new_id, now
-
-
-class StudioError(Exception):
-    status = 400
-
-
-class NotFound(StudioError):
-    status = 404
+from .studio_audio import AudioMixin
 
 
 # What a note on a range of frames asks for.
@@ -34,15 +28,7 @@ NOTE_INTENTS = ("conform", "replace", "add", "retime", "other")
 MAX_IMAGES = 16
 
 
-class NeedsReason(StudioError):
-    status = 428
-
-
-class Forbidden(StudioError):
-    status = 403
-
-
-class Studio:
+class Studio(AudioMixin):
     def __init__(self, store: Store, bus: EventBus):
         self.store = store
         self.bus = bus
@@ -60,6 +46,8 @@ class Studio:
         doc = self.store.get("settings", "studio") or {"id": "studio"}
         merged = dict(DEFAULT_SETTINGS)
         merged.update({k: v for k, v in doc.items() if k not in ("id", "created", "updated")})
+        # review classes added later (audio) show up for studios that stored a policy of their own
+        merged["review_policy"] = {**DEFAULT_SETTINGS["review_policy"], **(merged.get("review_policy") or {})}
         return merged
 
     def update_settings(self, changes: dict, by: str = "user") -> dict:
@@ -69,8 +57,12 @@ class Studio:
             raise StudioError(f"unknown settings: {', '.join(sorted(bad))}")
         if by != "user" and set(changes) & {"review_policy", "image_workers", "codex_model", "codex_effort",
                                            "max_directors", "claude_command", "codex_command", "min_free_memory_mb",
-                                           "worker_recycle_after", "remote_workers", "ssh_command"}:
+                                           "worker_recycle_after", "remote_workers", "ssh_command", "audio_enabled",
+                                           "audio_workers", "elevenlabs_host", "elevenlabs_keyfile", "elevenlabs_url",
+                                           "elevenlabs_month_chars", "tts_model", "sfx_model", "music_model",
+                                           "audio_format"}:
             raise Forbidden("Only the person running the studio can change limits, models and review policy.")
+        self._check_audio_settings(changes)
         with self.lock:
             doc = self.store.get("settings", "studio") or {"id": "studio"}
             doc.update(changes)
@@ -101,11 +93,11 @@ class Studio:
         """The reason the person gave for the request being handled on this thread (X-Animator-Why)."""
         self._why.value = why or ""
 
-    def _save_shot(self, shot: dict, by: str, message: str, **data) -> dict:
+    def _save_shot(self, shot: dict, by: str, message: str, _record: bool = True, **data) -> dict:
         scenes.split(self.store, shot)  # a linked shot's action goes back to its scene
         why = getattr(self._why, "value", "") if by == "user" else ""
         self.bus.publish("shot.updated", message, by, shot_id=shot["id"], **({"why": why} if why else {}), **data)
-        if by == "user":  # the person's own change: the director reads these at the start of its next turn
+        if by == "user" and _record:  # the person's own change: the director reads these at the start of its next turn
             self.store.put("actions", {"id": new_id("act"), "ts": now(), "by": by, "shot_id": shot["id"],
                                        "project_id": shot.get("project_id"), "message": message, "why": why,
                                        **{k: v for k, v in data.items() if k in ("layer_id", "cast_id", "f")}})
@@ -214,12 +206,13 @@ class Studio:
             cam["keys"] = [dict(k) for k in shot["camera3d"]["keys"]]
             sc.update({"cast": [{k: v for k, v in m.items() if k != "layer_id"} for m in shot.get("cast") or []],
                        "objects": shot.get("objects") or [], "lights": shot.get("lights") or [],
+                       "audio": shot.get("audio") or [],
                        "environment_id": shot.get("environment_id"), "fps": shot.get("fps", 24),
                        "width": shot.get("width", 1920), "height": shot.get("height", 1080)})
             self.store.put("scenes", sc)
             shot["cast_layers"] = {m["id"]: m["layer_id"] for m in shot.get("cast") or [] if m.get("layer_id")}
             shot["scene"] = {"id": sc["id"], "camera_id": cam["id"], "start": 0}
-            for k in ("cast", "objects", "lights", "environment_id", "camera3d"):
+            for k in ("cast", "objects", "lights", "environment_id", "camera3d", "audio"):
                 shot.pop(k, None)
             self.store.put("shots", shot)
         self.bus.publish("scene.created", f"“{shot['name']}” is now a scene with one camera", by, scene_id=sc["id"],
@@ -298,7 +291,7 @@ class Studio:
                 if sh is None:
                     sh = model.new_shot(p, f"{sc['name']} · {i + 1} ({cam['name']})", "", c["end"] - c["start"])
                     sh.update({"fps": sc["fps"], "width": sc["width"], "height": sc["height"]})
-                    for k in ("cast", "objects", "camera3d", "environment_id"):
+                    for k in ("cast", "objects", "camera3d", "environment_id", "audio"):
                         sh.pop(k, None)
                     sh["layers"] = [model.new_layer("background", "Background", step=0)]
                     sh["cast_layers"] = {}
@@ -469,12 +462,20 @@ class Studio:
             raise StudioError(str(e)) from None
 
     def update_asset(self, id: str, changes: dict, by: str = "user") -> dict:
-        allowed = {"name", "description", "tags", "style_id", "key_color", "body", "base", "markers", "model", "plan"}
+        allowed = {"name", "description", "tags", "style_id", "key_color", "body", "base", "markers", "model", "plan",
+                   "voice"}
         with self.lock:
             asset = self.asset(id)
             for k, v in changes.items():
                 if k not in allowed:
                     raise StudioError(f"cannot change {k}")
+                if k == "voice":
+                    if asset["kind"] not in ("character", "composite"):
+                        raise StudioError("only characters speak")
+                    if v is None:  # null takes the voice away
+                        asset.pop("voice", None)
+                        continue
+                    v = self._check_voice(v)
                 if k == "markers":
                     v = self._check_markers(v)
                 if k == "plan":
@@ -1708,6 +1709,8 @@ class Studio:
     def redraw(self, job_id: str, note: str, by: str = "user") -> dict:
         """Queue a new attempt of a job with correction notes."""
         old = self._get("jobs", job_id)
+        if old["type"] == "audio":
+            return self._redo_take(old, note, by)
         request = dict(old.get("request") or {})
         request["note"] = note
         fields = {k: old.get(k) for k in ("shot_id", "layer_id", "drawing_id", "asset_id", "view", "frame", "object_id")}
@@ -1732,13 +1735,15 @@ class Studio:
                 if d["status"] != "approved":
                     d["status"] = "waiting"
                 self.store.put("drawings", d)
-        self.bus.publish("job.created", f"Queued: {title}", by, job_id=job["id"], shot_id=job.get("shot_id"))
+        self.bus.publish("job.created", f"Queued: {title}", by, job_id=job["id"], shot_id=job.get("shot_id"),
+                         job_type=type, cue_id=job.get("cue_id"))
         if self.engine:
             self.engine.wake()
         return job
 
-    def list_jobs(self, status: str | None = None, shot_id: str | None = None, limit: int = 300) -> list:
-        jobs = self.store.list("jobs", shot_id=shot_id)
+    def list_jobs(self, status: str | None = None, shot_id: str | None = None, limit: int = 300,
+                  type: str | None = None) -> list:
+        jobs = self.store.list("jobs", shot_id=shot_id, type=type)
         if status:
             wanted = set(status.split(","))
             jobs = [j for j in jobs if j["status"] in wanted]
@@ -1790,7 +1795,9 @@ class Studio:
                 d["status"] = status
                 self.store.put("drawings", d)
         self.bus.publish(f"job.{status}", message or f"{job.get('title')}: {status}", by, job_id=job["id"],
-                         shot_id=job.get("shot_id"), blob=(job.get("result") or {}).get("blob"))
+                         shot_id=job.get("shot_id"), blob=(job.get("result") or {}).get("blob"), job_type=job["type"],
+                         **({"cue_id": job.get("cue_id"), "audio_blob": ((job.get("result") or {}).get("audio") or {})
+                             .get("blob")} if job["type"] == "audio" else {}))
         return job
 
     def can_review(self, job: dict, by: str) -> bool:
@@ -1807,6 +1814,10 @@ class Studio:
             if not self.can_review(job, by):
                 raise Forbidden("The studio's review policy reserves this approval for the person. Leave a note "
                                 "with your assessment instead.")
+            if job["type"] == "audio":  # a take: it becomes the sound of its cue
+                job["review"] = {"by": by, "verdict": "approved", "note": note, "ts": now()}
+                self._approve_take(job, by)
+                return self.set_job(job, "approved", by, f"Approved: {job['title']}" + (f" — {note}" if note else ""))
             blob = job["result"]["blob"]
             job["review"] = {"by": by, "verdict": "approved", "note": note, "ts": now()}
             if job["type"] == "reference_view":
@@ -1909,6 +1920,8 @@ class Studio:
 
     # Freezing a job: decide exactly which images and words go to the model --------------------------
     def freeze(self, job: dict) -> dict:
+        if job["type"] == "audio":
+            return self.freeze_audio(job)
         s = self.settings()
         size = tuple(s["gen_size"])
         images = []
@@ -2046,7 +2059,8 @@ class Studio:
                                          t=t, project=project, style=style, direction=job["request"].get("direction", ""),
                                          note=job["request"].get("note", ""), size=size, part=layer.get("part"),
                                          limbs=rig.describe_limbs(pose, member.get("body"), rig.camera_at(shot, f)),
-                                         lighting=lights.describe(shot, member, f))
+                                         lighting=lights.describe(shot, member, f),
+                                         mouth="" if layer.get("part") == "body" else audio.mouth_phrase(shot, member["id"], f))
             frozen = {"prompt": prompt, "images": images, "size": list(size), "cutout": True,
                       "key_color": subject.get("key_color", "#00ff00"), "fit": "contain", "guide": gblob,
                       "placement": window}
@@ -2315,6 +2329,7 @@ class Studio:
         counts = self.store.count_by("jobs", "status")
         return {
             "settings": self.settings(),
+            "audio": self.audio_status(),
             "projects": [{"id": p["id"], "name": p["name"], "shots": p["shots"]} for p in self.list_projects()],
             "library": {k: len(self.store.list("assets", kind=k)) for k in model.KINDS},
             "jobs": counts,
@@ -2344,5 +2359,6 @@ class Studio:
             "camera3d_keys": [k["f"] for k in shot["camera3d"]["keys"]],
             "camera_keys": [k["f"] for k in shot["camera"]["keys"]],
             "objects": [{"id": o["id"], "name": o["name"], "shape": o["shape"]} for o in shot["objects"]],
+            "audio": self.audio_summary(shot),
             "open_notes": len([n for n in self.list_notes(shot_id) if n["status"] == "open"]),
         }

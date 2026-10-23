@@ -107,7 +107,7 @@ message (the studio's own state is unaffected).
 
 ## Tools
 
-82 tools; names are grouped by prefix, and each description teaches its conventions (rig angles, cheap motion before
+91 tools; names are grouped by prefix, and each description teaches its conventions (rig angles, cheap motion before
 drawn motion, "always `render_guide` before drawing", "references must be approved before use", review policy).
 
 | Group | Tools |
@@ -120,12 +120,27 @@ drawn motion, "always `render_guide` before drawing", "references must be approv
 | Layers | `layer_add`, `layer_update`, `layer_reregister`, `layer_delete`, `layer_key`, `layer_key_delete` |
 | Drawing | `draw_key`, `plan_inbetweens`, `fill_motion`, `clear_drawings`, `part_layer`, `depth_order`, `paint_background`, `paint_plates`, `draw_prop` |
 | Jobs, review | `jobs_list`, `job_get`, `review_queue`, `job_approve`, `job_reject`, `job_redraw`, `job_cancel`, `job_retry`, `job_bump` |
+| Sound | `voices_list`, `voice_design`, `voice_save`, `audio_cue_add`, `audio_cue_update`, `audio_cue_delete`, `audio_take`, `audio_list`, `audio_quota` |
 | Notes | `notes_list`, `note_add`, `note_reply`, `note_resolve` |
 | Seeing, output | `shot_qa`, `render_guide`, `render_frame`, `view_image` (PNG as MCP image content, at most 1024 px wide), `export_shot` |
 
 List results are digests (jobs and assets without prompts or history) and failures come back as `isError` results with the
 studio's own message. Agents cannot delete library items or shots or change settings; the review policy decides whether an
-agent may approve an image (`review_queue` shows `you_may_approve`); when it may not, the agent leaves a note instead.
+agent may approve an image or a take (`review_queue` shows `you_may_approve`); when it may not, the agent leaves a note
+instead.
+
+### Sound
+
+The director makes sound from text (docs/design.md "Audio"): `voices_list` / `voice_design` / `voice_save` cast a voice for
+each speaking character, `audio_cue_add` writes dialogue, effects, music and ambience on the timeline, `audio_take` asks
+ElevenLabs for takes, which wait in the review queue (class `audio`, default policy: the person) like drawings, and
+`audio_list` shows a shot's cues with their takes. Takes are heard, not seen: an agent cannot judge them and should leave
+that to the person, who plays them in the interface. Approved takes are mixed into `export_shot`. `audio_quota` shows what
+the studio has spent of the person's monthly allowance. The ElevenLabs key never reaches the studio or the agents: it lives
+in a file on the desktop host (`qinda`) and every request is made there through a small proxy, so there is nothing to
+configure for the agents. Only the person changes the settings behind it (`elevenlabs_host`, `elevenlabs_keyfile`,
+`elevenlabs_url`, `tts_model`, `sfx_model`, `music_model`, `audio_format`, `audio_workers`, `audio_enabled`,
+`elevenlabs_month_chars`, and the review policy of `audio`).
 
 ## Command line
 

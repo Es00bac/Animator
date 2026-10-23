@@ -843,10 +843,35 @@ def _export_png(store, shot, tmp: Path, mode, progress, workers, rig=0.0):
         zf.writestr("timing.json", json.dumps(meta, indent=2), compress_type=zipfile.ZIP_DEFLATED)
 
 
-def export(store, shot: dict, out_path, fmt: str = "mp4", mode: str = "final", progress=None, rig: float = 0.0) -> Path:
+def _add_sound(store, shots: list, total: float, video: Path) -> dict:
+    """Mix the approved takes of `shots` ([(resolved shot, offset seconds)]) into a finished mp4 in place: the picture is
+    copied, the sound is every cue's slice delayed to its start, set to its level and faded, summed without
+    normalizing and encoded as AAC (animator/audio.py `mix_graph`). Returns {tracks, skipped}: the cues mixed and
+    those left out, with why."""
+    from . import audio as sound
+
+    tracks, skipped = sound.mix_tracks(store, shots, total)
+    if not tracks:
+        return {"tracks": 0, "skipped": skipped}
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise ExportError("ffmpeg was not found; install it to export mp4 video")
+    mixed = video.with_name(video.name + ".sound")
+    with tempfile.TemporaryFile() as log:
+        code = subprocess.run(sound.mux(ffmpeg, video, tracks, total, mixed), stdout=subprocess.DEVNULL, stderr=log).returncode
+        if code != 0:
+            mixed.unlink(missing_ok=True)
+            raise ExportError(f"ffmpeg failed mixing the sound (exit {code}): {_ffmpeg_tail(log)}")
+    os.replace(mixed, video)
+    return {"tracks": len(tracks), "skipped": skipped}
+
+
+def export(store, shot: dict, out_path, fmt: str = "mp4", mode: str = "final", progress=None, rig: float = 0.0,
+           sound: bool = True) -> Path:
     """Render frames 0..duration-1 of a shot to `out_path`.
 
-    fmt "mp4": H.264 yuv420p through ffmpeg (frames are piped as raw RGB). fmt "png": a zip of
+    fmt "mp4": H.264 yuv420p through ffmpeg (frames are piped as raw RGB), with the shot's approved sound mixed in
+    (sound=False leaves it out; a shot with no approved takes has no audio stream at all). fmt "png": a zip of
     frame_0000.png... plus timing.json {fps, duration, width, height}. progress(done, total) is called
     after every frame. Raises ExportError when ffmpeg is missing or fails.
     """
@@ -861,6 +886,8 @@ def export(store, shot: dict, out_path, fmt: str = "mp4", mode: str = "final", p
     workers = max(1, min(4, big, (os.cpu_count() or 2) // 2))
     try:
         (_export_mp4 if fmt == "mp4" else _export_png)(store, shot, tmp, mode, progress, workers, rig)
+        if fmt == "mp4" and sound and shot.get("audio"):
+            _add_sound(store, [(shot, 0.0)], int(shot["duration"]) / float(shot.get("fps") or 24), tmp)
         os.replace(tmp, out_path)
     except BaseException:
         tmp.unlink(missing_ok=True)
@@ -898,7 +925,7 @@ def export_project(store, project: dict, out_path, mode: str = "final", progress
                 if progress:
                     progress(base + i, total)
 
-            export(store, shot, part, "mp4", mode, step)
+            export(store, shot, part, "mp4", mode, step, sound=False)  # the sound is mixed once, over the joined picture
             parts.append(part)
             done += int(shot["duration"])
         inputs, chains = [], []
@@ -917,5 +944,15 @@ def export_project(store, project: dict, out_path, mode: str = "final", progress
             if code != 0:
                 tmp.unlink(missing_ok=True)
                 raise ExportError(f"ffmpeg failed joining shots (exit {code}): {_ffmpeg_tail(log)}")
+        if any(s.get("audio") for s in shots):  # each shot's slice of its sound, at its place in the cut
+            at, placed = 0.0, []
+            for s in shots:
+                placed.append((s, at))
+                at += int(s["duration"]) / float(s.get("fps") or 24)
+            try:
+                _add_sound(store, placed, at, tmp)
+            except BaseException:
+                tmp.unlink(missing_ok=True)
+                raise
         os.replace(tmp, out_path)
     return out_path

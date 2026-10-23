@@ -129,8 +129,10 @@ PART_RULE = {
 
 def cel_drawing(subject: dict, shot: dict, frame: int, images: list, *, mode: str, expression: str = "",
                 t: float | None = None, project=None, style=None, direction: str = "", note: str = "",
-                size=(1536, 1024), part: str | None = None, limbs: str = "", lighting: str = "") -> str:
-    """Prompt for a character drawing on a cel layer. mode: 'key' or 'inbetween'."""
+                size=(1536, 1024), part: str | None = None, limbs: str = "", lighting: str = "",
+                mouth: str = "") -> str:
+    """Prompt for a character drawing on a cel layer. mode: 'key' or 'inbetween'. mouth: the lip-sync mouth shape of
+    this frame (audio.mouth_phrase) when the character is speaking."""
     seconds = frame / max(1, shot.get("fps", 24))
     lines = []
     if mode == "inbetween":
@@ -156,6 +158,9 @@ def cel_drawing(subject: dict, shot: dict, frame: int, images: list, *, mode: st
         lines.append(lighting)
     if expression:
         lines.append(f"Facial expression: {expression}.")
+    if mouth and part != "body":
+        lines.append(f"Mouth (lip sync: the character is speaking and this frame's sound needs this mouth shape): "
+                     f"{mouth}. Draw exactly this mouth shape, keeping the expression above in the rest of the face.")
     lines.append(f"Character design: {subject.get('description') or subject['name']}")
     lines.append(GUIDE_EXPLAINER)
     lines.append(image_list(images))

@@ -1,5 +1,6 @@
 """Generation queue: promotes jobs whose dependencies are approved, freezes their inputs,
-and runs them on a small pool of Codex image workers."""
+and runs them on a small pool of Codex image workers. Jobs of type "audio" (takes of a sound cue) go to a separate pool
+of audio workers that call ElevenLabs (setting audio_workers) and never wait for, or hold up, the image queue."""
 
 import subprocess
 import threading
@@ -8,7 +9,11 @@ import time
 import traceback
 
 from . import imaging
+from .audio_worker import AudioWorker
 from .codex_worker import CodexError, CodexImageWorker
+from .elevenlabs import ElevenLabsError
+
+AUDIO_SLOT = "audio-"  # worker slots of the audio pool: audio-1, audio-2, ...
 
 
 # Codex errors worth retrying automatically (start-up and connection hiccups, not refusals or bad requests).
@@ -35,11 +40,14 @@ def available_memory_mb():
 
 
 class JobEngine:
-    def __init__(self, studio, worker_factory=None):
+    def __init__(self, studio, worker_factory=None, audio_worker_factory=None):
         self.studio = studio
         self.store = studio.store
         self.bus = studio.bus
         self.worker_factory = worker_factory or self._codex_worker
+        # (slot, cancel event) -> an object whose generate(frozen) makes one take; tests replace it
+        self.audio_worker_factory = audio_worker_factory or (lambda slot, cancel: AudioWorker(self.studio.settings(), cancel))
+        self.audio_retry_delay = 6.0  # seconds a take waits before an automatic retry (times the retry number)
         self.workers = {}      # slot name -> CodexImageWorker
         self.running = {}      # job id -> (slot, cancel event)
         self._wake = threading.Event()
@@ -78,6 +86,10 @@ class JobEngine:
         """Available memory in MB (a method so tests can replace it)."""
         return available_memory_mb()
 
+    def _image_slots(self) -> set:
+        """The Codex worker slots in use (the audio pool has its own)."""
+        return {v[0] for v in self.running.values() if not v[0].startswith(AUDIO_SLOT)}
+
     def _recycle(self, slot: str):
         """Count a finished turn on a slot's worker; after worker_recycle_after turns, close it (its app-server's memory
         grows turn by turn) so the slot's next job starts a fresh one."""
@@ -93,7 +105,7 @@ class JobEngine:
     def _free_slot(self, limit: int, remotes: dict, floor: int):
         """A free worker slot: a local one while there is memory for it (one may always run), else one on a remote
         host that has room and memory; None when everything is busy."""
-        busy = {v[0] for v in self.running.values()}
+        busy = self._image_slots()
         local_busy = [b for b in busy if not slot_host(b)]
         if len(local_busy) < limit:
             free = self.memory() if floor else None
@@ -135,7 +147,7 @@ class JobEngine:
         """Close idle Codex workers in slots above the limits (after the person lowers image_workers or a remote
         host's count)."""
         remotes = remotes or {}
-        busy = {v[0] for v in self.running.values()}
+        busy = self._image_slots()
 
         def allowed(slot):
             host = slot_host(slot)
@@ -183,11 +195,11 @@ class JobEngine:
             self._start(limit, remotes, floor)
         # Promote waiting jobs whose inputs are approved, highest priority first, in short slices (freezing renders
         # guides): workers are never kept waiting behind a long queue being prepared.
-        queued = len(self.store.list("jobs", status="queued"))
+        queued = len([j for j in self.store.list("jobs", status="queued") if j["type"] != "audio"])
         capacity = limit + sum(remotes.values())
         want = capacity * 2 + 4 - queued
         if want > 0:
-            waiting = sorted(self.store.list("jobs", status="waiting"),
+            waiting = sorted((j for j in self.store.list("jobs", status="waiting") if j["type"] != "audio"),
                              key=lambda j: (j.get("priority", 0), j["created"]))
             cache = {"drawings": {d["id"]: d for d in self.store.list("drawings")}}  # one read for every check
             focus = {p["id"]: p.get("focus_shot_id") for p in self.store.list("projects")}
@@ -224,12 +236,14 @@ class JobEngine:
                 self.wake()  # more to prepare: come straight back
         if not s["queue_paused"]:
             self._start(limit, remotes, floor)
+        self._tick_audio(s)
 
     def _start(self, limit: int, remotes: dict, floor: int):
         """Start queued jobs on free worker slots, highest priority first."""
         st = self.studio
         focus = {p["id"]: p.get("focus_shot_id") for p in self.store.list("projects")}
-        queued = sorted((j for j in self.store.list("jobs", status="queued") if st.focus_allows(j, focus)),
+        queued = sorted((j for j in self.store.list("jobs", status="queued")
+                         if j["type"] != "audio" and st.focus_allows(j, focus)),
                         key=lambda j: (j.get("priority", 0), j["created"]))
         for job in queued:
             slot = self._free_slot(limit, remotes, floor)
@@ -239,6 +253,75 @@ class JobEngine:
             self.running[job["id"]] = (slot, cancel)
             st.set_job(job, "running", slot, f"Drawing: {job['title']}", worker=slot)
             threading.Thread(target=self._run, args=(job["id"], slot, cancel), daemon=True).start()
+
+    # Takes (sound) ---------------------------------------------------------------------------------------------------
+    def _tick_audio(self, s: dict):
+        """Prepare waiting takes (freeze what they ask ElevenLabs for) and start queued ones on the audio pool. A paused
+        queue or audio switched off holds them queued, like images."""
+        st = self.studio
+        limit = max(0, int(s.get("audio_workers") or 0))
+        waiting = self.store.list("jobs", status="waiting", type="audio")
+        room = max(0, limit * 2 + 2 - len(self.store.list("jobs", status="queued", type="audio")))
+        for job in sorted(waiting, key=lambda j: (j.get("priority", 0), j["created"])):
+            if room <= 0:
+                break
+            try:
+                job["frozen"] = st.freeze(job)
+            except Exception as e:  # noqa: BLE001 - the cue changed or lost its speaker: tell the person
+                st.set_job(job, "failed", "studio", f"Could not prepare {job['title']}: {e}", error=str(e))
+                continue
+            st.set_job(job, "queued", "studio", f"Ready to record: {job['title']}")
+            room -= 1
+        if not s["queue_paused"] and s.get("audio_enabled", True):
+            self._start_audio(limit)
+
+    def _start_audio(self, limit: int):
+        st = self.studio
+        busy = {v[0] for v in self.running.values() if v[0].startswith(AUDIO_SLOT)}
+        now = time.time()
+        queued = sorted((j for j in self.store.list("jobs", status="queued", type="audio")
+                         if j.get("retry_after", 0) <= now), key=lambda j: (j.get("priority", 0), j["created"]))
+        for job in queued:
+            slot = next((f"{AUDIO_SLOT}{i}" for i in range(1, limit + 1) if f"{AUDIO_SLOT}{i}" not in busy), None)
+            if not slot:
+                break
+            busy.add(slot)
+            cancel = threading.Event()
+            self.running[job["id"]] = (slot, cancel)
+            st.set_job(job, "running", slot, f"Recording: {job['title']}", worker=slot)
+            threading.Thread(target=self._run_audio, args=(job["id"], slot, cancel), daemon=True).start()
+
+    def _run_audio(self, job_id: str, slot: str, cancel: threading.Event):
+        st = self.studio
+        job = self.store.get("jobs", job_id)
+        try:
+            st.agent_status(slot, "working", f"Recording {job['title']}", kind="audio", job_id=job_id)
+            self.bus.publish("job.progress", f"{slot} is asking ElevenLabs for {job['title']}", slot, job_id=job_id)
+            res = self.audio_worker_factory(slot, cancel).generate(job["frozen"])
+            job = self.store.get("jobs", job_id)
+            if job["status"] == "cancelled":
+                return
+            job["result"] = st.finish_take(job, res)
+            st.set_job(job, "review", slot, f"Ready for review: {job['title']}")
+            if st.settings()["review_policy"].get("audio", "human") == "auto":
+                st.approve(job_id, by="auto", note="auto-approved by policy")
+        except ElevenLabsError as e:
+            job = self.store.get("jobs", job_id)
+            if job["status"] == "cancelled":
+                pass
+            elif e.transient and job.get("auto_retries", 0) < 2:  # a dropped connection, a busy moment
+                job["auto_retries"] = job.get("auto_retries", 0) + 1
+                job["retry_after"] = time.time() + self.audio_retry_delay * job["auto_retries"]
+                st.set_job(job, "queued", slot, f"Retrying after a transient ElevenLabs error: {e}")
+            else:
+                st.set_job(job, "failed", slot, f"Failed: {job['title']} — {e}", error=str(e))
+        except Exception as e:  # noqa: BLE001
+            job = self.store.get("jobs", job_id)
+            st.set_job(job, "failed", slot, f"Failed: {job['title']} — {e}", error=str(e))
+        finally:
+            self.running.pop(job_id, None)
+            st.agent_status(slot, "idle", "Waiting for the next take", kind="audio")
+            self.wake()
 
     def _run(self, job_id: str, slot: str, cancel: threading.Event):
         st = self.studio

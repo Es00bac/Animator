@@ -9,8 +9,8 @@ a browser interface (`web/`), an MCP server that lets Claude Code or Codex direc
 - Hub: `qinda:~/git/Animator.git`. Fetch and fast-forward before laptop work; keep uncommitted
   work; push finished work to the hub.
 - Software is installed only through Portage. Runtime needs: Python 3 with numpy and Pillow,
-  ffmpeg, Codex CLI, Claude Code CLI. No pip/npm, no CDN scripts, no vendored binaries; the
-  browser code is vanilla ES modules.
+  ffmpeg (with ffprobe), Codex CLI, Claude Code CLI, and ssh to the desktop for ElevenLabs sound. No pip/npm, no CDN scripts,
+  no vendored binaries; the browser code is vanilla ES modules.
 
 ## Quota and safety
 - Codex image generation is included in the person's plan; director turns use their Claude or
@@ -18,6 +18,10 @@ a browser interface (`web/`), an MCP server that lets Claude Code or Codex direc
   `tests/fake_codex.py` and `tests/fake_claude.py`. Start inspection servers with `--paused`.
 - Never read, copy or log credentials. Child processes drop `OPENAI_API_KEY`, `CODEX_API_KEY`,
   `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` so subscriptions, never API billing, are used.
+- Sound uses ElevenLabs credits, and its API key exists only on the desktop host `qinda` (`~/Adulting/api-keys.env`): the
+  studio reaches it only through the small ssh proxy of `animator/elevenlabs.py` (docs/design.md "Audio"). Never read the key
+  file on the laptop, never print or log it. Tests use `tests/fake_elevenlabs.py` and never touch the network; a live check goes
+  on a throwaway studio (`serve --port N --data "$(mktemp -d)" --paused`), never on the person's data, and spends little.
 - Codex image workers get no shell, no sub-agents and refuse every approval request.
 - The person owns limits, models and the review policy; agents cannot change them via the API.
 
