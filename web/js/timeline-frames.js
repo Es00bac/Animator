@@ -28,6 +28,6 @@ export function stripTip(row, frame, M, fps, hold) {
   if (hold && (st === 'held' || st === 'stale')) lines.push(`Shows the drawing from frame ${hold.src}`);
   if (st === 'stale') lines.push('Redraw a key here, or fill in-betweens, to bring it back in line.');
   if (job) lines.push(`Job: ${job.title || job.type}${job.status === 'failed' && job.error ? ` — ${String(job.error).slice(0, 120)}` : ''}`);
-  lines.push(jobId ? 'Click to select it · double-click to open it in Review' : 'Click to go to this frame');
+  lines.push(jobId ? 'Click to select it · double-click to open it in Review · right-click for what the model sees' : 'Click to go to this frame');
   return { title: `${row.cast?.name || row.layer.name} · frame ${frame} · ${(frame / fps).toFixed(2)} s`, lines };
 }

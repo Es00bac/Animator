@@ -168,7 +168,7 @@ export function describe(hit, M, state) {
       const job = d.job_id ? M.jobs.get(d.job_id) : null;
       const lines = [`${d.origin === 'key' ? 'Key drawing' : `In-between · drawn ${ordinal((d.level ?? 0) + 1)} (middle first)`}`, `Status: ${STATUS_LABEL[d.status] || d.status}${d.blob && d.status !== 'approved' ? ' — an approved picture is still shown meanwhile' : ''}`];
       if (job) lines.push(`Job: ${job.title || job.type}`, ...(job.error ? [`Problem: ${String(job.error).slice(0, 140)}`] : []));
-      lines.push('Double-click to open it in Review');
+      lines.push('Double-click to open it in Review · right-click for what the model sees');
       return { title: `${name} · ${at(frame)}`, lines };
     }
     if (hit.hold) {

@@ -1,10 +1,10 @@
 // Reference sheet (center tab): the selected library item's approved views, the drawings still on their way,
-// and exactly what was sent to the model for each. Also exports the sheet actions the Library panel reuses.
+// and, for each, a button for exactly what the image model is given (What the model sees). Also exports the sheet actions the Library panel reuses.
 // A design workspace mounts it under its own item header: mount(container, ctx, { embedded: true }) leaves out the name,
 // description and body line, and the link to the Studio's Review tab (the tiles below carry the approve buttons).
 import { api } from './api.js';
 import { el, timeAgo } from './ui.js';
-import { KIND_HINT, KIND_LABEL, PENDING, afterChange, ask, debounced, elapsed, img, jobSince, jobWait, pill, sentToModel, statusLine,
+import { KIND_HINT, KIND_LABEL, PENDING, afterChange, ask, debounced, elapsed, img, jobSince, jobWait, pill, seesButton, statusLine,
   viewHint, viewLabel, zoom } from './review.js';
 
 // Views of this item that have no approved picture and no drawing already on the way.
@@ -59,7 +59,6 @@ export async function mount(container, ctx, opts = {}) {
   const root = el('div', { class: 'sh' });
   container.replaceChildren(root);
   const S = { sig: '' };
-  const openSent = new Set(); // jobs whose "what was sent" is expanded
   const asset = () => ctx.state.assets.find((a) => a.id === ctx.state.selection.assetId) || null;
   const act = async (fn, ok) => { try { await fn(); if (ok) ctx.toast(ok, 'ok'); await afterChange(ctx); } catch (e) { ctx.toast(e.message, 'error'); } };
 
@@ -78,6 +77,7 @@ export async function mount(container, ctx, opts = {}) {
         ...(ap ? [['Compare', 'ghost', () => zoom(ctx, [{ blob: ap.blob, label: `Approved v${ap.version}` }, { blob: job.result.blob, label: 'New attempt' }], `${viewLabel(view)}: old and new`)]] : [])],
       failed: [['Try again', '', () => act(() => api.post(`/api/jobs/${job.id}/retry`))], ['Dismiss', 'ghost', () => act(() => api.post(`/api/jobs/${job.id}/cancel`))]],
     }[job.status] || [['Cancel', 'ghost danger', () => act(() => api.post(`/api/jobs/${job.id}/cancel`), 'Cancelled')]];
+    btns.push(['What the model sees', 'ghost', () => ctx.showModelSees(job.id)]);
     return el('div', { class: `sh-cand c-${job.status}` },
       el('div', { class: 'sh-crow' },
         job.status === 'review' && job.result?.blob && !bigShown ? el('button', { class: 'sh-cimg checker', title: 'Enlarge', onclick: () => zoom(ctx, [{ blob: job.result.blob }], job.title) }, img(job.result.blob)) : null,
@@ -88,8 +88,7 @@ export async function mount(container, ctx, opts = {}) {
             waits.map((w) => el('div', { class: 'sh-wait' }, el('i', { class: `status-dot st-${w.status === 'missing' ? 'planned' : w.status}` }), `${w.text} ${w.phrase}`)))
             : el('div', { class: `sh-who who-${sl.who}` }, sl.text),
           job.request?.note ? el('div', { class: 'p-hint' }, `Correction asked for: ${job.request.note}`) : null,
-          el('div', { class: 'p-btns' }, btns.map(([label, cls, fn]) => el('button', { class: `sm ${cls}`, onclick: fn }, label))))),
-      sentToModel(ctx, job, { open: openSent.has(job.id), onToggle: (o) => (o ? openSent.add(job.id) : openSent.delete(job.id)) }));
+          el('div', { class: 'p-btns' }, btns.map(([label, cls, fn]) => el('button', { class: `sm ${cls}`, title: label === 'What the model sees' ? 'Everything the image model is given for this view: the pictures and the words' : '', onclick: fn }, label))))));
   }
   const PLACEHOLDER = { review: 'A new picture is ready. Approve it below to make it the reference.', running: 'Codex is drawing this view…', queued: 'In line to be drawn.',
     waiting: 'Not started: it needs earlier pictures first.', failed: 'The last attempt failed.' };
@@ -120,8 +119,8 @@ export async function mount(container, ctx, opts = {}) {
       el('div', { class: 'p-btns' },
         !ap && !busy ? el('button', { class: 'sm primary', onclick: () => requestViews(ctx, a, [view]) }, 'Draw this view') : null,
         ap || failed.length ? el('button', { class: 'sm', disabled: busy, title: busy ? 'A new attempt is already on its way' : '', onclick: () => redoDialog(ctx, a, view) }, 'Redraw…') : null,
-        el('button', { class: 'sm ghost', onclick: () => importPicture(ctx, a, view) }, 'Import picture…')),
-      madeBy ? sentToModel(ctx, madeBy, { open: openSent.has(madeBy.id), onToggle: (o) => (o ? openSent.add(madeBy.id) : openSent.delete(madeBy.id)) }) : null);
+        el('button', { class: 'sm ghost', onclick: () => importPicture(ctx, a, view) }, 'Import picture…'),
+        madeBy ? seesButton(ctx, madeBy) : null));
   }
 
   function draw() {

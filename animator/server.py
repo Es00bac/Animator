@@ -376,6 +376,11 @@ def _job(s, a, q, b, by):
     return s._get("jobs", a["id"])
 
 
+@route("GET", "/api/jobs/{id}/inputs")
+def _job_inputs(s, a, q, b, by):
+    return s.job_inputs(a["id"])
+
+
 @route("POST", "/api/jobs/{id}/{action}")
 def _job_action(s, a, q, b, by):
     act, jid = a["action"], a["id"]

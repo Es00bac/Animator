@@ -203,7 +203,8 @@ export function mount(container, ctx) {
     const sel = ctx.state.selection, f = ctx.state.frame;
     const row = M.rows.find((r) => r.type === 'cel' && S.isSelected(r));
     const span = row ? act.fillSpan(row, f) : null;
-    const sig = JSON.stringify([row?.id, row?.layer.name, row?.layer.step, f, span, row?.byFrame.has(f), row?.layer.step]);
+    const jobId = row ? jobAt(row, f) : null;   // the job behind the frame under the playhead: the one drawing it now, or the one that drew it
+    const sig = JSON.stringify([row?.id, row?.layer.name, row?.layer.step, f, span, row?.byFrame.has(f), row?.layer.step, jobId]);
     if (sig === selSig) return;
     selSig = sig;
     if (!row) { selBox.replaceChildren(); return; }
@@ -213,6 +214,7 @@ export function mount(container, ctx) {
       el('span', { class: 'tl-sel-name', title: 'The selected drawing layer' }, row.layer.name),
       mk('pencil', row.byFrame.has(f) ? `Redraw key at f${f}` : `Draw key at f${f}`, 'Ask the image worker for a key drawing of the pose at the playhead', () => act.drawKey(row, f)),
       mk('fill', span ? `Fill in-betweens f${span.start} → f${span.end}` : 'Fill in-betweens', span ? `Plan ${span.count} in-betweens between the drawings before and after the playhead, middle first (${cadenceName(step)})` : 'Put the playhead between two drawings of this layer', () => act.fillInbetweens(row, f), !span || span.count < 1),
+      mk('eye', 'What the model sees', jobId ? `Everything the image model is given for the drawing at frame ${f}: the pictures, in order, and the words, explained` : `Nothing was drawn for frame ${f}, so the image model was given nothing. Click a frame in the strip that has a drawing, or draw a key here first.`, () => ctx.showModelSees(jobId), !jobId),
       el('div', { class: 'tl-seg', title: 'How often a new drawing is made' }, [1, 2, 3].map((n) => el('button', { type: 'button', class: step === n ? 'on' : '', title: `On ${cadenceName(n)}: ${cadenceHint(n)}`, onclick: () => act.setCadence(row.layer, n), onmousedown: (e) => e.preventDefault() }, cadenceName(n)))));
   }
 
@@ -312,7 +314,9 @@ export function mount(container, ctx) {
     const items = layerItems(hit.row);
     if (hit.diamond) items.unshift({ label: 'Delete this key', hint: 'same as Alt-click', run: () => act.deleteKey(hit.diamond, hit.row) }, { sep: true });
     const job = hit.row.type === 'cel' && !hit.diamond ? jobAt(hit.row, hit.frame) : null;
-    if (job) items.push({ sep: true }, { label: 'Show this drawing in Review', run: () => act.openInReview({ job_id: job }) });
+    if (job) items.push({ sep: true }, { label: 'What the model sees', hint: 'the pictures and words the image model is given', run: () => ctx.showModelSees(job) },
+      { label: 'Show this drawing in Review', run: () => act.openInReview({ job_id: job }) });
+    else if (hit.row.type === 'layer' && hit.row.job) items.push({ sep: true }, { label: 'What the model sees', hint: 'for the background picture', run: () => ctx.showModelSees(hit.row.job.id) });
     const title = hit.row.layer ? `${hit.row.layer.name} · frame ${hit.frame}` : `frame ${hit.frame}`;
     if (items.length) showMenu(items, e.clientX, e.clientY, title);
   });
@@ -351,7 +355,7 @@ export function mount(container, ctx) {
   ctx.on('jobs', rebuild);
   ctx.on('frames', () => {   // only the strips changed: no need to rebuild the row headers
     for (const r of M.rows) if (r.type === 'cel') r.fs = ctx.state.frames?.[r.id] || null;
-    keepAnimating(); draw();
+    syncSelection(); keepAnimating(); draw();
   });
   ctx.on('notes', () => { S.notes = ctx.state.notes || []; draw(); });
   ctx.on('select', () => { buildHeads(); syncSelection(); draw(); });

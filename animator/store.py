@@ -111,7 +111,9 @@ class Store:
         path = self.blob_path(digest)
         if not path.exists():
             path.parent.mkdir(exist_ok=True)
-            tmp = path.with_suffix(f".{os.getpid()}.tmp")
+            # One temporary name per thread: two threads storing the same picture at once (a preview and the queue freezing
+            # the same drawing, say) must not move each other's file.
+            tmp = path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
             tmp.write_bytes(data)
             os.replace(tmp, path)
         return digest
