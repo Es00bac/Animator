@@ -107,7 +107,7 @@ message (the studio's own state is unaffected).
 
 ## Tools
 
-100 tools; names are grouped by prefix, and each description teaches its conventions (rig angles, cheap motion before
+101 tools; names are grouped by prefix, and each description teaches its conventions (rig angles, cheap motion before
 drawn motion, "always `render_guide` before drawing", "references must be approved before use", review policy).
 
 | Group | Tools |
@@ -124,7 +124,7 @@ drawn motion, "always `render_guide` before drawing", "references must be approv
 | Sound | `voices_list`, `voice_design`, `voice_save`, `audio_cue_add`, `audio_cue_update`, `audio_cue_delete`, `audio_take`, `audio_list`, `audio_quota` |
 | Script | `script_get`, `script_update`, `script_link` |
 | Notes | `notes_list`, `note_add`, `note_reply`, `note_resolve` |
-| Seeing, output | `shot_qa`, `render_guide`, `render_frame`, `view_image` (PNG as MCP image content, at most 1024 px wide), `export_shot` |
+| Seeing, output | `shot_qa`, `review_sequence` (a contact sheet of consecutive frames as MCP image content, at most 1280 px wide, with the flags as text), `render_guide`, `render_frame`, `view_image` (PNG as MCP image content, at most 1024 px wide), `export_shot` |
 
 Scenes: `scene_get` returns the scene with the shot behind every cut (`cuts[].shot_id`) and the shots kept aside; `scene_cuts`
 answers with `created` (new shots) and `aside` (shots no cut uses now, with their drawing counts). Frames of a scene's cameras
@@ -173,6 +173,23 @@ it is drawn from, and review and the previs gate apply as ever). Drawings from b
 ever redrawn on its own. `studio_overview` has a `throughput` line (drawings approved of those asked for, the share right the first time,
 accepted seconds of animation, typical drawing and review times, over the last 24 hours); the person's Progress tab has the numbers and
 what to do when one is poor. A low first-time rate means fix the cause (model sheet, pose guide, directions) before drawing more.
+Reviewing a run of drawings: `shot_qa` compares the rig's poses and never reads a drawing, so a figure that turns from red to
+blue between frames passes it. `review_sequence` (`shot_id`, `layer_id`, `start`, `end` of at most 48 frames, `overlay`) reads the
+pixels of the drawings the layer actually shows over those frames, placed as the compositor places them, against the rig's own
+silhouette and planted feet, and answers with a contact sheet (consecutive frames, each numbered, flagged ones outlined and tagged)
+and a list of flags: where (frames), what (pop, colour flicker, foot slip, size drift, off-model colours, a pose off the guide, no drawing), how bad (high,
+medium, low), a sentence, and a suggested redraw: the drawing's own frame number, the `job_id` for `job_redraw` when it has one (else
+`draw_key` with the note as `direction`), and a note to send. Look at the sheet first; the numbers cannot judge acting, appeal or timing,
+a flag is a place to look, and the person decides. The studio's own thresholds are in docs/design.md "Sequence review". Run it after
+a stretch is approved and before `export_shot`, not on single frames. The person sees the same in the interface (Sequence review).
+
+A drawing in review is judged the same way, as a frame of its shot and never alone: `job_get` of a key or in-between in `review` returns
+the job as before, then a strip (the drawing placed as if approved, three frames either side as the layer exposes them, the frames as
+drawn and again with the pose guide over them; the drawing under review outlined in blue) and its checks in words: does it pop, flicker,
+slip or drift against its neighbours, and does its pose follow the guide at its frame (`ok`, `flag`, `not checked`, or a `note` that
+frames held beside it want drawings of their own). Approve it only when it fits in sequence and makes the guide's motion; otherwise
+`job_reject` with `regenerate` (or `job_redraw`) and a note that says what is wrong at which frame. Any other job comes back as the job
+only.
 
 List results are digests (jobs and assets without prompts or history) and failures come back as `isError` results with the
 studio's own message. Agents cannot delete library items or shots, approve a previs or change settings; the review policy decides whether an

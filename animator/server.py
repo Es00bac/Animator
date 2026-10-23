@@ -438,6 +438,87 @@ def _acceptance(s, a, q, b, by):
     return s.acceptance(a["id"])
 
 
+# Sequence review (docs/design.md "Sequence review"): the drawn pixels of a run of frames judged together. Read-only.
+def _candidates(s, shot, q):
+    """candidates=<job id>,<job id> (or all): drawings waiting for review, shown in place of their frames as if approved."""
+    from . import sequence
+
+    raw = (q.get("candidates") or "").strip()
+    return sequence.candidate_jobs(s.store, shot["id"], "all" if raw in ("all", "review") else [x for x in raw.split(",") if x]) if raw else ()
+
+
+def _sequence_args(s, a, q):
+    from . import sequence
+
+    shot = s.shot(a["id"])
+    return shot, sequence.review(s.store, shot, q.get("layer") or None, _int(q, "start", 0), _int(q, "end"),
+                                 candidates=_candidates(s, shot, q))
+
+
+@route("GET", "/api/shots/{id}/sequence")
+def _sequence(s, a, q, b, by):
+    return _sequence_args(s, a, q)[1]
+
+
+@route("GET", "/api/shots/{id}/sequence.png")
+def _sequence_sheet(s, a, q, b, by):
+    """The contact sheet: the frames side by side, flagged ones outlined. overlay=1 draws the mannequins over the drawings,
+    backdrop=plain leaves the shot's background out, w is its width in pixels."""
+    from . import sequence
+
+    shot, result = _sequence_args(s, a, q)
+    w = min(2048, max(480, _int(q, "w", 1280)))
+    return _png(sequence.sheet(s.store, shot, result, q.get("overlay") in ("1", "true"), q.get("backdrop") or "shot", w))
+
+
+@route("GET", "/api/shots/{id}/sequence/frame.png")
+def _sequence_frame(s, a, q, b, by):
+    """One frame of the review as the sheet draws it (layer: one layer, else every character layer). win=x,y,w,h is the part of
+    the frame to show (the review's `window`); use=<blob>&at=<drawing frame> shows an earlier version or a redraw in place of
+    that drawing, to compare it."""
+    from . import sequence
+
+    shot = s.shot(a["id"])
+    layers = sequence.cel_layers(shot, q.get("layer") or None)
+    win = [float(x) for x in q["win"].split(",")] if q.get("win") else None
+    if win and (len(win) != 4 or win[2] < 8 or win[3] < 8):
+        raise StudioError("win is x,y,w,h in frame pixels")
+    f = _int(q, "f", 0)
+    if not 0 <= f < int(shot["duration"]):
+        raise StudioError(f"frames run from 0 to {int(shot['duration']) - 1} in this shot")
+    cands = _candidates(s, shot, q)
+    swap = sequence.swap_for(s.store, shot, layers[0]["id"], _int(q, "at", 0), q["use"], cands) if q.get("use") else None
+    w = min(1600, max(120, _int(q, "w", 640)))
+    return _png(sequence.cell(s.store, shot, layers, f, win, w, q.get("backdrop") or "shot",
+                              0.5 if q.get("overlay") in ("1", "true") else 0.0, swap, None, cands))
+
+
+def _context_args(s, a, q):
+    job = s._get("jobs", a["id"])
+    if not job.get("shot_id"):
+        raise StudioError("this job is not a drawing in a shot")
+    return s.shot(job["shot_id"]), job["id"], min(6, max(1, _int(q, "around", 3)))
+
+
+@route("GET", "/api/jobs/{id}/context")
+def _job_context(s, a, q, b, by):
+    """A key or in-between waiting for review as a frame of its shot (docs/design.md "Sequence review"): the drawing in place
+    as if approved among its neighbours, and the checks of that window: pop, colour, feet, size and pose against the guide."""
+    from . import sequence
+
+    shot, jid, around = _context_args(s, a, q)
+    return sequence.context(s.store, shot, jid, around)
+
+
+@route("GET", "/api/jobs/{id}/context.png")
+def _job_context_strip(s, a, q, b, by):
+    """The strip of that window: the frames with the drawing under review outlined, then the same with the guide over them."""
+    from . import sequence
+
+    shot, jid, around = _context_args(s, a, q)
+    return _png(sequence.strip(s.store, shot, jid, min(2048, max(480, _int(q, "w", 1600))), around))
+
+
 @route("POST", "/api/shots/{id}/layers/{lid}/reregister")
 def _reregister(s, a, q, b, by):
     return s.reregister(a["id"], a["lid"], by, bool(b.get("refit")))
