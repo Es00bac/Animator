@@ -249,13 +249,14 @@ class DirectorTest(DirectorBase):
         first = self.wait(d["id"])
         os.remove(os.environ["FAKE_AGENT_STATE"])  # the CLI no longer knows the conversation
         self.mgr.send(d["id"], "two")
-        broken = self.wait(d["id"])
-        self.assertEqual(broken["state"], "error")
-        self.assertIn("A fresh session will start", broken["messages"][-1]["text"])
-        self.assertNotEqual(broken["session_ref"], first["session_ref"])
-        self.mgr.send(d["id"], "three")
-        self.assertEqual(self.wait(d["id"])["state"], "idle")
-        self.assertIn("--session-id", self.calls()[-1]["argv"])
+        again = self.wait(d["id"])   # answered at once on a fresh session: the message is not lost
+        self.assertEqual(again["state"], "idle")
+        self.assertNotEqual(again["session_ref"], first["session_ref"])
+        self.assertIn("starts a fresh one", " ".join(m["text"] for m in again["messages"] if m["role"] == "system"))
+        last = self.calls()[-1]
+        self.assertIn("--session-id", last["argv"])
+        self.assertTrue(last["stdin"].endswith("two"))
+        self.assertEqual(again["messages"][-1]["role"], "assistant")
 
     def test_missing_cli_is_reported(self):
         self.studio.update_settings({"claude_command": "/nonexistent/claude"}, "user")

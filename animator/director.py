@@ -141,6 +141,7 @@ class Stream:
         self.mgr, self.did = mgr, did
         self.finished = False  # the backend reported a normal end of turn
         self.error = self.last_error = None
+        self.lost = False   # the CLI did not know the conversation (Claude Code): the turn is tried again on a fresh one
         self.tools = {}        # tool_use id -> tool name
 
     def say(self, text):
@@ -191,8 +192,10 @@ class ClaudeStream(Stream):
                 self.error = str(ev.get("result") or "; ".join(map(str, ev.get("errors") or [])) or
                                  ev.get("subtype") or "Claude Code reported an error.")
                 if "No conversation found" in self.error:
+                    # The CLI does not know this conversation (another machine began it, or its history was cleared):
+                    # the turn is run again at once on a fresh session (DirectorManager._turn), so no message is lost.
                     self.mgr._patch(self.did, session_ref=str(uuid.uuid4()), session_started=False)
-                    self.error += " A fresh session will start with your next message."
+                    self.lost = True
                 elif "already in use" in self.error:
                     self.mgr._patch(self.did, session_started=True)
                     self.error += " Send your message again."
@@ -526,7 +529,7 @@ class DirectorManager:
         except Exception as e:  # noqa: BLE001 - never leave a session stuck in "working"
             self._end(did, run, "error", f"The director run failed: {type(e).__name__}: {e}")
 
-    def _turn(self, did: str, prompt: str, run: Run):
+    def _turn(self, did: str, prompt: str, run: Run, retried: bool = False):
         d = self.get(did)
         stream = (ClaudeStream if d["backend"] == "claude" else CodexStream)(self, did)
         tail = deque(maxlen=25)
@@ -571,6 +574,10 @@ class DirectorManager:
         stderr = " ".join(list(tail)[-6:])[-500:]
         if run.stopping:
             self._end(did, run, "stopped", "Stopped.")
+        elif getattr(stream, "lost", False) and not retried:
+            self._add(did, "system", "The director's machine did not know this conversation, so it starts a fresh one and "
+                                     "answers your message there.")
+            return self._turn(did, prompt, run, retried=True)
         elif stream.error or (code != 0 and not stream.finished):
             detail = stream.error or f"{d['backend']} exited with code {code}. {stream.last_error or stderr}".strip()
             self._end(did, run, "error", detail + hint(d["backend"], detail + stderr))
