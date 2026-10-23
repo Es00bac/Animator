@@ -20,7 +20,7 @@ from . import lights as lightrig
 
 HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
 HEX3 = re.compile(r"^#[0-9a-fA-F]{3}$")
-MAX_LIGHTS = 8                      # the browser's shader has this many slots; the rest of a longer rig is ignored there and here
+MAX_LIGHTS = 8                      # the browser's shader has this many slots: the first lights on at a frame get them, there and here
 DEFAULT_BLOCK = "#9aa0a6"
 LOOK_KEYS = ("sky", "fog", "bloom")
 PALETTE_KEYS = ("skin", "hair", "body", "accent")
@@ -259,9 +259,13 @@ def lights_at(shot: dict, f: float, cam: dict | None = None) -> list:
     """The shot's light rig at frame f, ready for shading: [{role, rgb (linear 0..1), intensity, dir (unit, toward the light) or
     None, pos [x, y, z] or None, radius (a practical light's reach, meters)}], at most MAX_LIGHTS. A rig without lights gets the
     default one (key, fill, rim from the camera's side: `cam` is the staging camera), and a rig without an ambient light the look's
-    default shadow color. A light without a direction or a position is left out (as in lights.evaluate)."""
+    default shadow color. A light without a direction or a position is left out (as in lights.evaluate).
+
+    Only the lights on at f take places: a scene keyed for many cuts has dozens of lights and a few of them on at once (the Root
+    and Relay opening: 92), and a light at zero adds nothing. An ambient light that is off still says the shadows are black when no
+    other ambient light is on, so one of those is kept."""
     out = []
-    for raw in (shot.get("lights") or [])[:MAX_LIGHTS]:
+    for raw in shot.get("lights") or []:
         try:
             L = lightrig._at(raw, f)
             role = L.get("role") if L.get("role") in lightrig.ROLE_WORD else "key"
@@ -274,8 +278,15 @@ def lights_at(shot: dict, f: float, cam: dict | None = None) -> list:
             continue
         if role != "ambient" and d is None and (p is None or len(p) != 3):
             continue
+        if inten <= 0.0 and role != "ambient":
+            continue
         out.append({"role": role, "rgb": list(rgb), "intensity": inten, "dir": d, "pos": p if d is None else None,
                     "radius": max(0.05, radius)})
+    dark = [L for L in out if L["role"] == "ambient" and L["intensity"] <= 0.0]
+    if dark:
+        lit_amb = any(L["role"] == "ambient" and L["intensity"] > 0.0 for L in out)
+        out = [L for L in out if not (L["role"] == "ambient" and L["intensity"] <= 0.0) or (not lit_amb and L is dark[0])]
+    out = out[:MAX_LIGHTS]
     if not shot.get("lights"):
         out = default_lights(cam or {"pos": [0, 1.4, 6], "target": [0, 1, 0]}, effective_look(shot))
     return out

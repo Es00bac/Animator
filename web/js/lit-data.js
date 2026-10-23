@@ -98,10 +98,11 @@ function lightAt(light, f) {
 }
 
 // The rig at frame f, ready for shading: [{role, rgb (linear), intensity, dir (unit toward the light) | null, pos | null, radius}]
-// (lit.py lights_at): at most MAX_LIGHTS; a shot without lights gets the default rig from the camera's side.
+// (lit.py lights_at): at most MAX_LIGHTS, of the lights on at f (a light at zero adds nothing; an ambient light that is off still makes the shadows
+// black when no other ambient light is on, so one is kept); a shot without lights gets the default rig from the camera's side.
 export function lightsAt(shot, f, cam) {
-  const out = [];
-  for (const raw of (shot.lights || []).slice(0, MAX_LIGHTS)) {
+  let out = [];
+  for (const raw of shot.lights || []) {
     try {
       const L = lightAt(raw, f);
       const role = ROLES.includes(L.role) ? L.role : 'key';
@@ -112,9 +113,16 @@ export function lightsAt(shot, f, cam) {
       const p = L.pos != null ? L.pos.slice(0, 3).map(Number) : null;
       const radius = L.radius ? Number(L.radius) : 3.0 * Math.sqrt(Math.max(inten, 0.05));
       if (role !== 'ambient' && d === null && (p === null || p.length !== 3 || p.some((x) => !Number.isFinite(x)))) continue;
+      if (inten <= 0 && role !== 'ambient') continue;
       out.push({ role, rgb, intensity: inten, dir: d, pos: d === null ? p : null, radius: Math.max(0.05, radius) });
     } catch (e) { /* a malformed light is left out */ }
   }
+  const dark = out.filter((L) => L.role === 'ambient' && L.intensity <= 0);
+  if (dark.length) {
+    const litAmb = out.some((L) => L.role === 'ambient' && L.intensity > 0);
+    out = out.filter((L) => !(L.role === 'ambient' && L.intensity <= 0) || (!litAmb && L === dark[0]));
+  }
+  out = out.slice(0, MAX_LIGHTS);
   if (!(shot.lights || []).length) return defaultLights(cam || { pos: [0, 1.4, 6], target: [0, 1, 0] }, effectiveLook(shot));
   return out;
 }

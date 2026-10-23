@@ -203,6 +203,13 @@ class DataTest(unittest.TestCase):
         self.assertEqual([L["role"] for L in own], ["key"])
         many = lit.lights_at({"lights": [dict(KEY, name=str(i)) for i in range(12)]}, 0, cam)
         self.assertEqual(len(many), lit.MAX_LIGHTS)
+        # a scene keyed for many cuts: the lights on at a frame get the places, wherever they are in the rig
+        keyed = [dict(KEY, name=f"off {i}", intensity=0.0) for i in range(10)] + [dict(KEY, name="on"), dict(FILL, name="fill")]
+        self.assertEqual([L["role"] for L in lit.lights_at({"lights": keyed}, 0, cam)], ["key", "fill"])
+        # an ambient light that is off still makes the shadows black when no other ambient is on, and is dropped when one is
+        self.assertEqual([(L["role"], L["intensity"]) for L in lit.lights_at({"lights": [dict(SHADOW, intensity=0.0), dict(SHADOW, intensity=0.0), KEY]}, 0, cam)],
+                         [("ambient", 0.0), ("key", KEY["intensity"])])
+        self.assertEqual([L["role"] for L in lit.lights_at({"lights": [dict(SHADOW, intensity=0.0), dict(SHADOW), KEY]}, 0, cam)], ["ambient", "key"])
         broken = lit.lights_at({"lights": [{"role": "key", "color": "#ffffff"}, {"role": "practical", "pos": [0, 1, 1], "color": "#ff0000"}]}, 0, cam)
         self.assertEqual([L["role"] for L in broken], ["practical"])   # a light with no direction or position is left out
         self.assertAlmostEqual(broken[0]["radius"], 3.0)
@@ -1094,7 +1101,9 @@ class DataTwinTest(unittest.TestCase):
                    "keys": [{"f": 0, "color": "#101010", "intensity": 0.0, "pos": [0, 2, 0]}, {"f": 10, "color": "#111311", "intensity": 2.0, "pos": [4, 2, 0]}]}
         light_shots = [({}, 0), ({"lights": [flicker]}, 5), ({"lights": [flicker]}, 99), ({"lights": [dict(KEY), dict(FILL), dict(SHADOW), {"role": "rim", "color": "#ffd080", "intensity": 9, "dir": [0, 0, -1]},
                                                                 {"role": "practical", "color": "#ffa030", "intensity": 1.5, "pos": [1, 1, 1], "radius": 2}]}, 3),
-                       ({"lights": [{"role": "key", "color": "#ffffff"}, {"role": "nonsense", "dir": [1, 0, 0], "color": "#808080"}]}, 0), ({"lights": [dict(KEY, name=str(i)) for i in range(11)]}, 0)]
+                       ({"lights": [{"role": "key", "color": "#ffffff"}, {"role": "nonsense", "dir": [1, 0, 0], "color": "#808080"}]}, 0), ({"lights": [dict(KEY, name=str(i)) for i in range(11)]}, 0),
+                       ({"lights": [dict(KEY, name=str(i), intensity=0.0) for i in range(9)] + [dict(SHADOW, intensity=0.0), dict(SHADOW), dict(FILL)]}, 0),
+                       ({"lights": [dict(SHADOW, intensity=0.0), dict(SHADOW, intensity=0.0), dict(KEY)]}, 0)]
         cls.spec = {"rig": json.loads(json.dumps(server._rig(None, {}, {}, {}, "user"))), "shots": shots, "members": [[c["member"], c["index"]] for c in cases] + [[{}, 2], [{"palette": {"body": "#fff"}}, 5]],
                     "blocks": [{}, block(0, "a", "box", [0, 0, 0], [1, 1, 1], "#12ab9f", emissive=0.3, opacity=0.5), {"color": "nope", "emissive": 9, "opacity": "x"}],
                     "lightCases": [[{**s}, f, cam] for s, f in light_shots], "litCases": [[s, fl, st] for s in ({}, {"look": {"bloom": 1}}, {"lights": [KEY]}) for fl in (None, "lit", "plain", "auto", "x") for st in (None, "lit", "plain", "auto")],
