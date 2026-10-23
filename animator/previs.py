@@ -11,7 +11,7 @@ What the fingerprint covers:
            approved first and the character is recast as its composite before drawing; nor its blinks, a detail of the
            performance like the sound)
   set      the layout blocks (not their names)
-  lights   the light rig
+  lights   the light rig, the look (sky, fog, bloom) and the cast's palettes: the colour and mood of the lit animatic
   cameras  the staging camera's keys
   frames   the shot's length, frame rate and size, and where it starts in its scene
 Not covered: the action text, layers, the 2D camera move, transitions, sound and the environment: none of them moves the
@@ -25,6 +25,8 @@ The numbers of a stored fingerprint are the person's approvals: changing what is
 
 import hashlib
 import json
+
+from . import lit
 
 PARTS = ("poses", "set", "lights", "cameras", "frames")
 # How each part is named to the person: "the cameras and poses changed".
@@ -67,33 +69,42 @@ def staging(doc: dict, scene: dict | None = None) -> dict:
     camera's keys), start (where the shot starts in its scene, 0 without one)}. `scene` is the stored scene the shot is linked to."""
     ln = doc.get("scene") if scene is not None else None
     if not ln:
-        return {"cast": doc.get("cast"), "objects": doc.get("objects"), "lights": doc.get("lights"),
+        return {"cast": doc.get("cast"), "objects": doc.get("objects"), "lights": doc.get("lights"), "look": doc.get("look"),
                 "cameras": (doc.get("camera3d") or {}).get("keys"), "start": 0}
     cam = next((c for c in scene.get("cameras") or [] if c.get("id") == ln.get("camera_id")), None)
-    return {"cast": scene.get("cast"), "objects": scene.get("objects"), "lights": scene.get("lights"),
-            "cameras": cam.get("keys") if cam else (doc.get("camera3d") or {}).get("keys"), "start": int(ln.get("start") or 0)}
+    start = int(ln.get("start") or 0)
+    cut = next((c for c in scene.get("cuts") or [] if c.get("camera_id") == ln.get("camera_id") and int(c.get("start", -1)) == start), None) or {}
+    # (a cut may have a light rig and a look of its own over its range: scenes.resolve)
+    return {"cast": scene.get("cast"), "objects": scene.get("objects"), "lights": cut.get("lights") or scene.get("lights"),
+            "look": lit.over_look(scene.get("look"), cut.get("look")),
+            "cameras": cam.get("keys") if cam else (doc.get("camera3d") or {}).get("keys"), "start": start}
 
 
-def _shared(cast, objects, lights) -> dict:
-    return {"poses": digest(_by_id(cast, drop=("layer_id", "name", "asset_id", "blinks"))),
-            "set": digest(_by_id(objects, drop=("name",))),
-            "lights": digest(lights or [])}
+def _shared(cast, objects) -> dict:
+    return {"poses": digest(_by_id(cast, drop=("layer_id", "name", "asset_id", "blinks", "palette"))),
+            "set": digest(_by_id(objects, drop=("name",)))}
 
 
 def scene_parts(scene: dict) -> dict:
-    """The digests every cut of a scene shares: {poses, set, lights}. A scene's cast is the heaviest thing hashed (an episode
-    scene: a megabyte of pose keys, a second to hash) and it has dozens of cuts, so the studio works these out once per revision
-    of the scene and hands them to `parts`."""
-    return _shared(scene.get("cast"), scene.get("objects"), scene.get("lights"))
+    """The digests every cut of a scene shares: {poses, set}. A scene's cast is the heaviest thing hashed (an episode scene: a
+    megabyte of pose keys, a second to hash) and it has dozens of cuts, so the studio works these out once per revision of the
+    scene and hands them to `parts`. (A cut may light itself, so its lights are hashed with the cut.)"""
+    return _shared(scene.get("cast"), scene.get("objects"))
 
 
 def parts(doc: dict, scene: dict | None = None, shared: dict | None = None) -> dict:
     """{part: digest} of a stored shot (and the stored scene it is linked to, if any). `shared` is scene_parts(scene) when the
     caller keeps it; it is used only for a shot linked to that scene, and gives the same digests as working them out here."""
     st = staging(doc, scene)
-    common = shared if shared is not None and scene is not None and doc.get("scene") else _shared(st["cast"], st["objects"], st["lights"])
+    common = shared if shared is not None and scene is not None and doc.get("scene") else _shared(st["cast"], st["objects"])
+    palettes = {m.get("id"): m["palette"] for m in st["cast"] or [] if m.get("palette")}
     return {
-        **{k: common[k] for k in ("poses", "set", "lights")},
+        "poses": common["poses"],
+        "set": common["set"],
+        # the light rig, and with it the look (sky, fog, bloom) and the costume colors of the lit animatic: a shot with neither
+        # keeps the digest it always had
+        "lights": digest({"lights": st["lights"] or [], "look": st["look"], "palettes": palettes}) if st["look"] or palettes
+        else digest(st["lights"] or []),
         "cameras": digest(st["cameras"] or []),
         "frames": digest([doc.get("duration"), doc.get("fps"), doc.get("width"), doc.get("height"), st["start"]]),
     }

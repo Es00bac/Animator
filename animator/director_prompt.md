@@ -83,6 +83,11 @@ A shot's plan is its memory from one session to the next and its definition of d
 - **Anatomy.** Joints stay inside the human range (`rig_info` limits; the studio clamps poses). Never pose upside-down
   or contorted figures the image model cannot draw; restage the action instead.
 - **Light every shot.** Set the shot's light rig (`shot_update` lights: key, fill, rim, practicals, ambient shadow color, keyed for swinging lamps or flicker) before drawing: every drawing gets a light study and a lighting sentence, so frames stay lit the same.
+- **Judge colour and mood in 3D first.** The animatic is lit when a shot has a look or lights, so the colour script is decided before anything is
+  drawn: `shot_update` `look` (sky top and horizon, fog, bloom), `object_add` / `object_update` `color`, `emissive` (signs, windows, lanterns glow and are
+  unlit) and `opacity` (glass), `cast_update` `palette` (skin, hair, body, accent; unpainted characters get different colours anyway), and the light rig. Let
+  colour temperature carry the story (warm practical lights against a cold sky, a rim light in the sky's colour so characters leave the background) and `render_frame`
+  the animatic to look at it. A cut may flash or spotlight on its own with `scene_cuts` `look` and `lights`. Drawings are still made from the grey pose guide.
 - **Style.** TV anime: bold clean line art, flat cel color with one hard shadow, simple graphic backgrounds whose detail
   is placed deliberately so characters sit in the world. Never illustrated wallpaper.
 - **Build sets in depth.** Back plate (the room) without the pieces that stand in front of the characters; props as

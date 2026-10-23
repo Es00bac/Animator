@@ -11,7 +11,7 @@ import threading
 import numpy as np
 from PIL import Image
 
-from . import audio, carry as carrying, context as strategies, faces, fonts, lights, model, previs, prompts, rig, scenes, shotplan, timing, titles
+from . import audio, carry as carrying, context as strategies, faces, fonts, lights, lit, model, previs, prompts, rig, scenes, shotplan, timing, titles
 from .config import DEFAULT_SETTINGS
 from .errors import Forbidden, NeedsReason, NotFound, StudioError  # noqa: F401 - re-exported for the rest of the studio
 from .events import EventBus
@@ -87,6 +87,8 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
                                 "drawn. Ask them.")
             if not isinstance(changes["require_previs"], bool):
                 raise StudioError("require_previs is true or false")
+        if "animatic_look" in changes and changes["animatic_look"] not in lit.MODES:
+            raise StudioError(f"animatic_look is one of {', '.join(lit.MODES)}")
         self._check_audio_settings(changes)
         if by != "user" and set(changes) & {"credits_name", "credits_roles"}:
             raise Forbidden("Only the person can say how they are credited: it is their name.")
@@ -264,11 +266,12 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
                        "objects": shot.get("objects") or [], "lights": shot.get("lights") or [],
                        "audio": shot.get("audio") or [],
                        "environment_id": shot.get("environment_id"), "fps": shot.get("fps", 24),
-                       "width": shot.get("width", 1920), "height": shot.get("height", 1080)})
+                       "width": shot.get("width", 1920), "height": shot.get("height", 1080),
+                       **({"look": shot["look"]} if shot.get("look") else {})})
             self.store.put("scenes", sc)
             shot["cast_layers"] = {m["id"]: m["layer_id"] for m in shot.get("cast") or [] if m.get("layer_id")}
             shot["scene"] = {"id": sc["id"], "camera_id": cam["id"], "start": 0}
-            for k in ("cast", "objects", "lights", "environment_id", "camera3d", "audio"):
+            for k in ("cast", "objects", "lights", "environment_id", "camera3d", "audio", "look"):
                 shot.pop(k, None)
             approved = shot.pop("previs", None)
             self.store.put("shots", shot)
@@ -285,18 +288,33 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
         return self.scene(sc["id"])
 
     def update_scene(self, scene_id: str, changes: dict, by: str = "user") -> dict:
-        allowed = {"name", "duration"}
+        allowed = {"name", "duration", "look"}
         with self.lock:
             sc = self.scene(scene_id)
             for k, v in changes.items():
                 if k not in allowed:
                     raise StudioError(f"cannot change {k} (cameras and cuts have their own calls)")
+                if k == "look":   # the scene's color and mood: sky, fog, bloom (docs/design.md "Lit look")
+                    self._set_look(sc, v)
+                    continue
                 sc[k] = int(v) if k == "duration" else v
             self.store.put("scenes", sc)
         self.bus.publish("scene.updated", f"Updated scene “{sc['name']}”", by, scene_id=scene_id,
                          project_id=sc["project_id"], **self._why_data(by))
         self._act(by, f"Changed scene “{sc['name']}”: {', '.join(changes)}", scene_id=scene_id, project_id=sc["project_id"])
         return sc
+
+    @staticmethod
+    def _set_look(doc: dict, v) -> None:
+        """Merge a `look` change into a shot or scene document (lit.merge_look): by key, null removes a key or the whole look."""
+        try:
+            look = lit.merge_look(doc.get("look"), v)
+        except ValueError as e:
+            raise StudioError(str(e)) from None
+        if look:
+            doc["look"] = look
+        else:
+            doc.pop("look", None)
 
     @staticmethod
     def _vec3(v, what: str) -> list:
@@ -914,7 +932,7 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
 
     def update_shot(self, id: str, changes: dict, by: str = "user") -> dict:
         allowed = {"name", "action", "duration", "fps", "environment_id", "transition_in", "transition_out",
-                   "depth_sort", "lights", "plan"}
+                   "depth_sort", "lights", "plan", "look"}
         with self.lock:
             shot = self.shot(id)
             planned = None   # what the plan's change was, in words (docs/design.md "Shot plans")
@@ -925,6 +943,9 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
                     # The cut list is the edit: a later set_cuts would put the length back, and the next shot would overlap.
                     raise StudioError("This shot is a cut of a scene, so its length is the length of its cut: move the cut "
                                       "point on the timeline's Cuts row (scene_cuts) instead.")
+                if k == "look":   # sky, fog and bloom of the lit animatic (a shot of a scene: the scene's look)
+                    self._set_look(shot, v)
+                    continue
                 if k == "plan":
                     plan, planned = shotplan.merge(shot.get("plan"), v, by)   # (the person alone ticks a judged criterion)
                     if plan:
@@ -1009,6 +1030,15 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
                 elif k == "body":  # merged into the member's body; a key set to null is removed
                     merged = {**member["body"], **self._check_body(v or {})}
                     member["body"] = {b: x for b, x in merged.items() if x is not None}
+                elif k == "palette":   # the lit mannequin's costume colors: merged by key; null puts a key (or all of them) back
+                    try:
+                        palette = lit.merge_palette(member.get("palette"), v)
+                    except ValueError as e:
+                        raise StudioError(str(e)) from None
+                    if palette:
+                        member["palette"] = palette
+                    else:
+                        member.pop("palette", None)
                 elif k in ("blinks", "auto_blinks"):   # frames where the eyes blink: a list, or natural ones (faces.parse_blinks)
                     if k == "auto_blinks" and not v:
                         continue
@@ -1017,8 +1047,11 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
                     except ValueError as e:
                         raise StudioError(str(e)) from None
                 else:
-                    raise StudioError(f"cannot change {k}; use asset_id, name, body, blinks or auto_blinks")
-            if set(changes) <= {"blinks", "auto_blinks"}:
+                    raise StudioError(f"cannot change {k}; use asset_id, name, body, palette, blinks or auto_blinks")
+            if set(changes) <= {"palette"}:
+                self._save_shot(shot, by, f"Colored “{member['name']}”: {', '.join((member.get('palette') or {}) or ['the default palette'])}",
+                                cast_id=cast_id)
+            elif set(changes) <= {"blinks", "auto_blinks"}:
                 n = len([b for b in member.get("blinks") or [] if 0 <= b < shot["duration"]])
                 self._save_shot(shot, by, f"“{member['name']}” blinks {n} time{'s' if n != 1 else ''} in “{shot['name']}”",
                                 cast_id=cast_id)
@@ -1343,12 +1376,26 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
             self._save_shot(shot, by, f"Removed {which} camera key at frame {f}")
         return {"removed": f}
 
+    @staticmethod
+    def _block_look(changes: dict) -> dict:
+        """color, emissive and opacity of a layout block, checked (lit.check_block); an emissive of 0 or an opacity of 1 is none."""
+        try:
+            out = lit.check_block(changes)
+        except ValueError as e:
+            raise StudioError(str(e)) from None
+        for k, off in (("emissive", 0.0), ("opacity", 1.0)):
+            if k in out and out[k] == off:
+                out[k] = None
+        return out
+
     def add_object(self, shot_id: str, name: str, shape: str = "box", pos=None, size=None, rot_y: float = 0,
-                   color: str = "#9aa0a6", asset_id: str | None = None, by="user") -> dict:
+                   color: str = "#9aa0a6", asset_id: str | None = None, by="user", emissive=None, opacity=None) -> dict:
         if shape not in ("box", "cylinder", "sphere"):
             raise StudioError("shape must be box, cylinder or sphere")
+        look = self._block_look({"color": color, "emissive": emissive, "opacity": opacity})
         obj = {"id": new_id("obj"), "name": name, "shape": shape, "pos": self._vec3(pos or [0, 0, 0], "pos"),
-               "size": self._vec3(size or [1, 1, 1], "size"), "rot_y": rot_y, "color": color, "asset_id": asset_id}
+               "size": self._vec3(size or [1, 1, 1], "size"), "rot_y": rot_y, "color": look["color"], "asset_id": asset_id,
+               **{k: look[k] for k in ("emissive", "opacity") if look.get(k) is not None}}
         if asset_id and self.store.get("assets", asset_id) and self.store.get("assets", asset_id).get("model"):
             obj["model"] = dict(self.store.get("assets", asset_id)["model"])
         with self.lock:
@@ -1365,8 +1412,13 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
                 raise StudioError(f"“{obj['name']}” moves (it has keys): where it stands at a frame is set with object_key, "
                                   "not by moving the block")
             for k, v in changes.items():
-                if k not in ("name", "shape", "pos", "size", "rot_y", "color", "asset_id", "keys", "holds"):
+                if k not in ("name", "shape", "pos", "size", "rot_y", "color", "emissive", "opacity", "asset_id", "keys", "holds"):
                     raise StudioError(f"cannot change {k}")
+                if k in ("color", "emissive", "opacity"):   # the lit look (docs/design.md "Lit look"): checked; none is the default
+                    v = self._block_look({k: v})[k]
+                    if v is None:
+                        obj.pop(k, None)
+                        continue
                 if k in ("pos", "size"):
                     v = self._vec3(v, k)
                 if k == "keys":

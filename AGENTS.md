@@ -39,6 +39,12 @@ a browser interface (`web/`), an MCP server that lets Claude Code or Codex direc
   frame and the glue that place a mouth or eyes drawing on the head drawing that shows (`rig.face_view`, `face_similarity`,
   `compose.face_glue`, `face_stand` and `rig3d.js` `faceAt`, `compositor-plate.js` `faceGlue`, `faceStand`; `tests/test_face_layers.py`
   runs both under node).
+- The lit animatic has three renderers that draw one picture: `animator/lit_render.py` (with `lit.py`, `lit_geom.py`), `web/js/lit-cpu.js` (with
+  `lit-data.js`, `lit-geom.js`, `lit-shade.js`) and `web/js/lit-gl.js` (WebGL2, which writes `lit-shade.js`'s constants into its shaders), and
+  `compose.lit_plan` has its twin in `compositor-lit.js`. Change them together and follow `docs/design.md` "Lit look"; `tests/test_lit.py` runs the
+  data, the characters' triangles, the plan and the whole picture of `lit-cpu.js` against Python under node. The GPU one is looked at in headless
+  Firefox (`web/frame-test.html?lit=1` against `compose.render_frame(look="lit")`). The grey guides stay as they are: a shot with no look and no
+  lights must render exactly as before.
 
 ## Verify
 ```sh

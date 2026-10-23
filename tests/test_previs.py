@@ -611,7 +611,7 @@ class CacheTest(PrevisCase):
             self.state(b)
         self.assertIsNone(s._previs_summary(b))
 
-    def test_the_cuts_of_a_scene_share_the_digests_of_its_cast_set_and_lights(self):
+    def test_the_cuts_of_a_scene_share_the_digests_of_its_cast_and_set(self):
         """An episode scene's cast is a megabyte of pose keys: it is hashed once per revision of the scene, not once per cut, and
         the shared digests are exactly what each cut works out alone (a stored approval must keep matching)."""
         from unittest import mock

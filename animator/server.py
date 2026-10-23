@@ -292,7 +292,7 @@ def _cam_key_del(s, a, q, b, by):
 @route("POST", "/api/shots/{id}/objects")
 def _obj_new(s, a, q, b, by):
     return s.add_object(a["id"], b.get("name", "Block"), b.get("shape", "box"), b.get("pos"), b.get("size"),
-                        b.get("rot_y", 0), b.get("color", "#9aa0a6"), b.get("asset_id"), by)
+                        b.get("rot_y", 0), b.get("color", "#9aa0a6"), b.get("asset_id"), by, b.get("emissive"), b.get("opacity"))
 
 
 @route("PATCH", "/api/shots/{id}/objects/{oid}")
@@ -976,8 +976,20 @@ def _frame_png(s, a, q, b, by):
     w = _int(q, "w")
     img = compose.render_frame(s.store, shot, _int(q, "f", 0), mode=q.get("mode", "animatic"),
                                size=(w, round(w * shot["height"] / shot["width"])) if w else None,
-                               rig=float(q.get("rig") or 0), candidates=q.get("candidates") in ("1", "true"))
+                               rig=float(q.get("rig") or 0), candidates=q.get("candidates") in ("1", "true"),
+                               look=_look_flag(q.get("look")))
     return _png(img)
+
+
+def _look_flag(v):
+    """The animatic's look asked for by a call: "lit", "plain" or "auto" (None: the studio's setting animatic_look)."""
+    from . import lit
+
+    if v in (None, ""):
+        return None
+    if v not in lit.MODES:
+        raise StudioError(f"look is one of {', '.join(lit.MODES)}")
+    return v
 
 
 @route("POST", "/api/shots/{id}/export")
@@ -989,6 +1001,7 @@ def _export(s, a, q, b, by):
     fmt = b.get("format", "mp4")
     mode = b.get("mode", "final")
     rig_overlay = max(0.0, min(1.0, float(b.get("rig") or 0)))
+    look = _look_flag(b.get("look"))
     name = f"{re.sub(r'[^A-Za-z0-9_-]+', '_', shot['name'])}_{task}.{'mp4' if fmt == 'mp4' else 'zip'}"
     out = s.store.root / "exports" / name
     s.exports[task] = {"id": task, "shot_id": shot["id"], "status": "running", "progress": 0, "file": name}
@@ -1005,7 +1018,7 @@ def _export(s, a, q, b, by):
                 if done % 12 == 0 or done == total:
                     s.bus.publish("export.progress", f"Exporting “{shot['name']}”: {done}/{total} frames", by,
                                   export_id=task, done=done, total=total)
-            compose.export(s.store, shot, out, fmt=fmt, mode=mode, progress=progress, rig=rig_overlay)
+            compose.export(s.store, shot, out, fmt=fmt, mode=mode, progress=progress, rig=rig_overlay, look=look)
             s.exports[task].update(status="done", progress=1.0, url=f"/exports/{name}")
             s.bus.publish("export.done", f"Exported “{shot['name']}” → {name}", by, export_id=task, url=f"/exports/{name}")
         except Exception as e:  # noqa: BLE001
@@ -1023,6 +1036,7 @@ def _export_project(s, a, q, b, by):
     project = s.project(a["id"])
     task = new_id("exp")
     mode = b.get("mode", "final")
+    look = _look_flag(b.get("look"))
     name = f"{re.sub(r'[^A-Za-z0-9_-]+', '_', project['name'])}_{task}.mp4"
     out = s.store.root / "exports" / name
     s.exports[task] = {"id": task, "project_id": project["id"], "status": "running", "progress": 0, "file": name}
@@ -1044,7 +1058,7 @@ def _export_project(s, a, q, b, by):
                 if done % 24 == 0 or done == total:
                     s.bus.publish("export.progress", f"Exporting “{project['name']}”: {done}/{total} frames", by,
                                   export_id=task, done=done, total=total)
-            compose.export_project(s.store, project, out, mode=mode, progress=progress)
+            compose.export_project(s.store, project, out, mode=mode, progress=progress, look=look)
             s.exports[task].update(status="done", progress=1.0, url=f"/exports/{name}")
             s.bus.publish("export.done", f"Exported the whole of “{project['name']}” → {name}", by, export_id=task,
                           url=f"/exports/{name}")

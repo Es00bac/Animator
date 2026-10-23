@@ -97,9 +97,11 @@ export function sceneCameras(shot, scene, { frame = 0, selected = null } = {}) {
 }
 
 // Cut edits -------------------------------------------------------------------------------------------------------------------
-// Each takes the scene's cuts (any extra fields such as shot_id are dropped) and returns {cuts} or {error} with a sentence for
+// Each takes the scene's cuts (any extra fields such as shot_id are dropped, but a cut's own `look` and `lights`, which override its scene's
+// for that cut alone, ride along: docs/design.md "Lit look") and returns {cuts} or {error} with a sentence for
 // the person. They never touch the studio: the caller sends the result to PUT /api/scenes/{id}/cuts.
-export const cutsBody = (cuts) => cuts.map((c) => ({ camera_id: c.camera_id, start: c.start, end: c.end }));
+const own = (c) => ({ ...(c.look ? { look: c.look } : {}), ...(c.lights ? { lights: c.lights } : {}) });
+export const cutsBody = (cuts) => cuts.map((c) => ({ camera_id: c.camera_id, start: c.start, end: c.end, ...own(c) }));
 const plain = (cuts) => cutsBody(cuts);
 const touches = (a, b) => a.end === b.start;
 
@@ -110,7 +112,7 @@ export function splitCut(cuts, at, cameraId) {
   if (i < 0) return { error: `Frame ${at} is not in any cut: nothing is shown there to cut.` };
   if (at === cuts[i].start) return { error: `The playhead is on the first frame of cut ${i + 1}. Move it later to split the cut there.` };
   const out = plain(cuts);
-  out.splice(i, 1, { camera_id: cuts[i].camera_id, start: cuts[i].start, end: at }, { camera_id: cameraId, start: at, end: cuts[i].end });
+  out.splice(i, 1, { camera_id: cuts[i].camera_id, start: cuts[i].start, end: at, ...own(cuts[i]) }, { camera_id: cameraId, start: at, end: cuts[i].end, ...own(cuts[i]) });
   return { cuts: out, index: i + 1 };
 }
 
@@ -150,7 +152,7 @@ export function setCutCamera(cuts, i, cameraId) {
 export function removeCutPoint(cuts, i) {
   if (i < 1 || !cuts[i] || !touches(cuts[i - 1], cuts[i])) return { error: 'That cut does not follow another one directly.' };
   const out = plain(cuts);
-  out.splice(i - 1, 2, { camera_id: cuts[i - 1].camera_id, start: cuts[i - 1].start, end: cuts[i].end });
+  out.splice(i - 1, 2, { camera_id: cuts[i - 1].camera_id, start: cuts[i - 1].start, end: cuts[i].end, ...own(cuts[i - 1]) });
   return { cuts: out };
 }
 

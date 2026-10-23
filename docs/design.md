@@ -155,7 +155,7 @@ seated; *Put the character in front of it*; **Stand up**) and **Jump** (click th
 A **scene** is one continuous piece of action: `cast` (pose keys in scene frames), `objects`, `lights`,
 `environment_id`, `duration`, a list of `cameras` ({id, name, keys}: staging-camera keys in scene frames) and `cuts`
 ([{camera_id, start, end}] in scene frames). A **shot linked to a scene** carries `scene: {id, camera_id, start}`, its
-own `duration`, `layers` and drawings, and `cast_layers` ({cast id: cel layer id}); it stores no cast, set, lights,
+own `duration`, `layers` and drawings, and `cast_layers` ({cast id: cel layer id}); it stores no cast, set, lights, look,
 environment or staging camera of its own. A block's `keys` and `holds` (see "Props that move") are in scene frames in the
 scene and in shot frames in a resolved shot (shifted by `-start` and back by `+start`, `scenes._shift_objects`).
 - `scenes.resolve(store, shot)` is the shot as everything else sees it: the scene's cast with keys shifted by `-start`
@@ -163,7 +163,8 @@ scene and in shot frames in a resolved shot (shifted by `-start` and back by `+s
   camera's keys shifted by `-start`. `Studio.shot()` and every reader of shots use it.
 - `scenes.split(store, view)` writes a resolved view back: the action to the scene (keys shifted by `+start`), the
   camera keys to the linked camera, the rest to the shot; `sync_layers` gives every other shot of the scene a cel layer
-  for each new cast member and drops layers of removed members.
+  for each new cast member and drops layers of removed members. A scene's `look` (sky, fog, bloom) is part of the action like its lights; a
+  cut may carry a `look` and `lights` of its own over its range, which `resolve` puts over the scene's and `split` writes back to the cut ("Lit look").
 - `set_cuts` makes one shot per cut (reusing a shot with the same camera and start), and the project's shot order follows
   the cuts. Editing the action from any shot of a scene edits it for all of them. The cuts must be inside the scene and
   must not overlap (they are put in order of time; gaps, frames no shot shows, are allowed). A shot's drawings were made
@@ -225,7 +226,8 @@ until the person has watched that and approved it.
 - **The signature** is `previs.fingerprint(shot document, scene document)`: a hash of what the drawings depend on, kept in five parts that are
   hashed on their own so a stale approval can say what changed. `poses`: each cast member's id, pose keys, body and markers (not its name, its layer
   or the library item that plays it, because staging is approved first and the character is recast as its composite before drawing; nor its `blinks`); `set`:
-  the layout blocks (not their names); `lights`; `cameras`: the staging camera's keys (a linked shot: its linked camera's);
+  the layout blocks (not their names); `lights`: the light rig, and with it the look (sky, fog, bloom) and the cast's palettes, the colour and mood of the lit
+  animatic ("Lit look"; a shot with neither keeps the digest it had); `cameras`: the staging camera's keys (a linked shot: its linked camera's);
   `frames`: length, frame rate, size and where the shot starts in its scene. Numbers are rounded to 4 decimals first (5 and 5.0 are the same
   staging) and cast and blocks are ordered by id. Not covered: the action text, layers, the 2D camera move, transitions, sound and the
   environment, none of which moves the staged animation the person watched. It reads the stored documents without copying them (a heavy
@@ -844,6 +846,119 @@ ellipsoid with its face disc and nose cone.
 - Thin darker edges (≈ 0.55 × the face color) outline each facet. Occluded parts (other bones, layout blocks) are hidden
   (the guide uses a depth buffer; the browser sorts faces far to near).
 - Joint markers in the interface are drawn on top; the image sent to the model has no markers or text.
+- This is the *grey* mannequin. The animatic can also show the scene in colour and light, with round limbs and painted faces ("Lit look"); the pose guide the
+  image model is given is always the grey one.
+
+## Lit look: colour, light and mood judged in 3D (`lit.py`, `lit_geom.py`, `lit_render.py`; browser `web/js/lit-*.js`, `compositor-lit.js`)
+The 3D animatic can be drawn in colour, lit by the shot's lights, so the colour script is judged on the staged scene before anything is drawn.
+Without a look, colours or lights the animatic is the grey guide of "Mannequin look" and "Pose guide image" exactly as it always was.
+
+**Data** (the format a production writes into its scene files, `bible/06-formats.md` "Look: colour and light in the 3D"; `lit.py` checks and reads it)
+- `look` on a shot or a scene: `{sky: ["#top", "#horizon"], fog: {color, near, far}, bloom: 0..1}` (each key optional; `fog.color` is the horizon's
+  unless given; `near` 4 and `far` 60 m unless given; fog needs `far` > `near`). A shot of a scene has its scene's look: edit it from any shot,
+  the scene is what changes. `shot_update` / `PATCH /api/shots/{id}` and `PATCH /api/scenes/{id}` take it **merged by key** (a key given replaces
+  that whole key; `null` takes a key off, `look: null` the whole look).
+- A **cut** may have a `look` and `lights` of its own for its range (spotlights, flashes): `scene_cuts` /
+  `PUT /api/scenes/{id}/cuts` takes `[{camera_id, start, end, look?, lights?}]`. The cut's look goes over the scene's by key (`null`
+  takes that key off for this cut), its lights *stand in for* the scene's (keys in scene frames). A cut that leaves them out keeps those of the cut
+  that had its camera and first frame; `null` takes them off. `scenes.resolve` hands the shot of the cut the merged result; `split` writes what
+  a shot of such a cut is edited to to the cut, and to the scene when the cut has none of its own. The Cuts row of the timeline
+  (`scene-cams.js`) carries them along when it moves, splits or joins cuts.
+- A **block** (`shot.objects[i]`, also one that moves) has `color: "#rrggbb"`, `emissive: 0..1` (it glows: unlit, at full colour, and it blooms) and
+  `opacity: 0..1` (glass: blended over what is behind it). `object_add` / `object_update` (`POST`/`PATCH /api/shots/{id}/objects`) take them;
+  `null` is the default (`#9aa0a6`, 0, 1). Block colours alone never make an animatic lit.
+- A **cast member** has `palette: {skin, hair, body, accent}`, merged by key (`null` puts a key back to its default). Head and hands are `skin`,
+  torso and limbs `body`, the hair cap on the head `hair`, `accent` the neck (the scarf area) and the shoes; with no accent the neck is skin and the
+  shoes are the body colour darkened. Markers (`cast.markers`, a prosthetic) keep their own colour. Without a palette the body and hair
+  colours go round with the member's place in the cast (`lit.BODY_CYCLE`, `HAIR_CYCLE`), so two unpainted characters are told apart.
+- `shot.lights` is the light rig of `lights.py` (`key`, `fill`, `rim`, `practical`, `ambient`; colour, intensity, `dir` toward the light or
+  `pos`, linear `keys`), now also lighting the whole scene. A practical light reaches `radius` m (default 3·√intensity). At most 8 lights are used
+  (`lit.MAX_LIGHTS`). A shot **without lights** is lit by a default rig from the camera's side (`lit.default_lights`): a warm key from the
+  upper left, a cool fill from the right (tinted by the sky), a rim from behind and above in the colour of the horizon; and with no ambient
+  light the shadows take a colour mixed from the sky.
+- **Lit or plain** (`lit.is_lit`): the call's flag `look` = `lit` | `plain` | `auto` (`GET /api/shots/{id}/frame.png?look=`, the `look` of
+  `POST .../export`) over the studio setting `animatic_look` (`auto` | `lit` | `plain`, the Settings dialog), and `auto` means **lit when the shot
+  has a look or lights**. Only the animatic's stand-ins are lit; Final mode never has them. The rig overlay stays grey. The lit look is part of what
+  the person approves in the previs (`previs.parts`: the `lights` digest also covers `look` and the palettes, and keeps its old value for a shot
+  with none of them; a palette is not part of `poses`; the shot of a cut with a look or lights of its own is approved with those).
+
+**Shading** (`lit_render.py`; the numbers are repeated in `lit-shade.js` `C` and `lit-data.js`, and `lit-gl.js` writes `C` into its shaders)
+- Lighting is done in a **linear space that squares the stored colours** (gamma 2) and the picture is square-rooted again, so lights mix as light does.
+- Per surface point with normal N, view vector V, albedo A: the irradiance starts at the ambient colour × `expo`, where
+  `expo = 1 / max(1, max channel of (ambient + every key and fill))` keeps the sum from burning out. Every **key** adds
+  `colour·intensity·expo` where `smoothstep(KEY_EDGE, N·L)` (a hard terminator, ±0.02), every **fill** the same with the wider `FILL_EDGE`
+  (it wraps past the terminator), every **practical** `colour·intensity·smoothstep(KEY_EDGE, N·L) / (1 + d²/radius²)` with L the direction to its position.
+  That is the cel look: two tones per light, nothing in between. `rgb = A·irradiance + specular`.
+- **Rim** lights add `(A·0.6 + 0.4)·colour·m` with `m = smoothstep(RIM_FRES, 1 − N·V)·smoothstep(RIM_FACE, N·L)`: a crisp band along the edge that turns
+  from the eye toward the light, on characters and round blocks only (and visible on any colour). Key and practical lights give a hard **highlight disc**
+  where N·H passes `SPEC_EDGE`, scaled by the material (hair 0.75, accent 0.6, skin 0.24, shoes 0.3, round blocks 0.28, flat blocks none).
+  Characters also take a little of the horizon's light on their edges (`SKY_RIM`) and are outlined by a dark line just inside their silhouette
+  (`OUTLINE`, one pixel per 540 of picture height), so they stand out of any background.
+- **Emissive**: `rgb = mix(lit, A, emissive)`, so a sign at 1 is its colour in any light.
+- **Fog**: `mix(rgb, fog.color, smoothstep(near, far, distance from the eye))` for everything, the floor and the lowest part of the sky included.
+  Without fog the far floor still hazes into the horizon colour (`1 − exp(−d/HAZE)`).
+- **Sky**: a gradient from the horizon colour to the top colour over the first 0.7 of the sine of the elevation (`SKY_LIFT`), smoothstepped. It is unlit.
+- **Floor** (a camera above y = 0 sees one): a plane in the tinted ground colour (`lit.DEFAULT_GROUND` mixed with the horizon), lit like a surface, with a soft
+  **sheen** under every key and practical light (a wet street: `FLOOR_SPEC`, `FLOOR_SPEC_EDGE`), a faint 1 m grid (`GRID_ALPHA`, fading over `GRID_FADE` m, filtered
+  over `GRID_SOFT` pixels) and a dark pool under each character (`CONTACT`, radius 0.3·height/1.7 m).
+- **Glass** (opacity < 1) is blended over the picture far to near, after everything opaque, hiding nothing; it is shaded like any block.
+- **Bloom**: what is brighter than `BLOOM_FROM` (linear) and what is emissive glows: that part of the picture is reduced to a quarter of the size, blurred
+  (three box passes at two radii, 0.017 and 0.06 of the reduced height, weighted 0.55 / 0.45), brought back bilinearly and added, × bloom × `BLOOM_GAIN`.
+- Geometry (`lit_geom.py`): the guide mannequin's body with a normal for every vertex (round limbs), eight-sided prisms, a sphere-mesh head whose face
+  (two eyes, a mouth with the lip-sync shape of the frame, a blink bar) and hair are painted per pixel from the vertex's sphere direction, hands as a
+  palm, a block of fingers and a thumb. A block is a box, a 40-sided cylinder or an ellipsoid. A held block is drawn with its holder's stand-in; a block with
+  a 3D model (`asset.model`) is drawn as its box, the models being a guide-image feature.
+
+**Pipeline** (`render(shot, f, size, cast_ids, scene, window, camera, mouths, eyes)`, RGBA)
+- Opaque blocks are painted far to near as polygons into an id picture at twice the resolution by Pillow (a topological order, since a comparison sort
+  loses a lamp behind a wall; blocks that cut through each other are resolved by a z-buffer where they meet). Characters are triangle meshes rasterized into a
+  z-buffer at the same resolution (an entry per pixel: a pixel whose four samples agree is shaded once, an edge pixel per sample). The floor and the sky are
+  worked out at half the resolution and brought up bilinearly; glass, the outline and the bloom follow. Arrays are worked on in chunks that stay in the cache,
+  and what does not depend on the rest runs on threads (numpy and Pillow let go of the interpreter lock in their loops): the floor and the sky and the characters'
+  z-buffer while the blocks are painted, the characters' shading while the blocks are shaded. The picture is the same on one thread and on several
+  (`lit_render.THREADS`, tested); on a machine with free cores the threads take about a fifth off the time.
+- `scene=False` draws the characters alone on transparency (blocks in front of them hide them, what they hold is drawn): the stand-in over a painted background.
+- **In a composite** (`compose.lit_plan`, `_layout_image`, `_stand_in`; the browser's `compositor-lit.js` `litPlan` and `compositor.js`): the cast members
+  whose cel layer shows a mannequin (no drawing is exposed for them, or the held one is stale) are *standing*. When every cast member in view is standing, none of their
+  layers is moved, faded, blended, given effects or a parallax of its own, and a background layer without a picture carries them with no layer having
+  a painted one, the layout stand-in is **one lit picture of the whole scene with the characters in it** (`unified`: fog, glow, pools and glass then work across
+  them) and their layers add nothing; otherwise the layout is lit without characters and each standing character is a lit RGBA layer of its own
+  (moved and faded like any layer). In the browser a character's layer in the unified case still has its hit box (it can be clicked and moved).
+- **Speed**: a lit 1280×720 frame of 6 mannequins and 60 blocks (a back wall, a lamp, a glass pane, 56 boxes; fog, glow, a rim and a practical light) takes
+  **0.42 s at best and 0.50 s as a rule on the laptop this was built on** (a Ryzen 7 5825U, 8 cores at 2 GHz, best and median of 10 runs while the studio, a browser and other
+  builds kept about 8 of its 16 threads busy; it reaches 0.65 s when the machine is saturated, and on one thread the best is 0.58 s and the median 0.67). With 2 mannequins and
+  the same blocks it takes 0.36 s, with none 0.29 s: a mannequin costs about 30 to 40 ms (mesh 7, z-buffer 15, shading 13, the rest in what it adds to the pixels), the floor
+  and sky 80, the blocks 150, the glow 45.
+  `tests/test_lit.py` asserts the frame (below 0.6 s when the machine is quiet, 1 s when it is busy) and prints the time either way. A frame in the browser takes about
+  30 ms at that size on the software GL of a headless Firefox, and a few milliseconds on a GPU.
+
+**In the browser** (the same picture, by WebGL2)
+- `lit-gl.js` draws a frame on the GPU: one full-screen pass for the sky and the floor (it writes their depth), the opaque meshes (blocks, characters; per-pixel
+  material rows in a texture) into a 4× multisampled RGBA16F target with a second output (character coverage, emissive amount), the glass blended over it, a
+  resolve, the outline from the coverage, the bloom (source, two blurs, composite) and the square root to the canvas. It needs WebGL2 with
+  `EXT_color_buffer_float`. A picture is at most 2.4 million pixels and 4096 on a side (a bigger one is drawn smaller and stretched), the dark pools under characters are
+  drawn for the first 12 of them, and a shot's first 8 lights are used. `lit-cpu.js` is the same arithmetic in plain loops, at twice the resolution per sample; it is what runs without WebGL (at about 60 000
+  pixels, a bit over half a second, never while playing) and what `tests/test_lit.py` compares Python with. `lit-geom.js`, `lit-shade.js` and `lit-data.js` follow
+  `lit_geom.py`, `lit_render.py` and `lit.py` step for step (the figures' triangles agree with Python's to 1e-9).
+- `lit-view.js` keeps the pictures (a signature of the view, look, lights, blocks and characters at the frame: a hover or a selection draws nothing again), and the
+  person's choice **Lit / Plain**, remembered in `localStorage` (`animator.look`: `auto`, `lit` or `plain`). Clicking the one the studio would choose anyway puts it
+  back to `auto`, so a shot given a look later follows it. The choice is the same in both views; the Composite's buttons are next to Animatic / Final (and
+  dimmed in Final), the Rig & staging view's next to Guides, and the studio setting is the default under them (`#lit=plain` in the address is a hook for screenshots).
+- **Composite**: with `opts.lit` the compositor draws the layout stand-in and the mannequin stand-ins lit as above; chips on the picture say "lit layout
+  stand-in" and "lit mannequin stand-in", and the top right says `ANIMATIC · LIT`. Playing, a picture is drawn at the draft size like a camera-mapped plate.
+- **Rig & staging**: the scene is the lit picture of the view being looked through (the shot camera's, or the editor's, lit from the shot camera's side), under the
+  overlays; the floor tone, grid, shadows, blocks and mannequins are walked through on a canvas nothing shows of, to know where they are for picking. The selected
+  character's halo is the ring outside its silhouette; ghosts, paths, cones and tags are as before.
+- Measured by hand in headless Firefox (software GL) against `lit_render.py` on the night scene of the tests: mean difference 0.9 of 255 over 640×360
+  (the share of pixels more than 16 levels off 1.3 %, more than 40 levels 0.3 %); the characters alone at 641×363 0.4 (alpha along their edges differs by sample pattern);
+  the Composite's whole path (`web/frame-test.html?lit=1`, the layout and the characters in one picture) against `compose.render_frame(look="lit")` on a street of 50 blocks
+  at 960×540: 0.7. The edges differ because the GPU's multisampling and the CPU's 2×2 samples are laid out differently; colors, light, fog, glow and glass agree.
+  Drawing and reading it back takes about 30 ms a frame at that size in software GL.
+
+**Tests**: `tests/test_lit.py`: the data and its checks, the studio and tool routes, cut overrides, the previs digest, each ingredient of the picture (colours, lights,
+emissive, fog, bloom, sky, glass, outline, mouth and blink, held blocks) changing the pixels it should and not the others, the unchanged default (a shot with no
+look or lights is the grey guide, pixel for pixel; the setting and the flag), the speed, and under node the data, the characters' triangles, the lit plan, the choice of Lit
+or Plain and the cut edits against their Python twins, and the whole picture of `lit-cpu.js` against `lit_render.py` (mean difference under 2.5 of 255).
 
 ## Stale drawings in the animatic (`compose._stale`, `compositor-plate.js` isStale)
 In animatic mode a cel drawing held from frame d is not shown at frame f when it no longer stands for the rig: with J the

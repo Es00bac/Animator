@@ -12,7 +12,8 @@
 <body>
 <!-- Developer page: one frame of a shot drawn by the browser compositor (the code the Composite tab uses) on a canvas of the size
      you give it and nothing else on the page, so a headless screenshot can be compared pixel by pixel with animator/compose.py
-     render_frame (docs/design.md "Titles and credits"). /frame-test.html?shot=<id>&f=<frame>[&w=960][&mode=final|animatic] -->
+     render_frame (docs/design.md "Titles and credits"). /frame-test.html?shot=<id>&f=<frame>[&w=960][&mode=final|animatic][&lit=1] (lit: the
+     animatic's stand-ins in colour and light, as render_frame(look="lit") draws them: "Lit look") -->
 <canvas id="c"></canvas>
 <script type="module">
 import { createCompositor } from '/js/compositor.js';
@@ -31,7 +32,7 @@ g.setTransform(w / shot.width, 0, 0, h / shot.height, 0, 0);
 const comp = createCompositor();
 comp.preload(shot, drawings);
 await new Promise((done) => setTimeout(done, 500));   // let the pictures load
-comp.render(g, shot, Number(q.get('f')) || 0, { W: shot.width, H: shot.height, mode: q.get('mode') || 'final', drawings, rig, pixelScale: w / shot.width });
+comp.render(g, shot, Number(q.get('f')) || 0, { W: shot.width, H: shot.height, mode: q.get('mode') || 'final', drawings, rig, pixelScale: w / shot.width, lit: q.get('lit') === '1' });
 document.title = 'rendered';
 </script>
 </body>

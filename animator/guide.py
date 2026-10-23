@@ -748,6 +748,16 @@ def render_mannequins(shot: dict, f: float, size=(1536, 1024), cast_ids=None, wi
     return _render(shot, f, size, figures, floor=False, blocks=occlude, transparent=True, cam=cam, show=held)
 
 
+def render_lit(shot: dict, f: float, size=(1536, 1024), cast_ids=None, scene: bool = True, window=None, camera=None) -> Image.Image:
+    """The lit animatic of frame f (RGBA; docs/design.md "Lit look"): sky, floor, the layout blocks and the mannequins, cel-shaded by
+    the shot's lights and fogged by its look, from the staging camera. scene=False: the mannequins alone on transparency (blocks in
+    front of them hide them, what they hold is drawn), a stand-in over a painted background. cast_ids: the mannequins drawn
+    (None: all)."""
+    from . import lit_render
+
+    return lit_render.render(shot, f, size, cast_ids=cast_ids, scene=scene, window=window, camera=camera)
+
+
 def held_by(shot: dict, member: dict, f: float) -> list:
     """The layout blocks a cast member holds at frame f, as they are then (rig.object_at)."""
     return [o for o in rig.objects_at(shot, f) if (o.get("held") or {}).get("cast_id") == member["id"]]

@@ -14,6 +14,7 @@ import { applyDraft } from './titles.js';
 import { MOUTH_NAME, mouthAt } from './sound-math.js';
 import { createReview } from './stage-review.js';
 import { createLive } from './stage-live.js';
+import { chooseLook, litNow, lookChoice } from './lit-view.js';
 
 const PAD = 18;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -39,8 +40,10 @@ const SOURCE_LABEL = {
   holdout: () => ['ok', 'holdout', 'Another layer\'s picture, shown only where the chosen layout blocks are, so set pieces painted in it stand in front of the characters.'],
   holdoutoff: () => ['muted', 'out of view', 'None of this holdout\'s layout blocks (or none of the picture it shows) is in view on this frame.'],
   shapes: () => ['ok', 'shapes', 'Vector shapes and effects drawn live.'],
-  standin: () => ['standin', 'mannequin stand-in', 'No approved drawing yet, so the posed mannequin shows where the character will be. Final mode leaves it out.'],
-  layout: () => ['standin', 'layout stand-in', 'No painted background yet, so the layout guide stands in. Final mode leaves it out.'],
+  standin: (l) => (l.lit ? ['standin', 'lit mannequin stand-in', 'No approved drawing yet, so the posed mannequin shows where the character will be, lit by the shot’s lights in its palette. Final mode leaves it out.']
+    : ['standin', 'mannequin stand-in', 'No approved drawing yet, so the posed mannequin shows where the character will be. Final mode leaves it out.']),
+  layout: (l) => (l.lit ? ['standin', 'lit layout stand-in', 'No painted background yet, so the 3D scene stands in, lit: the shot’s look and lights, the blocks’ colors. Final mode leaves it out.']
+    : ['standin', 'layout stand-in', 'No painted background yet, so the layout guide stands in. Final mode leaves it out.']),
   grid: () => ['standin', 'grid stand-in', 'No painted background yet, so a simple floor grid stands in. Final mode leaves it out.'],
   loading: () => ['muted', 'loading…', 'The picture is still loading.'],
   missing: () => ['bad', 'image missing', 'The picture file could not be loaded.'],
@@ -66,6 +69,11 @@ export async function mount(container, ctx) {
     animatic: btn('Animatic', 'Animatic: unfinished pieces show stand-ins (layout guide, mannequin) so you can judge timing and camera.', () => setMode('animatic')),
     final: btn('Final', 'Final: only approved art, exactly what an export will contain. (Drawings waiting for review still show here, outlined, while “In review” is on: an export never has them.)', () => setMode('final')),
   };
+  // Lit or Plain: the 3D stand-ins in color and light (the shot's look, lights and palettes), or the grey guide. Remembered for both 3D views (lit-view.js).
+  const litBtns = {
+    lit: btn('Lit', 'Lit: the layout and the mannequin stand-ins are drawn in color and light, as the shot’s look, lights, block colors and the characters’ palettes say. A shot with none of them is lit by a default key, fill and rim light. Shots that have a look or lights are lit unless you choose Plain.', () => setLook(true)),
+    plain: btn('Plain', 'Plain: the grey guide, as the pose guide draws the layout and the mannequins.', () => setLook(false)),
+  };
   const onionBtn = btn('Onion skin', 'Onion skin: faint red = the previous drawing, green = the next drawing of the selected character.', () => toggle('onion'), 'tog');
   const safeBtn = btn('Safe areas', 'Safe areas: outer line = action-safe, inner line = title-safe (what TVs may crop).', () => toggle('safe'), 'tog');
   const outlineBtn = btn('Layer outline', 'Outline the selected layer so you can see where it sits and how big it is.', () => toggle('outline'), 'tog');
@@ -85,6 +93,7 @@ export async function mount(container, ctx) {
   const hint = el('span', { class: 'stg-hint muted', hidden: true }, 'Click the picture where you want to leave a note · Esc to stop');
   const toolbar = el('div', { class: 'stg-toolbar' },
     el('div', { class: 'stg-seg', role: 'group', 'aria-label': 'Preview mode' }, modeBtns.animatic, modeBtns.final),
+    el('div', { class: 'stg-seg', role: 'group', 'aria-label': 'Animatic look' }, litBtns.lit, litBtns.plain),
     onionBtn, safeBtn, outlineBtn, el('span', { class: 'stg-rig' }, rigBtn, rigOp, rigVal), el('span', { class: 'stg-sep' }), layersBtn, xformBtn,
     el('span', { class: 'stg-sep' }), fitBtn, oneBtn, zoomLabel,
     el('span', { class: 'stg-sep' }), noteBtn, hint);
@@ -117,6 +126,12 @@ export async function mount(container, ctx) {
   // ---- State helpers ---------------------------------------------------------------------------------
   function paintToolbar() {
     for (const [k, b] of Object.entries(modeBtns)) { b.classList.toggle('on', S.mode === k); b.setAttribute('aria-pressed', String(S.mode === k)); }
+    const lit = litOn();
+    for (const [k, b] of Object.entries(litBtns)) {
+      const on = (k === 'lit') === lit;
+      b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on));
+      b.disabled = S.mode === 'final';
+    }
     for (const [b, k] of [[onionBtn, 'onion'], [safeBtn, 'safe'], [outlineBtn, 'outline']]) { b.classList.toggle('on', !!S[k]); b.setAttribute('aria-pressed', String(!!S[k])); }
     for (const [b, on] of [[layersBtn, palette.shown], [xformBtn, S.transform]]) { b.classList.toggle('on', !!on); b.setAttribute('aria-pressed', String(!!on)); }
     rigBtn.classList.toggle('on', rigOn()); rigBtn.setAttribute('aria-pressed', String(rigOn()));
@@ -129,6 +144,10 @@ export async function mount(container, ctx) {
     view.classList.toggle('note-tool', S.tool === 'note');
     zoomLabel.textContent = `${Math.round(V.scale * 100)}%`;
   }
+  // Whether the animatic is drawn lit now: the choice of Lit or Plain, else the studio's setting animatic_look, else whether the shot has a look or lights.
+  const litSetting = () => ctx.state.overview?.settings?.animatic_look ?? null;
+  const litOn = () => !!ctx.state.shot && litNow(ctx.state.shot, litSetting());
+  function setLook(wantLit) { if (ctx.state.shot) chooseLook(ctx.state.shot, litSetting(), wantLit); }
   function setMode(m) { S.mode = m; store.set('mode', m); paintToolbar(); draw(); }
   function toggle(k) { S[k] = !S[k]; store.set(k, S[k]); paintToolbar(); draw(); }
   function toggleRig() { const k = S.mode === 'final' ? 'rigFinal' : 'rigAnimatic'; S[k] = !S[k]; store.set(k, S[k]); paintToolbar(); draw(); }
@@ -205,6 +224,7 @@ export async function mount(container, ctx) {
       onion: S.onion && cel ? { layerId: cel.id, opacity: 0.25 } : null,
       selectedLayerId: S.outline ? ctx.state.selection.layerId : null,
       rigOverlay: rigOn() && rig ? { opacity: S.rigOpacity } : null,
+      lit: S.mode === 'animatic' && litOn(),
     });
     lastRep = rep;
     rv.update(rep, shot, f); live.update(rep);
@@ -248,14 +268,15 @@ export async function mount(container, ctx) {
     // Who is speaking at this frame (an approved take of a spoken line), and the mouth the lip sync gives them.
     const speaking = (shot.audio || []).filter((c) => c.kind === 'dialog' && c.take && f >= c.start && f < c.start + Math.ceil(c.take.seconds * fps))
       .map((c) => [shot.cast.find((m) => m.id === c.cast_id)?.name || 'Someone', c.text, mouthAt(shot, c.cast_id, f)]);
-    const sig = [f, shot.duration, fps, S.mode, rigOn(), busy.map((j) => j.id).join(), chips.map((c) => `${c[0]}:${c[1]}`).join('|'), cam?.text, speaking.map((x) => x.join(':')).join('|')].join('#');
+    const lit = rep.layers.some((l) => l.lit);   // (some stand-in is drawn lit)
+    const sig = [f, shot.duration, fps, S.mode, rigOn(), lit, busy.map((j) => j.id).join(), chips.map((c) => `${c[0]}:${c[1]}`).join('|'), cam?.text, speaking.map((x) => x.join(':')).join('|')].join('#');
     if (sig === hudSig) return;
     hudSig = sig;
     hudCam.hidden = !cam;
     if (cam) { hudCam.lastChild.textContent = cam.text; hudCam.title = cam.title; hudCam.style.setProperty('--chip-cam', `var(--cam-${cam.slot})`); }
     hudFrame.textContent = `Frame ${f} / ${shot.duration - 1} · ${timecode(f, fps)} · ${fps} fps`;
-    hudMode.textContent = (S.mode === 'final' ? 'FINAL' : 'ANIMATIC') + (rigOn() ? ' + RIG' : '');
-    hudMode.title = rigOn() ? 'The rig overlay is a preview aid; it is never part of an export.' : '';
+    hudMode.textContent = (S.mode === 'final' ? 'FINAL' : 'ANIMATIC') + (lit ? ' · LIT' : '') + (rigOn() ? ' + RIG' : '');
+    hudMode.title = rigOn() ? 'The rig overlay is a preview aid; it is never part of an export.' : lit ? 'The 3D stand-ins are drawn in color and light (the shot’s look, lights and palettes).' : '';
     hudBusy.hidden = !busy.length;
     if (busy.length) hudBusy.lastChild.textContent = busy.some((j) => j.type === 'background') ? 'Painting background…' : 'Drawing…';
     hudBusy.title = busy.map((j) => j.title).join('\n');
@@ -324,6 +345,8 @@ export async function mount(container, ctx) {
   const ro = new ResizeObserver(() => invalidate());
   ro.observe(view);
   comp.onLoad(invalidate);
+  lookChoice.on(() => { paintToolbar(); invalidate(); });   // (the Rig & staging view's Lit and Plain are these too)
+  ctx.on('overview', () => { paintToolbar(); invalidate(); });   // (the studio's setting animatic_look may have changed)
   loadRig(ctx.api).then((r) => { rig = r; invalidate(); }).catch((e) => console.error('rig', e));
   ctx.on('frame', () => { draw(); notes.sync(); if (!ctx.state.playing) palette.sync(); });
   ctx.on('playing', () => { invalidate(); palette.sync(); });   // a still frame is drawn at full density
@@ -334,6 +357,7 @@ export async function mount(container, ctx) {
       if (!ctx.state.scenePlay) { V.fit = true; comp.clear(); }
     }
     comp.preload(shot, ctx.state.drawings);
+    paintToolbar();   // (Lit or Plain follows the shot: it has a look or lights, or not)
     draw(); notes.sync(); palette.sync();
   });
   ctx.on('project', () => { if (!ctx.state.shot) { draw(); palette.sync(); } });
@@ -348,10 +372,11 @@ export async function mount(container, ctx) {
   onLockChange(() => invalidate());   // a locked layer loses its handles
   ctx.stage = { comp, state: S, view: V, draw, ro, gizmo, palette, setMode, review: rv, live, get report() { return lastRep; } };   // setMode: the previs banner's Play shows the animatic
 
-  // Dev hook for screenshots: #final #onion #safe #outline #zoom100 #frame=24 #note=<n> (open the nth pin) #lpfloat (palette floating)
+  // Dev hook for screenshots: #final #lit=plain #onion #safe #outline #zoom100 #frame=24 #note=<n> (open the nth pin) #lpfloat (palette floating)
   // #notransform (transform tools off); with the Shot tab's &layer=<n> the nth layer from the top is selected and shows its box.
   const hp = new URLSearchParams(location.hash.slice(1));
   if (hp.has('final')) S.mode = 'final';
+  if (hp.get('lit')) lookChoice.set(hp.get('lit'));   // #lit=lit|plain|auto
   if (hp.has('onion')) S.onion = true;
   if (hp.has('safe')) S.safe = true;
   if (hp.has('outline')) S.outline = true;
