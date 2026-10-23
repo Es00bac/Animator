@@ -687,6 +687,7 @@ class _Review:
         self.runs = _runs_of_drawings(rows)
         for i, r in enumerate(rows):
             r["i"] = i
+        self.by_f = {r["f"]: r["i"] for r in rows}
         self.flags = []
         self.overlap = {}   # {drawing frame: how well its outline lies on the guide's} (pose)
         self.checked = {"pairs": 0, "plants": 0, "sheet": bool(sheet), "poses": 0, "sizes": 0}   # what the checks had to look at
@@ -1362,11 +1363,46 @@ class _Review:
                       also=[runs[t[0]]["d"] for t in gb], numbers={"overlap": round(v, 3), "median": round(med, 3)})
 
     # -- 7. holds ---------------------------------------------------------------------------------------------------
+    def in_view(self, f, point) -> bool:
+        """Whether a point of the shot frame (pixels) is in the picture at frame f, and not hidden by what stands in front."""
+        i = self.by_f[f]
+        c = self.rows[i]["rig"].T @ np.array([point[0], point[1], 1.0])
+        x, y = c[0] / c[2], c[1] / c[2]
+        if not (0 <= x < self.size[0] and 0 <= y < self.size[1]):
+            return False
+        hide = self.hidden(i)
+        return hide is None or not hide[int(y), int(x)]
+
+    def pose_gap(self, d, f):
+        """(shot_qa's pose error of the drawing of frame d at frame f, the same over the joints that show): `qa.pose_error`, the largest
+        distance between a joint of the rig at d (carried to f as the compositor carries the drawing) and at f, over the figure's
+        height; and the largest of those among the joints that are in the picture and not hidden at f, where the rig has them or where
+        the drawing has them. (None, None) when the figure is not on screen."""
+        r = self._qrig
+        pd, _ = r.at(d)
+        pf, box = r.at(f)
+        if not box:
+            return None, None
+        h = max(1.0, box[3] - box[1])
+        C = qa._carry(self.shot, self.layer, self.member, d, f)
+        points = qa.PART_POINTS.get(self.layer.get("part") or "", qa.JOINTS)
+        allj, shown = 0.0, 0.0
+        for j, (x, y) in pd.items():
+            if j not in pf or j not in points:
+                continue
+            q = C @ np.array([x, y, 1.0])
+            e = math.hypot(q[0] - pf[j][0], q[1] - pf[j][1]) / h
+            allj = max(allj, e)
+            if self.in_view(f, pf[j]) or self.in_view(f, q[:2]):
+                shown = max(shown, e)
+        return allj, shown
+
     def holds(self):
         """A drawing held over frames while the rig moves on from the pose it was made for: the slideshow shot_qa's pose error
         says, from the rig alone (so a figure the frame cuts off is as measurable as any): the rig's joints at the drawing's frame,
-        carried to the frame as the compositor carries it, against the rig's joints there, over the figure's height. The same
-        function as shot_qa, and the animatic's own `stale` test, so the numbers agree."""
+        carried to the frame as the compositor carries it, against the rig's joints there, over the figure's height; of the joints that
+        show (a foot out of the picture moving behind a counter is nobody's slideshow). shot_qa's own function, and the animatic's own
+        `stale` test, so the numbers agree where the whole figure shows."""
         if self._qrig is None:
             self._qrig = qa._Rig(self.shot, self.member)
         r = self._qrig
@@ -1377,13 +1413,23 @@ class _Review:
                 continue
             seen = {}
 
-            def err(f, d=d):
+            def gap(f, d=d):
                 if f not in seen:
-                    seen[f] = qa.pose_error(r, self.shot, self.layer, self.member, d, f)
+                    seen[f] = self.pose_gap(d, f)
                 return seen[f]
+
+            def err(f):   # (what shows of it)
+                return gap(f)[1]
             step = 1 if len(held) <= 40 else len(held) // 20   # (every frame of a hold, every few of a very long one)
             errs = [(e, f) for f in dict.fromkeys(held[::step] + [held[-1]]) if (e := err(f)) is not None]
-            if not errs or max(errs)[0] < HOLD_POSE:
+            if not errs:
+                continue
+            if max(errs)[0] < HOLD_POSE:
+                every = max((gap(f)[0], f) for _e, f in errs)
+                if every[0] >= HOLD_POSE:   # it moves, but only where nothing shows
+                    self.skip("hold", self.by_f[every[1]], f"{self.who} moves on from the drawing of frame {d} (shot_qa's pose error "
+                                                           f"{every[0]:.2f} by frame {every[1]}) only where nothing shows: out of the picture or "
+                                                           f"behind what stands in front")
                 continue
             worst, fw = max(errs)
             first = min(f for e, f in errs if e >= HOLD_POSE)
@@ -1397,8 +1443,10 @@ class _Review:
             stale = [] if stale_from is None else [stale_from]
             nxt = next((x for x in self.frames if x > d), None)
             span = f"frames {first}–{last}" if last > first else f"frame {first}"
+            allj = gap(fw)[0]
             text = (f"{span} hold the drawing of frame {d} while {self.who}’s pose moves on: by frame {fw} the rig is {worst:.2f} of "
                     f"the figure’s height from it (shot_qa’s limit is {HOLD_POSE:.2f}"
+                    + (f"; shot_qa counts {allj:.2f}, joints out of the picture too" if allj - worst > 0.005 else "")
                     + (f"; the animatic stops showing the drawing from frame {stale[0]}" if stale else "") + ")")
             if nxt is not None:
                 text += f"; at frame {nxt} it jumps to the next drawing. Draw in-betweens between {d} and {nxt}."
@@ -1411,7 +1459,8 @@ class _Review:
             self.flag("hold", [first, last], max(worst / HOLD_POSE, 1.6 if stale else 0.0), text, note, fw,
                       draw_frame=(d + nxt) // 2 if nxt is not None else first, do="inbetween" if nxt is not None else "draw",
                       between=[d, nxt] if nxt is not None else None,
-                      numbers={"pose_err": round(worst, 4), "bound": HOLD_POSE, "stale_from": stale[0] if stale else None,
+                      numbers={"pose_err": round(allj, 4), "in_view_err": round(worst, 4), "bound": HOLD_POSE,
+                               "stale_from": stale[0] if stale else None,
                                "drawing": d, "next": nxt, "held": [first, last]})
 
     # -- 8. frames with nothing -------------------------------------------------------------------------------------
@@ -1635,7 +1684,7 @@ def not_checked(unchecked) -> str:
     seen = {}
     for u in unchecked:
         seen.setdefault(u["check"], u["reason"])
-    names = {"pop": "pops", "size": "size", "pose": "pose", "feet": "feet"}
+    names = {"pop": "pops", "size": "size", "pose": "pose", "feet": "feet", "hold": "holds"}
     return "; ".join(f"{names.get(c, c)}: {why}" for c, why in seen.items())
 
 

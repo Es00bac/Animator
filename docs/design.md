@@ -1016,7 +1016,9 @@ checks found nothing, and the person (or the director, looking at the sheet) dec
 - **Holds.** A drawing held over frames while the rig moves on from the pose it was made for is flagged (`hold`, from the rig alone, so
   a figure the frame cuts off is as measurable as any): for each held frame, `qa.pose_error` of the drawing's frame against that frame
   (the rig's joints at the drawing's frame, carried to the frame as the compositor carries it, against the joints there, over the
-  figure's height: shot_qa's own function), flagged from `HOLD_POSE` = 0.06, shot_qa's default `pose_bound`, over the frames from the first
+  figure's height: shot_qa's own function, taken over the joints that are in the picture and not hidden at that frame, `pose_gap`: the same
+  number where the whole figure shows, and a shin that swings below the picture, which shot_qa counts, is no slideshow and is said
+  in `unchecked` instead), flagged from `HOLD_POSE` = 0.06, shot_qa's default `pose_bound`, over the frames from the first
   one past it to the end of the hold; `compose._stale` (the animatic's own test) names the frame from which the animatic stops showing
   the drawing. Severity is how far the rig moved: the worst error over 0.06, and at least medium once the animatic gives the drawing
   up. The answer says it plainly ("frames 1–24 hold the drawing of frame 0 while Hana's pose moves on: by frame 24 the rig is 0.31 of

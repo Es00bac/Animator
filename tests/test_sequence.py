@@ -469,6 +469,30 @@ class SequenceTest(unittest.TestCase):
         self.assertEqual(result["flags"], [])
         self.assertEqual([x["shown"] for x in result["layers"][0]["rows"][1:25]], [0] * 24)    # held for a whole second, and fine
 
+    def test_a_hold_is_judged_on_the_joints_that_show(self):
+        # a close shot: the legs are out of the picture. A shin that swings below it is a pose error to shot_qa, and nobody's slideshow.
+        run = Run(self.s, duration=40, w=1280, h=720).close_up()
+        self.s.set_pose_key(run.shot_id, run.cast["id"], 24, joints={"l_knee": [90.0, 0.0, 0.0]})
+        for f in (0, 25):
+            run.draw(f, *run.mannequin(f))
+        shot = run.shot
+        layer = next(l for l in shot["layers"] if l["id"] == run.layer_id)
+        self.assertGreater(qa.pose_error(qa._Rig(shot, shot["cast"][0]), shot, layer, shot["cast"][0], 0, 24), sequence.HOLD_POSE)
+        result = run.review()
+        self.assertEqual([f for f in result["flags"] if f["kind"] == "hold"], [])
+        said = [u for u in result["unchecked"] if u["check"] == "hold"]       # said, with why, not skipped silently
+        self.assertEqual(len(said), 1)
+        self.assertIn("only where nothing shows", said[0]["reason"])
+        self.assertIn("holds: Bob moves on from the drawing of frame 0", result["summary"])
+        # the same shot, an arm that waves: that shows, and it is a hold
+        wave = Run(self.s, duration=40, w=1280, h=720).close_up()
+        self.s.apply_preset(wave.shot_id, wave.cast["id"], 24, "wave_right")
+        for f in (0, 25):
+            wave.draw(f, *wave.mannequin(f))
+        holds = [f for f in wave.review()["flags"] if f["kind"] == "hold"]
+        self.assertEqual([f["action"]["between"] for f in holds], [[0, 25]])
+        self.assertLessEqual(holds[0]["numbers"]["in_view_err"], holds[0]["numbers"]["pose_err"])
+
     # -- a figure that runs off the picture, or is hidden by what stands in front ---------------------------------------------------
     def close_run(self, holdout=False, other=None, extra=False, **faults):
         """Twelve drawings of a close shot (the mannequin's own renders); frame 6 has the faults asked for: scale, shift,
