@@ -9,6 +9,7 @@ import { createNotes } from './stage-notes.js';
 import { createGizmo } from './stage-gizmo.js';
 import { createPalette } from './stage-layers.js';
 import { onLockChange } from './layer-lock.js';
+import { MOUTH_NAME, mouthAt } from './sound-math.js';
 
 const PAD = 18;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -211,7 +212,10 @@ export async function mount(container, ctx) {
       const [kind, text, tip] = (SOURCE_LABEL[l.source] || (() => ['muted', l.kind === 'cel' ? 'no drawing yet' : 'no image', 'Nothing to show for this layer here.']))(l);
       return [kind, `${l.name || l.kind} · ${text}`, tip];
     });
-    const sig = [f, shot.duration, fps, S.mode, rigOn(), busy.map((j) => j.id).join(), chips.map((c) => `${c[0]}:${c[1]}`).join('|')].join('#');
+    // Who is speaking at this frame (an approved take of a spoken line), and the mouth the lip sync gives them.
+    const speaking = (shot.audio || []).filter((c) => c.kind === 'dialog' && c.take && f >= c.start && f < c.start + Math.ceil(c.take.seconds * fps))
+      .map((c) => [shot.cast.find((m) => m.id === c.cast_id)?.name || 'Someone', c.text, mouthAt(shot, c.cast_id, f)]);
+    const sig = [f, shot.duration, fps, S.mode, rigOn(), busy.map((j) => j.id).join(), chips.map((c) => `${c[0]}:${c[1]}`).join('|'), speaking.map((x) => x.join(':')).join('|')].join('#');
     if (sig === hudSig) return;
     hudSig = sig;
     hudFrame.textContent = `Frame ${f} / ${shot.duration - 1} · ${timecode(f, fps)} · ${fps} fps`;
@@ -220,7 +224,9 @@ export async function mount(container, ctx) {
     hudBusy.hidden = !busy.length;
     if (busy.length) hudBusy.lastChild.textContent = busy.some((j) => j.type === 'background') ? 'Painting background…' : 'Drawing…';
     hudBusy.title = busy.map((j) => j.title).join('\n');
-    hudBL.replaceChildren(...chips.map(([kind, text, tip]) => el('span', { class: `stg-chip ${kind}`, title: tip }, el('i'), text)));
+    hudBL.replaceChildren(...speaking.map(([name, text, shape]) => el('span', { class: 'stg-chip voice', title: `${name} is speaking this line; the mannequin’s mouth follows the recording${shape ? `: ${MOUTH_NAME[shape] || shape}` : ''}.` },
+      el('i'), `${name}: “${text.length > 40 ? `${text.slice(0, 39)}…` : text}”${shape ? ` · mouth ${MOUTH_NAME[shape] || shape}` : ''}`)),
+    ...chips.map(([kind, text, tip]) => el('span', { class: `stg-chip ${kind}`, title: tip }, el('i'), text)));
   }
 
   // ---- Pointer: select and move layers, pan, wheel zoom, note tool ---------------------------------------------------

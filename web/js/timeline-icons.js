@@ -25,6 +25,10 @@ const ICONS = {
   pencil: '<path d="M3 13l.8-3.2 7-7 2.4 2.4-7 7z"/>',
   fill: '<path d="M2.5 11.5h2.8M7 11.5h2.8M11.5 11.5H14"/><rect x="2.5" y="4" width="3.2" height="5" rx=".6"/><rect x="9.3" y="4" width="3.2" height="5" rx=".6"/>',
   note: '<path d="M2.6 3.4h10.8v7H8.6L5.6 13.2v-2.8H2.6z"/><path d="M5.2 6.9h5.6"/>',
+  stop: `<rect x="4" y="4" width="8" height="8" rx="1.2" ${SOLID}/>`,
+  sound: '<path d="M2.6 6.2h2.4L8.6 3.4v9.2L5 9.8H2.6z"/><path d="M10.8 5.6a3.4 3.4 0 0 1 0 4.8M12.6 3.9a5.8 5.8 0 0 1 0 8.2"/>',
+  soundoff: '<path d="M2.6 6.2h2.4L8.6 3.4v9.2L5 9.8H2.6z"/><path d="M11 6l3 4M14 6l-3 4"/>',
+  wave: '<path d="M2 8h1.2M4.6 5.4v5.2M7 3.4v9.2M9.4 5v6M11.8 6.4v3.2M14 8h-.2"/>',
 };
 
 export function icon(name, size = 16) {

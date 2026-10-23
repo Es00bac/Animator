@@ -4,6 +4,7 @@ import { exposure } from './rig3d.js';
 import { STATUS_LABEL } from './ui.js';
 import { intentPhrase } from './intents.js';
 import { jobAt, stateAt, stripTip } from './timeline-frames.js';
+import { describeSound, soundHit, soundRows } from './timeline-sound.js';
 
 export const HEAD_W = 220;
 export const RULER_H = 46;
@@ -58,6 +59,7 @@ export function buildModel(state) {
     }
     rows.push(row);
   }
+  rows.push(...soundRows(state));   // dialogue, effects, music and ambience under the layers
   let y = 0;
   for (const r of rows) { r.y = y; y += r.h; }
   return { rows, total: y, jobs, duration };
@@ -108,6 +110,7 @@ export class Geo {
 function diamondsOf(row) {
   const L = lanes(row);
   if (row.type === 'cam2d' || row.type === 'cam3d') return row.keys.map((k) => ({ kind: row.type, f: k.f, key: k, y: L.pose }));
+  if (row.type === 'sound') return [];
   const out = [];
   for (const [f, props] of row.xform) out.push({ kind: 'xform', f, props, y: L.xform });
   for (const k of row.poseKeys || []) out.push({ kind: 'pose', f: k.f, key: k, y: L.pose });
@@ -125,6 +128,11 @@ export function hitTest(M, geo, x, y, noteHits = []) {
   if (!row) return { area: 'empty', frame };
   const out = { area: 'row', row, frame, outside: geo.frameAt(x) < 0 || geo.frameAt(x) >= geo.duration };
   const ry = yy - row.y;
+  if (row.type === 'sound') {   // a block of the sound lanes: the cue under the pointer, and whether it is the body or the right end
+    const hit = soundHit(row, geo, x, ry);
+    if (hit) Object.assign(out, hit);
+    return out;
+  }
   const dist = (d) => Math.hypot(x - geo.cx(d.f), ry - d.y);
   const near = diamondsOf(row).filter((d) => Math.abs(x - geo.cx(d.f)) <= 7 && Math.abs(ry - d.y) <= (d.kind === 'xform' ? 6 : 8)).sort((a, b) => dist(a) - dist(b));
   if (near.length) out.diamond = near[0];
@@ -159,6 +167,7 @@ export function describe(hit, M, state) {
   }
   if (hit.area !== 'row') return null;
   const { row, frame } = hit;
+  if (row.type === 'sound') return describeSound(hit, fps);
   if (hit.diamond) return describeKey(hit.diamond, row, fps);
   if (hit.strip) return stripTip(row, frame, M, fps, hit.hold);
   if (row.type === 'cel') {

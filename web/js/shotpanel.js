@@ -5,6 +5,7 @@ import { cameraValues } from './compositor.js';
 import { section, row, note, btn, iconBtn, numInput, textInput, selectInput, fmt, EASE_OPTIONS, timeLabel } from './shotpanel-ui.js';
 import { layerInspector } from './shotpanel-layer.js';
 import { createExports } from './shotpanel-export.js';
+import { voiceOfAsset } from './sound-math.js';
 
 const KIND_TAG = { background: 'BG', cel: 'CEL', vector: 'VEC', image: 'IMG', guide: 'GUIDE' };
 const CAM_FIELDS = [
@@ -106,10 +107,11 @@ export function mount(container, ctx) {
     const shot = ctx.state.shot, sel = ctx.state.selection;
     const assets = (ctx.state.assets || []).filter((a) => a.kind === 'character' || a.kind === 'composite');
     const rows = shot.cast.map((c) => {
-      const asset = (ctx.state.assets || []).find((a) => a.id === c.asset_id);
+      const asset = (ctx.state.assets || []).find((a) => a.id === c.asset_id), voice = voiceOfAsset(asset, ctx.state.assets);
       const open = () => { ctx.select('castId', c.id); if (c.layer_id) ctx.select('layerId', c.layer_id); };
       return el('div', { class: `sp-cast${sel.castId === c.id ? ' sel' : ''}`, onclick: open },
-        el('div', { class: 'sp-cast-main' }, el('b', {}, c.name), el('small', {}, `${asset ? `${asset.name} · ${asset.kind}` : 'library item missing'} · ${c.keys.length} pose key${c.keys.length === 1 ? '' : 's'}`)),
+        el('div', { class: 'sp-cast-main' }, el('b', {}, c.name), el('small', {}, `${asset ? `${asset.name} · ${asset.kind}` : 'library item missing'} · ${c.keys.length} pose key${c.keys.length === 1 ? '' : 's'}`),
+          el('small', { class: voice ? '' : 'sp-novoice', title: voice ? 'The voice that speaks their lines (Characters, Voice)' : 'Without a voice their lines cannot be recorded: give them one in Characters, Voice' }, voice ? `voice: ${voice.voice.name}` : 'no voice yet')),
         btn('Layer', (e) => { e.stopPropagation(); open(); }, 'sp-mini', 'Select this character’s drawing layer'),
         iconBtn('trash', 'Remove from this shot', async () => {
           const ok = await ctx.modal('Remove from shot?', el('p', {}, `Take “${c.name}” out of this shot? Its drawing layer and drawings in this shot go with it.`), [{ label: 'Keep', value: false }, { label: 'Remove', value: true, primary: true }]);

@@ -2,6 +2,14 @@
 import { el } from './ui.js';
 import { btn, segmented } from './shotpanel-ui.js';
 
+// What an MP4 export does about sound (the studio's report when it starts: cues, mixed, silent): the cues without an approved take are silent.
+function soundLine(a) {
+  const quiet = (a.silent || []).length;
+  if (!quiet) return el('small', { class: 'sp-snd', title: 'Every sound of the shot has an approved take and is mixed into the video.' }, `Sound: all ${a.cues} ${a.cues === 1 ? 'sound is' : 'sounds are'} mixed in.`);
+  return el('small', { class: 'sp-snd warn', title: a.silent.map((s) => s.why).join('\n') },
+    `Sound: ${a.mixed} of ${a.cues} ${a.cues === 1 ? 'sound is' : 'sounds are'} mixed in; ${quiet} ${quiet === 1 ? 'has' : 'have'} no approved take and will be silent. Make and approve takes first to hear ${quiet === 1 ? 'it' : 'them'}.`);
+}
+
 export function createExports(kit) {
   const ctx = kit.ctx;
   const items = new Map(); // export id -> {id, shot_id, format, mode, status, done, total, url, error}
@@ -24,7 +32,8 @@ export function createExports(kit) {
             : x.status === 'failed' ? el('span', { class: 'sp-bad', title: x.error || '' }, 'Failed')
               : el('span', { class: 'muted' }, x.total ? `${x.done}/${x.total} frames` : 'Starting…')),
         x.status === 'running' ? el('div', { class: 'sp-bar', role: 'progressbar', 'aria-valuenow': pct, 'aria-valuemin': 0, 'aria-valuemax': 100 }, el('i', { style: { width: `${pct}%` } })) : null,
-        x.status === 'failed' && x.error ? el('small', { class: 'sp-bad' }, x.error) : null);
+        x.status === 'failed' && x.error ? el('small', { class: 'sp-bad' }, x.error) : null,
+        x.audio && x.format !== 'png' ? soundLine(x.audio) : null);
     }));
   }
 

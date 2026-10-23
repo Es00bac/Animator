@@ -14,7 +14,8 @@ export async function mount(container, ctx) {
   container.classList.add('ag', 'p-scroll');
   const S = { directors: [], dirError: null, codex: null, more: {}, sig: '' };
   const settings = () => ctx.state.overview?.settings || {};
-  const jobs = (st) => ctx.state.jobs.filter((j) => j.status === st);
+  const jobs = (st) => ctx.state.jobs.filter((j) => j.status === st && j.type !== 'audio');   // pictures: Codex draws them
+  const takes = (...st) => ctx.state.jobs.filter((j) => j.type === 'audio' && st.includes(j.status));   // sound: ElevenLabs records them
 
   async function loadDirectors() {
     try { S.directors = await api.get('/api/directors'); S.dirError = null; } catch (e) { S.directors = []; S.dirError = e.message; }
@@ -42,11 +43,17 @@ export async function mount(container, ctx) {
   function summary() {
     const o = ctx.state.overview, j = o?.jobs || {};
     const dirWorking = S.directors.filter((d) => d.state === 'working').length;
+    // The overview counts every job; a take of sound is recorded by ElevenLabs on its own workers, so the two are told apart.
+    const count = (st, audio) => ctx.state.jobs.filter((x) => (x.type === 'audio') === audio && x.status === st).length;
+    const sndR = count('running', true), sndQ = count('queued', true) + count('waiting', true);
+    const picR = Math.max(0, (j.running || 0) - sndR), picQ = Math.max(0, (j.queued || 0) - count('queued', true)), picW = Math.max(0, (j.waiting || 0) - count('waiting', true));
+    const on = settings().audio_enabled !== false, paused = !!settings().queue_paused;
     const line = (who_, text, tab) => el('div', { class: 'ag-wait' }, el('b', {}, `${who_}: `), tab ? el('button', { class: 'p-link', onclick: () => ctx.showTab('right', tab) }, text) : text);
     return el('div', { class: 'ag-summary' },
       line('Waiting on you', j.review || o?.open_notes ? [j.review ? `${j.review} to review` : '', o?.open_notes ? `${o.open_notes} open note${o.open_notes === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ') : 'nothing. You are caught up.', j.review ? 'review' : o?.open_notes ? 'notes' : null),
-      line('Waiting on Codex', settings().queue_paused ? `paused (${(j.queued || 0) + (j.running || 0)} drawings held)` : (j.running || j.queued) ? `${j.running || 0} drawing now · ${j.queued || 0} in line` : 'idle'),
-      line('Waiting on earlier drawings', j.waiting ? `${j.waiting}` : 'none'),
+      line('Waiting on Codex', settings().queue_paused ? `paused (${picQ + picR} drawings held)` : (picR || picQ) ? `${picR} drawing now · ${picQ} in line` : 'idle'),
+      line('Waiting on ElevenLabs', !on ? 'sound is switched off' : paused ? `paused (${sndQ + sndR} takes held)` : (sndR || sndQ) ? `${sndR} recording now · ${sndQ} in line` : 'idle'),
+      line('Waiting on earlier drawings', picW ? `${picW}` : 'none'),
       line('Waiting on the director', dirWorking ? `${dirWorking} conversation${dirWorking === 1 ? ' is' : 's are'} working` : 'nobody is working right now', 'director'));
   }
 
@@ -98,6 +105,20 @@ export async function mount(container, ctx) {
       }) : [el('div', { class: 'p-hint' }, 'Nothing is waiting.')]));
   }
 
+  // The sound queue: takes are jobs too, but ElevenLabs records them on workers of their own (audio_workers), and the drawings never wait for them.
+  function soundSection() {
+    const s = settings(), on = s.audio_enabled !== false, w = Math.max(0, +s.audio_workers || 0), paused = !!s.queue_paused;
+    const running = takes('running'), line = takes('queued', 'waiting').sort((a, b) => (a.priority || 0) - (b.priority || 0) || a.created - b.created);
+    const row = (j, detail) => el('div', { class: 'ag-job' }, el('div', { class: 'ag-jobmain' }, el('b', {}, j.title || 'A take'), el('div', { class: 'p-hint' }, detail)),
+      el('button', { class: 'sm ghost danger', title: 'Stop this take and remove it from the queue', onclick: () => cancel(j) }, 'Cancel'));
+    return section('Sound queue (ElevenLabs records every take)', 'Each take is one request to ElevenLabs, made next to the drawings: neither waits for the other. The Pause queue button holds both.',
+      el('p', { class: 'p-hint' }, !on ? 'Sound is switched off in Settings: nothing is recorded.' : paused ? 'Paused: takes in progress finish; nothing new starts.' : `Up to ${w} take${w === 1 ? '' : 's'} are recorded at once${w ? '' : ' (0 holds them all: change it in Settings)'}.`),
+      el('div', { class: 'ag-sub' }, `Recording now (${running.length})`),
+      ...(running.length ? running.map((j) => row(j, [`${j.worker || 'ElevenLabs'} · `, el('span', { class: 'ag-el', dataset: { since: jobSince(j) } }, elapsed(jobSince(j)))])) : [el('div', { class: 'p-hint' }, 'Nothing is being recorded.')]),
+      el('div', { class: 'ag-sub' }, `In line (${line.length})`),
+      ...(line.length ? more('takes', line, (j) => row(j, !on ? 'Held: sound is off' : paused ? 'Held: the queue is paused' : j.status === 'waiting' ? 'Being prepared' : 'Waiting for a free worker')) : [el('div', { class: 'p-hint' }, 'Nothing is in line.')]));
+  }
+
   function directorsSection() {
     const stop = async (d) => { try { await api.post(`/api/directors/${d.id}/stop`); ctx.toast('Stopped', 'ok'); loadDirectors(); ctx.refresh('overview'); } catch (e) { ctx.toast(e.message, 'error'); } };
     return section('Director conversations', 'A director is a Claude (or Codex) session that operates the studio for you.',
@@ -122,12 +143,12 @@ export async function mount(container, ctx) {
 
   function draw() {
     const s = settings();
-    const sig = JSON.stringify([ctx.state.agents?.map((a) => [a.id, a.state, a.task, a.kind]), ['running', 'queued', 'waiting'].map((st) => jobs(st).map((j) => [j.id, j.updated])),
+    const sig = JSON.stringify([ctx.state.agents?.map((a) => [a.id, a.state, a.task, a.kind]), ['running', 'queued', 'waiting'].map((st) => jobs(st).map((j) => [j.id, j.updated])), takes('running', 'queued', 'waiting').map((j) => [j.id, j.status, j.updated]), s.audio_enabled, s.audio_workers,
       s.queue_paused, s.image_workers, s.review_policy, S.directors.map((d) => [d.id, d.state, d.title, d.message_count ?? (d.messages || []).length]), S.dirError, S.codex, S.more, ctx.state.overview?.jobs, ctx.state.overview?.open_notes]);
     if (sig === S.sig) return;
     S.sig = sig;
     const top = container.scrollTop;
-    container.replaceChildren(summary(), agentsSection(), queueSection(), directorsSection(), policySection());
+    container.replaceChildren(summary(), agentsSection(), queueSection(), soundSection(), directorsSection(), policySection());
     container.scrollTop = top;
   }
   const later = debounced(draw, 50);

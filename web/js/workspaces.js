@@ -88,6 +88,7 @@ export async function mount(host, ctx) {
         startNew: () => nav({ ws: S.ws, isNew: true }, 'push'),
         byHand: () => byHand(),
         fill: (t) => S.chat?.fill(t),
+        ask: async (t) => { if (await S.chat?.send(t)) ctx.toast('The director has your request. Its answer appears on the right.', 'ok', 4500); },
         onTab: (tab) => { S.tab = tab; writeHash('replace'); },
       });
       S.chat = await createChat(dir, ctx, {

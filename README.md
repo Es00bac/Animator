@@ -56,14 +56,31 @@ live in the browser, or in the [desktop app](#desktop-app) that wraps it.
 
 | Area | What it shows |
 |---|---|
-| Top bar | Workspace switcher (Studio, Characters, Outfits, Accessories, Props, Environments), project and shot, live agent chips, queue summary, pause/resume, settings |
-| Design workspaces | Each kind of thing is designed in its own place: its items (left), the open item's description and reference sheet (centre; for characters also **Body & rig** with a live mannequin preview, and **Markers**; for environments the **Floor plan** area), and a director conversation scoped to that workspace and item (right). `#ws=character&asset=…` in the URL returns to one |
+| Top bar | Workspace switcher (Studio, Characters, Outfits, Accessories, Props, Environments), project and shot, live agent chips, queue summary, pause/resume, settings (including **Sound**: on or off, recordings at once, the monthly allowance, the voice model, and what has been spent) |
+| Design workspaces | Each kind of thing is designed in its own place: its items (left), the open item's description and reference sheet (centre; for characters also **Body & rig** with a live mannequin preview, **Markers**, and **Voice**: the voice they have with a sample to play, a search through the ElevenLabs account's voices with previews, and a voice designed from a description, auditioned and kept; for environments the **Floor plan** area), and a director conversation scoped to that workspace and item (right). `#ws=character&asset=…` in the URL returns to one |
 | Library / Shot (left) | Asset cards with sheet progress and lineage; the shot, cast, layer and camera inspector |
-| Composite (centre) | Live layered playback, animatic/final, onion skin, safe areas, click-to-pin notes; a **layers palette** (thumbnails, visibility, lock, drag to reorder) and **click to select** a layer on the picture, then move, scale, rotate or skew it with handles: letting go keys the change at the playhead |
+| Composite (centre) | Live layered playback, animatic/final, onion skin, safe areas, click-to-pin notes; a **layers palette** (thumbnails, visibility, lock, drag to reorder) and **click to select** a layer on the picture, then move, scale, rotate or skew it with handles: letting go keys the change at the playhead. Play also plays the shot's approved **sound** in step with the picture (the speaker button next to Loop mutes it; stepping and scrubbing stay silent); a chip names who is speaking, and the mannequin's mouth follows the recording |
 | Rig & staging (centre) | The scene in your own Orbit or Fly view (the shot camera is drawn as a camera with its view cone and path), a look through the shot camera, Set camera from view, onion skin, joint and preset editing, layout blocks |
 | Reference sheet (centre) | Every view of the selected asset, version history and *what was sent to the model* |
-| Director / Activity / Review / Notes / Agents (right) | The conversation; a live feed of every action by every agent; the review queue; notes; agent and queue management |
-| Timeline (bottom) | Transport and a dope sheet: one row per layer, each frame coloured by its drawing's status, pose and transform keys, note markers. A strip under each drawing layer shows what every frame shows now (drawn, held, stale, in review, drawing, queued, waiting, failed). Shift-drag selects a range of frames with a primary frame, and **Note on frames…** turns it into a note (with an intent) that can go straight to the director |
+| Director / Activity / Review / Notes / Agents (right) | The conversation; a live feed of every action by every agent; the review queue (pictures to look at, and sound takes to **listen** to: waveform, play, A/B against the take in use); notes; agent and queue management (drawings and sound have separate queues) |
+| Timeline (bottom) | Transport and a dope sheet: one row per layer, each frame coloured by its drawing's status, pose and transform keys, note markers. A strip under each drawing layer shows what every frame shows now (drawn, held, stale, in review, drawing, queued, waiting, failed). Shift-drag selects a range of frames with a primary frame, and **Note on frames…** turns it into a note (with an intent) that can go straight to the director. Under the layers, three **sound lanes** (dialogue, effects, music and ambience) hold the shot's sounds as blocks at their start frames, with the approved take's waveform and its state (no take yet, being recorded, ready to review, approved, out of date): drag a block to move it, drag the end of an effect or a piece of music to change its length, double-click to edit, **+ Sound** to add one |
+
+### Sound in the interface
+
+- **Writing a sound.** **+ Sound** (or a double-click in a lane) opens the editor for a line of dialogue (who says it, the words, how
+  they say it: short phrases such as “whispering” become Eleven v3 audio tags like `[whispers]`, and the editor shows exactly what
+  the voice is given), an effect (what you hear, how long), music (the mood) or an ambience (the place, repeating). Each form has a
+  one-line hint, says what a take costs, and has **Ask the director**, which sends the same request in words.
+- **Takes.** In the editor a cue lists its takes with play buttons and waveforms: approve, reject, redo with a note, bring an
+  earlier one back, or **A/B** a new take against the one in use (both play together and one button switches which you hear). The
+  same cards, with the same A/B, wait in the Review tab.
+- **Voices.** A character's **Voice** tab (Characters workspace) explains what a voice is for and sets it: search the account's
+  voices and hear each one, or describe a voice, hear the three ElevenLabs makes, and keep the one you like.
+- **Playing it.** Approved takes play with the picture from the playhead, with the levels, fades and cuts the export will mix.
+  Exports list any sound that has no approved take and will be silent.
+
+`web/js/sound-math.js` holds the arithmetic (what plays when, what a take costs, tags, mouths) and is tested against the
+studio's own (`tests/test_sound_ui.py`).
 
 ## Desktop app
 
@@ -104,10 +121,10 @@ animator               # installed: the launcher that goes with animator.desktop
 
 ## Who may approve what
 
-**Settings → Review policy** sets, for each class (references, key drawings, in-betweens,
-backgrounds), whether approval needs **you**, can come from an **agent**, or is **automatic**.
-By default only in-betweens may be agent-approved. Agents cannot change limits, models or the
-policy.
+**Settings → Who approves what** sets, for each class (references, key drawings, in-betweens,
+backgrounds, sound takes), whether approval needs **you**, can come from an **agent**, or is **automatic**.
+By default only in-betweens may be agent-approved; a director cannot hear a take, so sound is yours to
+approve. Agents cannot change limits, models or the policy.
 
 ## Watching the director work
 

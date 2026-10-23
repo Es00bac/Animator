@@ -9,6 +9,10 @@ import { noteOnRange } from './timeline-note.js';
 import { createRange, createRangeAction } from './timeline-range.js';
 import { Geo, HEAD_W, KIND_LABEL, PAD, RULER_H, buildModel, cadenceHint, cadenceName, describe, hitTest } from './timeline-model.js';
 import { closeMenu, hideTip, showMenu, showTip, togglePopover } from './timeline-pop.js';
+import { soundHeader } from './timeline-sound.js';
+import { soundActions } from './sound-actions.js';
+import { onDecoded } from './sound.js';
+import { KIND_NAME, SECONDS } from './sound-math.js';
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const load = (k, d) => { try { const v = localStorage.getItem(`animator.tl.${k}`); return v === null ? d : JSON.parse(v); } catch { return d; } };
@@ -24,6 +28,8 @@ export function mount(container, ctx) {
     isSelected: (r) => !!r.layer && (ctx.state.selection.layerId === r.id || (!ctx.state.selection.layerId && !!r.cast && r.cast.id === ctx.state.selection.castId)),
   };
   let loop = load('loop', true), autoFit = true, theme = null, raf = 0, animTimer = 0, scrub = null, dpr = 1;
+  let cueDrag = null;   // a sound block being moved or resized: {cue, placed, zone, x0, start0, end0, moved}
+  const sound = soundActions(ctx);
 
   // Transport -------------------------------------------------------------------------------------------
   const tbtn = (name, title, onclick, cls = '') => el('button', { type: 'button', class: `tl-btn ${cls}`.trim(), title, 'aria-label': title, onclick, onmousedown: (e) => e.preventDefault() }, icon(name));
@@ -34,8 +40,11 @@ export function mount(container, ctx) {
   const zoomOut = tbtn('minus', 'Zoom out (Ctrl + wheel)', () => zoomBy(1 / 1.4));
   const zoomIn = tbtn('plus', 'Zoom in (Ctrl + wheel)', () => zoomBy(1.4));
   const zoomFit = tbtn('fit', 'Fit the whole shot', () => { autoFit = true; fit(); });
+  const muteBtn = tbtn('sound', 'Sound is on during playback (click to mute)', () => ctx.setMuted(!ctx.state.muted), 'toggle');
   const legendBtn = tbtn('help', 'What the colors and shapes mean', () => togglePopover(legendNode(), legendBtn, 'wide'), 'legend');
   legendBtn.append(el('span', {}, 'Legend'));
+  const addSoundBtn = el('button', { type: 'button', class: 'tl-btn legend snd-addbtn', title: 'Add a sound at the playhead: a line of dialogue, an effect, music or an ambience',
+    onclick: () => showMenu(addSoundItems(ctx.state.frame), addSoundBtn.getBoundingClientRect().left, addSoundBtn.getBoundingClientRect().bottom + 4, 'Add a sound at the playhead') }, icon('plus', 14), el('span', {}, 'Sound'));
   const bar = el('div', { class: 'tl-bar' },
     el('div', { class: 'tl-transport' },
       tbtn('first', 'Jump to the first frame (Home)', () => ctx.setFrame(0)),
@@ -43,8 +52,8 @@ export function mount(container, ctx) {
       playBtn,
       tbtn('next', 'Forward one frame (→ or .)', () => step(1)),
       tbtn('last', 'Jump to the last frame (End)', () => ctx.setFrame(1e9)),
-      loopBtn),
-    timecode, selBox, el('span', { class: 'tl-spacer' }), legendBtn, el('div', { class: 'tl-zoom' }, zoomOut, zoomIn, zoomFit));
+      loopBtn, muteBtn),
+    timecode, selBox, el('span', { class: 'tl-spacer' }), addSoundBtn, legendBtn, el('div', { class: 'tl-zoom' }, zoomOut, zoomIn, zoomFit));
 
   // Layout -------------------------------------------------------------------------------------------------
   const heads = el('div', { class: 'tl-heads-inner' });
@@ -120,7 +129,7 @@ export function mount(container, ctx) {
 
   // Pulsing cells for drawings that are being made right now (about 9 frames a second).
   function keepAnimating() {
-    const running = M.rows.some((r) => r.drawings?.some((d) => d.status === 'running') || r.job?.status === 'running' || r.fs?.states.includes('running'));
+    const running = M.rows.some((r) => r.drawings?.some((d) => d.status === 'running') || r.job?.status === 'running' || r.fs?.states.includes('running') || r.cues?.some((c) => c.st.busy));
     if (running && !animTimer) animTimer = setInterval(() => { if (!document.hidden) draw(); }, 110);
     if (!running && animTimer) { clearInterval(animTimer); animTimer = 0; }
   }
@@ -162,6 +171,7 @@ export function mount(container, ctx) {
 
   function rowHeader(row) {
     const style = { height: `${row.h}px` };
+    if (row.type === 'sound') return soundHeader(row, (kind) => sound.add(kind, ctx.state.frame));
     if (row.type === 'cam2d' || row.type === 'cam3d') {
       const is3 = row.type === 'cam3d';
       return el('div', { class: `tl-head cam ${is3 ? 'c3' : 'c2'}`, style, title: is3 ? 'Staging camera (3D): the viewpoint the pose guides, and so the drawings, are made from' : 'Camera move (2D): pans, zooms and roll applied over the finished layers' },
@@ -179,6 +189,54 @@ export function mount(container, ctx) {
   }
   function buildHeads() { heads.replaceChildren(...M.rows.map(rowHeader)); }
   side.addEventListener('wheel', (e) => { scroller.scrollTop += e.deltaY; e.preventDefault(); }, { passive: false });
+
+  // Sound: the + Sound menu and the actions of a cue's context menu -------------------------------------------------
+  const KIND_HINT = { dialog: 'a line one of the characters says', sfx: 'a door, footsteps, a crash: something you see making a noise', music: 'a tune or a mood under the scene', ambience: 'the sound of a place: rain, a street, a quiet room' };
+  function addSoundItems(frame) {
+    return ['dialog', 'sfx', 'music', 'ambience'].map((k) => ({ label: `${KIND_NAME[k]} at frame ${frame}`, hint: KIND_HINT[k], run: () => sound.add(k, frame) }));
+  }
+  function cueItems(cue) {
+    const open = () => sound.edit(cue.id);
+    return [{ label: 'Edit…', hint: 'the words, the length, the takes', run: open },
+      { label: 'Make a take', hint: 'ask for a recording of it to listen to', run: () => sound.makeTake(cue) },
+      { label: 'Listen to the approved take', hint: cue.take ? 'play it here' : 'there is none yet', disabled: !cue.take, run: () => import('./sound.js').then((m) => m.playTake(cue.take, { id: `cue:${cue.id}` })).catch((e) => ctx.toast(e.message, 'error')) },
+      { sep: true }, { label: 'Delete', hint: 'remove it and its takes', run: () => sound.remove(cue) }];
+  }
+  // Moving a block by dragging: the frame it would start at (or, from its right end, how long it would be) is shown as it moves.
+  function dragCue(x) {
+    const d = cueDrag, shot = ctx.state.shot, df = Math.round((x - d.x0) / geo.ppf);
+    if (!d.moved && Math.abs(x - d.x0) < 4) return false;
+    d.moved = true;
+    if (d.zone === 'end') {
+      const max = Math.round((SECONDS[d.cue.kind]?.[1] || 30) * S.fps), length = clamp(d.end0 - d.start0 + df, 1, max);
+      S.drag = { id: d.cue.id, start: d.start0, end: d.start0 + length, length };
+    } else {
+      const start = clamp(d.start0 + df, 0, Math.max(0, shot.duration - 1));
+      S.drag = { id: d.cue.id, start, end: d.end0 + (start - d.start0), length: null };
+    }
+    return true;
+  }
+  function dragTip(e) {
+    const g_ = S.drag, d = cueDrag;
+    if (!g_ || !d) return;
+    const f = S.fps;
+    showTip(d.zone === 'end' ? { title: `Length ${g_.length} frames · ${(g_.length / f).toFixed(2)} s`, lines: ['Let go to ask for this length', 'Esc cancels'] }
+      : { title: `Starts at frame ${g_.start} · ${(g_.start / f).toFixed(2)} s`, lines: ['Let go to move it here', 'Esc cancels'] }, e.clientX, e.clientY);
+  }
+  function endCue(e, cancelled) {
+    const d = cueDrag;
+    if (!d) return;
+    cueDrag = null;
+    const drag = S.drag;
+    S.drag = null;
+    hideTip();
+    if (!d.moved) {   // a click, not a drag: the playhead goes where it was clicked
+      if (!cancelled) { ctx.state.playing = false; ctx.setFrame(geo.clampFrame(geo.frameAt(local(e)[0]))); syncTransport(); }
+    } else if (!cancelled && drag) {
+      if (d.zone === 'end') { if (drag.length !== d.end0 - d.start0) sound.resize(d.cue, drag.length); } else if (drag.start !== d.start0) sound.move(d.cue, drag.start);
+    }
+    draw();
+  }
 
   // Context menu and the selected-row toolbar ----------------------------------------------------------------
   function layerItems(row) {
@@ -223,6 +281,9 @@ export function mount(container, ctx) {
     playBtn.title = s.playing ? 'Pause (Space)' : 'Play (Space)';
     playBtn.classList.toggle('on', !!s.playing);
     loopBtn.classList.toggle('on', loop); loopBtn.setAttribute('aria-pressed', String(loop));
+    muteBtn.replaceChildren(icon(s.muted ? 'soundoff' : 'sound'));
+    muteBtn.classList.toggle('on', !s.muted); muteBtn.setAttribute('aria-pressed', String(!s.muted));
+    muteBtn.title = s.muted ? 'Sound is muted during playback (click to hear it)' : 'Sound plays with the picture (click to mute)';
     timecode.textContent = shot ? `f ${s.frame} · ${(s.frame / fps).toFixed(2)} s / ${(shot.duration / fps).toFixed(2)} s @ ${fps} fps` : 'No shot';
   }
   function togglePlay() {
@@ -250,6 +311,14 @@ export function mount(container, ctx) {
     closeMenu(); hideTip();
     const [x, y] = local(e);
     const hit = hitTest(M, geo, x, y, S.noteHits);
+    if (S.selectedCue && !(hit.area === 'row' && hit.cue?.id === S.selectedCue)) { S.selectedCue = null; draw(); }
+    if (hit.area === 'row' && hit.cue && !e.shiftKey) {   // a sound block: drag to move it (its right end: to change its length), double-click to edit
+      S.selectedCue = hit.cue.id;
+      cueDrag = { cue: hit.cue, placed: hit.placed, zone: hit.zone, x0: x, start0: hit.placed.a, end0: hit.placed.b, moved: false };
+      canvas.setPointerCapture(e.pointerId);
+      draw();
+      return;
+    }
     if (e.shiftKey && (hit.area === 'ruler' || hit.area === 'row')) {   // select a range of frames: shift-drag, or shift-click to extend
       if (hit.area === 'row') selectRow(hit.row);
       range.down(geo.clampFrame(geo.frameAt(x)), hit.area === 'row' ? hit.row.layer?.id || null : null);
@@ -275,6 +344,12 @@ export function mount(container, ctx) {
 
   canvas.addEventListener('pointermove', (e) => {
     const [x, y] = local(e);
+    if (cueDrag) {
+      if (!e.buttons) { endCue(e, true); return; }
+      if (x < 30) scroller.scrollLeft -= 14; else if (x > geo.viewW - 30) scroller.scrollLeft += 14;
+      if (dragCue(x)) { dragTip(e); draw(); }
+      return;
+    }
     if (range.dragging() && !e.buttons) { range.up(); return; }   // the button was let go where no pointerup reached us
     if (range.dragging() || scrub) {
       if (x < 30) scroller.scrollLeft -= 14; else if (x > geo.viewW - 30) scroller.scrollLeft += 14;
@@ -283,22 +358,26 @@ export function mount(container, ctx) {
       return;
     }
     const hit = hitTest(M, geo, x, y, S.noteHits);
-    const key = JSON.stringify([hit.area, hit.row?.id, hit.frame, hit.diamond && [hit.diamond.kind, hit.diamond.f], hit.drawing?.id, hit.note, !!hit.strip]);
+    const key = JSON.stringify([hit.area, hit.row?.id, hit.frame, hit.diamond && [hit.diamond.kind, hit.diamond.f], hit.drawing?.id, hit.note, !!hit.strip, hit.cue?.id, hit.zone]);
     if (key !== S.hoverKey) {
       S.hoverKey = key;
-      S.hover = hit.area === 'row' ? { row: hit.row, frame: hit.frame, diamond: hit.diamond, drawing: hit.drawing, strip: !!hit.strip, cx: hit.diamond ? geo.cx(hit.diamond.f) : 0 } : null;
+      S.hover = hit.area === 'row' ? { row: hit.row, frame: hit.frame, diamond: hit.diamond, drawing: hit.drawing, strip: !!hit.strip, cx: hit.diamond ? geo.cx(hit.diamond.f) : 0, cue: hit.cue?.id } : null;
       draw();
     }
-    canvas.style.cursor = e.shiftKey && (hit.area === 'ruler' || hit.area === 'row') ? 'crosshair' : hit.diamond || hit.note ? 'pointer' : 'default';
+    canvas.style.cursor = e.shiftKey && (hit.area === 'ruler' || hit.area === 'row') ? 'crosshair' : hit.cue ? (hit.zone === 'end' ? 'ew-resize' : 'grab') : hit.diamond || hit.note ? 'pointer' : 'default';
     showTip(describe(hit, M, ctx.state), e.clientX, e.clientY);
   });
-  const endScrub = () => { scrub = null; range.up(); };
+  const endScrub = (e) => { if (cueDrag) { endCue(e, e.type === 'pointercancel'); return; } scrub = null; range.up(); };
   canvas.addEventListener('pointerup', endScrub);
   canvas.addEventListener('pointercancel', endScrub);
   canvas.addEventListener('pointerleave', () => { hideTip(); if (S.hover) { S.hover = null; S.hoverKey = ''; draw(); } });
   canvas.addEventListener('dblclick', (e) => {
     const [x, y] = local(e);
     const hit = hitTest(M, geo, x, y, S.noteHits);
+    if (hit.row?.type === 'sound') {   // on a sound: edit it; on an empty stretch of a lane: add one there
+      if (hit.cue) sound.edit(hit.cue.id); else if (!hit.outside) sound.add(hit.row.lane.add, hit.frame);
+      return;
+    }
     const job = hit.row?.type === 'cel' && !hit.diamond ? jobAt(hit.row, hit.frame) : null;
     if (job) act.openInReview({ job_id: job });
   });
@@ -307,6 +386,12 @@ export function mount(container, ctx) {
     const [x, y] = local(e);
     const hit = hitTest(M, geo, x, y, S.noteHits);
     if (hit.area !== 'row') return;
+    if (hit.row.type === 'sound') {
+      if (hit.cue) S.selectedCue = hit.cue.id;
+      draw();
+      showMenu(hit.cue ? cueItems(hit.cue) : addSoundItems(hit.frame), e.clientX, e.clientY, hit.cue ? hit.cue.label : `${hit.row.lane.title} · frame ${hit.frame}`);
+      return;
+    }
     selectRow(hit.row);
     if (!hit.outside) { ctx.state.playing = false; ctx.setFrame(hit.frame); }
     const items = layerItems(hit.row);
@@ -327,6 +412,7 @@ export function mount(container, ctx) {
   };
   document.addEventListener('keydown', (e) => {
     if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || typing(e) || modalOpen() || !ctx.state.shot) return;
+    if (e.key === 'Escape' && cueDrag) { endCue(e, true); e.preventDefault(); return; }
     const big = e.shiftKey ? S.fps : 1;
     if (e.key === ' ') togglePlay();
     else if (e.key === 'ArrowLeft' || e.key === ',' || e.key === '<') step(-big);
@@ -354,11 +440,29 @@ export function mount(container, ctx) {
     keepAnimating(); draw();
   });
   ctx.on('notes', () => { S.notes = ctx.state.notes || []; draw(); });
+  ctx.on('audio', () => { if (!cueDrag) rebuild(); });   // a cue, a take or a voice changed: the sound rows
+  ctx.on('mute', syncTransport);
+  onDecoded(() => draw());   // a take finished decoding: its waveform can be drawn
   ctx.on('select', () => { buildHeads(); syncSelection(); draw(); });
   ctx.on('tab', draw);
   setInterval(() => { if (!document.hidden) syncTransport(); }, 400);   // another module may start or stop playback
   matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => { theme = null; draw(); });
   new MutationObserver(() => { theme = null; draw(); }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
   window.addEventListener('resize', () => { theme = null; layout(); });
+  ctx.timeline = { geo, canvas, scroller, get model() { return M; } };   // for debugging and scripted checks of the interface
+  // Dev hook for screenshots: #sound=2 opens the editor of the third sound of the shot (by start), #sound=add-dialog (add-sfx,
+  // add-music, add-ambience) a new one at the playhead.
+  const hp = new URLSearchParams(location.hash.slice(1));
+  if (hp.has('sound')) {
+    let fired = false;
+    ctx.on('audio', (a) => {
+      if (fired || !a?.cues) return;
+      fired = true;
+      setTimeout(() => {
+        const v = hp.get('sound');
+        if (v.startsWith('add-')) sound.add(v.slice(4), ctx.state.frame); else if (a.cues[Number(v)]) sound.edit(a.cues[Number(v)].id);
+      }, 400);
+    });
+  }
   rebuild();
 }

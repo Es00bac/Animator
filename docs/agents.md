@@ -135,7 +135,8 @@ The director makes sound from text (docs/design.md "Audio"): `voices_list` / `vo
 each speaking character, `audio_cue_add` writes dialogue, effects, music and ambience on the timeline, `audio_take` asks
 ElevenLabs for takes, which wait in the review queue (class `audio`, default policy: the person) like drawings, and
 `audio_list` shows a shot's cues with their takes. Takes are heard, not seen: an agent cannot judge them and should leave
-that to the person, who plays them in the interface. Approved takes are mixed into `export_shot`. `audio_quota` shows what
+that to the person, who plays them in the interface (the timeline's sound lanes, the cue editor and the Review tab, with an A/B
+against the take in use). Approved takes are mixed into `export_shot`. `audio_quota` shows what
 the studio has spent of the person's monthly allowance. The ElevenLabs key never reaches the studio or the agents: it lives
 in a file on the desktop host (`qinda`) and every request is made there through a small proxy, so there is nothing to
 configure for the agents. Only the person changes the settings behind it (`elevenlabs_host`, `elevenlabs_keyfile`,

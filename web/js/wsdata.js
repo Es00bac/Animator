@@ -10,7 +10,8 @@ export const WORKSPACES = {
     intro: 'Describe who they are: age, build, face, hair, manner. Their body and rig (height, proportions, markers) are set here too. Clothes are separate: they are made in Outfits.',
     quickNew: [['Describe a character', 'I want a new character. Here is who they are: ']],
     quickItem: [['Change the look', 'Change how {name} looks: '], ['Change the body', 'Change {name}’s body and proportions (height, head size, build, or a chibi, penguin or duck shape): '],
-      ['Add a marker', 'Add a marker to {name} (an implant, jewelry or a mark that must show on the mannequin): '], ['Draw the missing views', 'Draw the missing views of {name}’s reference sheet.']],
+      ['Add a marker', 'Add a marker to {name} (an implant, jewelry or a mark that must show on the mannequin): '], ['Draw the missing views', 'Draw the missing views of {name}’s reference sheet.'],
+      ['Cast a voice', 'Pick a voice for {name} that fits how they look and sound: search the account’s voices (or design one from their description) and let me audition the options. ']],
   },
   outfit: {
     label: 'Outfits', one: 'outfit', kinds: ['outfit'],

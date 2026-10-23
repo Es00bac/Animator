@@ -2,6 +2,7 @@
 // Everything is drawn from the model each time, only for the visible frames, so long shots stay fast.
 import { RULER_H, SLOT_STATUS, STRIP_H, lanes } from './timeline-model.js';
 import { drawStrip } from './timeline-strip.js';
+import { drawSoundRow } from './timeline-sound.js';
 import { drawNoteSpan, drawNotes, drawRangeRows, drawRangeRuler } from './timeline-range.js';
 import { diamond, rr } from './timeline-shapes.js';
 
@@ -17,6 +18,7 @@ export function readTheme(el) {
     range: v('--tl-range', '#7a4fd0'), pose: v('--tl-pose', '#c2388f'), cam: v('--tl-cam', '#178a99'), xform: v('--tl-xform', '#8a6d3b'),
     row: v('--tl-row', '#fbfaf8'), rowAlt: v('--tl-row-alt', '#f6f5f1'), sel: v('--tl-sel', 'rgba(79,91,213,.1)'), grid: v('--tl-grid', 'rgba(0,0,0,.055)'),
     note: { good: v('--note-good', '#2f9e62'), fix: v('--note-fix', '#d1453b'), idea: v('--note-idea', '#2f7fc1'), question: v('--note-question', '#c98a12') },
+    snd: { dialog: v('--snd-dialog', '#2f7fc1'), sfx: v('--snd-sfx', '#c2388f'), music: v('--snd-music', '#7a4fd0'), ambience: v('--snd-ambience', '#178a99') },
     font: cs.fontFamily || 'system-ui, sans-serif',
   };
 }
@@ -39,6 +41,7 @@ export function drawTimeline(g, S, T, t) {
     if (row.layer && row.layer.visible === false) g.globalAlpha = 0.42;
     if (row.type === 'cel') drawCel(g, S, T, row, y, t);
     else if (row.type === 'layer') drawLayer(g, S, T, row, y, t);
+    else if (row.type === 'sound') drawSoundRow(g, S, T, row, y, t);
     else drawCameraRow(g, S, T, row, y);
     g.restore();
   }

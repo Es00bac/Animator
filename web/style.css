@@ -68,7 +68,7 @@ nav.tabs button.active { color: var(--text); border-bottom-color: var(--accent);
 .badge:empty { display: none; }
 .pane { display: none; flex: 1; min-height: 0; overflow: auto; }
 .pane.active { display: flex; flex-direction: column; }
-#timeline { background: var(--panel); border-top: 1px solid var(--line); min-height: 160px; max-height: 40vh; overflow: hidden; display: flex; flex-direction: column; }
+#timeline { background: var(--panel); border-top: 1px solid var(--line); min-height: 160px; max-height: 44vh; overflow: hidden; display: flex; flex-direction: column; }
 
 .empty { padding: 24px; color: var(--muted); text-align: center; }
 .empty.error { color: var(--bad); font-family: var(--mono); text-align: left; white-space: pre-wrap; }
@@ -1168,3 +1168,124 @@ button.ws-mq-img { cursor: zoom-in; }
 .ws-plan-host { min-height: 260px; display: grid; }
 .ws-plan-ph { display: grid; gap: 8px; justify-items: start; align-content: center; padding: 28px; border: 2px dashed var(--line-2); border-radius: var(--radius); background: var(--panel); }
 .ws-plan-ph p { margin: 0; max-width: 62ch; }
+
+/* === sound (sound.js, timeline-sound.js, sound-editor.js, review-sound.js, voices.js) === */
+:root { --snd-dialog: #2f7fc1; --snd-sfx: #c2388f; --snd-music: #7a4fd0; --snd-ambience: #178a99; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --snd-dialog: #5aa9e6; --snd-sfx: #e76cb8; --snd-music: #ab8cff; --snd-ambience: #4cc3d1; }
+}
+:root[data-theme="dark"] { --snd-dialog: #5aa9e6; --snd-sfx: #e76cb8; --snd-music: #ab8cff; --snd-ambience: #4cc3d1; }
+
+/* The timeline's sound rows and the + Sound button */
+.tl-head.snd .tl-name { font-weight: 600; }
+.snd-add { flex: none; width: 22px; height: 22px; padding: 0; display: grid; place-items: center; font-size: 15px; line-height: 1; border-radius: 5px; color: var(--muted); }
+.snd-add:hover { color: var(--text); }
+.snd-addbtn { gap: 5px; }
+.tl-snd { display: inline-block; width: 16px; height: 12px; border-radius: 3px; flex: none; box-sizing: border-box; }
+.tl-snd.none { border: 1.5px dashed var(--faint); }
+.tl-snd.queued { border: 1.5px dashed var(--st-queued); background: color-mix(in srgb, var(--st-queued) 22%, transparent); }
+.tl-snd.review { border: 1.8px solid var(--st-review); background: color-mix(in srgb, var(--snd-dialog) 18%, transparent); }
+.tl-snd.approved { border: 1.2px solid var(--snd-dialog); background: color-mix(in srgb, var(--snd-dialog) 30%, transparent); }
+.tl-snd.stale { border: 1.8px solid var(--st-stale); background: repeating-linear-gradient(135deg, var(--st-stale) 0 1.5px, color-mix(in srgb, var(--st-stale) 25%, transparent) 1.5px 4px); }
+/* Play buttons, the waveform and the A/B player (sound.js) */
+.snd-play { width: 26px; height: 26px; padding: 0; border-radius: 50%; display: inline-grid; place-items: center; flex: none; border: 1px solid var(--line-2); background: var(--panel); color: var(--accent); }
+.snd-play:hover { border-color: var(--accent); }
+.snd-play.on { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.snd-play.ph { visibility: hidden; }
+.snd-wave { display: block; width: 100%; color: var(--accent); }
+.snd-ab { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 8px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; }
+.snd-seek { flex: 1 1 140px; min-width: 100px; accent-color: var(--accent); margin: 0; }
+.snd-time { font: var(--mono); font-size: 11px; white-space: nowrap; }
+.snd-pill { display: inline-flex; align-items: center; padding: 0 8px; border-radius: 999px; font-size: 11px; line-height: 1.7; border: 1px solid var(--line-2); background: var(--panel-2); white-space: nowrap; }
+.snd-pill.st-approved { border-color: var(--st-approved); }
+.snd-pill.st-review { border-color: var(--st-review); }
+.snd-pill.st-queued, .snd-pill.st-waiting { border-color: var(--st-queued); }
+.snd-pill.st-running { border-color: var(--st-running); }
+.snd-pill.st-stale { border-color: var(--st-stale); }
+.snd-pill.st-failed, .snd-pill.st-rejected { border-color: var(--bad); }
+
+/* The cue editor (sound-editor.js) */
+.snd-modal { width: min(720px, calc(100vw - 32px)); }
+.snd-modal h2 { margin-bottom: 4px; overflow-wrap: anywhere; }
+.snd-hint { margin: 0 0 10px; color: var(--muted); }
+.snd-kinds { display: inline-flex; margin: 0 0 12px; }
+.snd-kinds[hidden] { display: none; }
+.snd-form { gap: 12px; }
+.snd-preview { padding: 6px 9px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; font-size: 12px; overflow-wrap: anywhere; }
+.snd-preview code { font: var(--mono); color: var(--text); }
+.snd-warn { color: var(--warn); margin-top: 3px; }
+.snd-tags { margin-top: -4px; }
+.snd-about summary, .snd-mix summary { cursor: pointer; color: var(--accent); font-size: 12px; }
+.snd-about p { margin: 6px 0 0; font-size: 12px; color: var(--muted); max-width: 72ch; }
+.snd-whenbox { display: flex; flex-wrap: wrap; gap: 12px 26px; }
+.snd-when { flex: 1 1 250px; }
+.snd-num { width: 96px; }
+.snd-mixgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; padding-top: 8px; align-items: start; }
+.snd-voicenote p { margin: 0; }
+.snd-novoice { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.snd-cost { margin: 10px 0 0; min-height: 1.4em; }
+.snd-actions { align-items: center; flex-wrap: wrap; position: sticky; bottom: -18px; margin: 14px -18px -18px; padding: 10px 18px; background: var(--panel); border-top: 1px solid var(--line); border-radius: 0 0 12px 12px; z-index: 2; }
+.snd-takes { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); display: grid; gap: 8px; }
+.snd-takes:empty { display: none; }
+.snd-takes-h { display: flex; align-items: center; gap: 8px; }
+.snd-takes-h h3 { margin: 0; font-size: 14px; }
+.snd-takes .p-hint { margin: 0; }
+.snd-make { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.snd-make input { flex: 1 1 200px; min-width: 0; }
+.snd-take-list { display: grid; gap: 8px; }
+.snd-take { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; display: grid; gap: 7px; background: var(--panel); min-width: 0; }
+.snd-take.using { border-color: var(--st-approved); background: color-mix(in srgb, var(--st-approved) 7%, var(--panel)); }
+.snd-take.st-failed { border-color: var(--bad); }
+.snd-take-h { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.snd-note { max-width: 40ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.snd-redo { display: flex; gap: 6px; }
+.snd-redo input { flex: 1; min-width: 0; }
+.snd-take-a button.sm.on { border-color: var(--accent); color: var(--accent); }
+
+/* The cast list says who has a voice (shotpanel.js) */
+.sp-cast small.sp-novoice { color: var(--warn); }
+
+/* The line being spoken, over the picture (stage.js) */
+.stg-chip.voice i { background: var(--snd-dialog); }
+
+/* What an export did about sound (shotpanel-export.js) */
+.sp-snd { color: var(--muted); }
+.sp-snd.warn { color: var(--warn); }
+
+/* The Voice tab of a character (voices.js) */
+.ws-voice { display: grid; gap: 12px; }
+.vc-now { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; }
+.vc-main { flex: 1; min-width: 160px; display: grid; gap: 2px; }
+.vc-main b { overflow-wrap: anywhere; }
+.vc-desc { font-size: 12px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.vc-search { display: flex; gap: 8px; }
+.vc-search input { flex: 1; min-width: 0; }
+.vc-status { min-height: 1.4em; }
+.vc-bad { color: var(--bad); }
+.vc-list { display: grid; gap: 6px; }
+.vc-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); min-width: 0; }
+.vc-row.cur { border-color: var(--st-approved); background: color-mix(in srgb, var(--st-approved) 7%, var(--panel)); }
+.vc-labels { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.vc-results { display: grid; gap: 10px; }
+.vc-results:empty { display: none; }
+.vc-sample { font-size: 12px; padding: 6px 9px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; }
+.vc-earlier { padding: 0; }
+.vc-earlier[hidden] { display: none; }
+.vc-earlier > summary { cursor: pointer; padding: 9px 12px; color: var(--accent); font-size: 12px; }
+.vc-old { display: grid; gap: 6px; padding-bottom: 10px; }
+.vc-old + .vc-old { padding-top: 10px; border-top: 1px dashed var(--line-2); }
+
+/* A check box with a title and a line of explanation; Settings' sound usage */
+.snd-check { display: grid; grid-template-columns: auto 1fr; gap: 1px 8px; align-items: center; }
+.snd-check small { grid-column: 2; color: var(--faint); }
+.set-usage { display: grid; gap: 5px; padding: 8px 10px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; }
+.set-bar { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.set-bar i { display: block; height: 100%; background: var(--accent); }
+
+/* Review: a take to listen to (review-sound.js) */
+.rv-snd-main { display: flex; align-items: center; gap: 10px; }
+.snd-play.big { width: 40px; height: 40px; }
+.rv-snd-wave { flex: 1; min-width: 0; display: grid; gap: 2px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); }
+.rv-snd-ab { display: grid; gap: 4px; }
+.snd-flip[hidden] { display: none; }
+/* === end sound === */

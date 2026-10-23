@@ -2,15 +2,18 @@
 // "what was sent to the model", dialogs, jump-to-shot). Nothing here talks to the server on import.
 import { api } from './api.js';
 import { el, timeAgo, STATUS_LABEL } from './ui.js';
+import { audioCard } from './review-sound.js';
+import { audioViewOf } from './sound.js';
 
 // ---- shared vocabulary: plain words first, the animation term second -----------------------------
 export const PENDING = ['review', 'running', 'queued', 'waiting'];
-export const CLASS_LABEL = { reference: 'Reference sheet', key: 'Key drawing', inbetween: 'In-between', background: 'Background' };
+export const CLASS_LABEL = { reference: 'Reference sheet', key: 'Key drawing', inbetween: 'In-between', background: 'Background', audio: 'Sound' };
 export const CLASS_HINT = {
   reference: 'A view on a model sheet. Every later drawing is copied from these.',
   key: 'A key drawing: one of the main poses of the action, drawn first.',
   inbetween: 'An in-between: fills in the motion between two key drawings.',
   background: 'The painted setting behind the characters.',
+  audio: 'A take: a line of dialogue, a sound effect or music made by ElevenLabs. You listen to it here; a director cannot hear it, so “You approve” is the sensible choice.',
 };
 export const KIND_LABEL = { character: 'Character', outfit: 'Outfit', accessory: 'Accessory', prop: 'Prop', furniture: 'Furniture',
   architecture: 'Architecture', environment: 'Environment', style: 'Style', composite: 'Composite' };
@@ -129,7 +132,7 @@ export function jobWait(job, ctx) {
   return out.map((w) => ({ ...w, phrase: DEP_PHRASE[w.status] || 'is not ready' }));
 }
 export function queueSpot(job, ctx) {
-  const q = ctx.state.jobs.filter((j) => j.status === 'queued').sort((a, b) => (a.priority || 0) - (b.priority || 0) || a.created - b.created);
+  const q = ctx.state.jobs.filter((j) => j.status === 'queued' && (j.type === 'audio') === (job.type === 'audio')).sort((a, b) => (a.priority || 0) - (b.priority || 0) || a.created - b.created);
   return q.findIndex((j) => j.id === job.id) + 1;
 }
 // One plain sentence: who is this job waiting on, and why.
@@ -236,7 +239,19 @@ export async function mount(container, ctx) {
     return null;
   }
 
+  // A take of sound is listened to, not looked at: review-sound.js draws its card from the same decisions.
+  function soundCard(job) {
+    const pol = policyOf(ctx, job.review_class);
+    const goto = async (j) => {
+      const cue = (await audioViewOf(ctx, j.shot_id).catch(() => null))?.cues.find((c) => c.id === j.cue_id);
+      gotoShot(ctx, j.shot_id, cue ? Math.max(0, cue.start) : null);
+    };
+    return audioCard(ctx, job, { s: st(job.id), pol, policyText: POLICY[pol], cur: S.cur, since: jobSince(job), label: CLASS_LABEL.audio, hint: CLASS_HINT.audio,
+      setCurrent, approve, reject, redraw, goto });
+  }
+
   function card(job) {
+    if (job.type === 'audio') return soundCard(job);
     const s = st(job.id), fz = job.frozen || {};
     const now = replaces(job);
     const inputs = (fz.images || []).map((im, i) => ({ ...im, n: i + 1 }));
@@ -309,7 +324,7 @@ export async function mount(container, ctx) {
       el('div', { class: 'rv-line' }, el('b', {}, all.length ? `${all.length} waiting for review` : 'Nothing to review'), el('span', { class: 'p-hint' }, busy ? ` · coming up: ${busy}` : '')),
       el('div', { class: 'p-chips' }, [['all', 'All', all.length], ...Object.keys(CLASS_LABEL).map((k) => [k, CLASS_LABEL[k], counts[k]])].map(([k, label, n]) =>
         el('button', { class: `p-chip${S.cls === k ? ' on' : ''}`, title: CLASS_HINT[k] || 'Everything', onclick: () => { S.cls = k; S.sigBody = ''; draw(); } }, `${label} `, el('span', { class: 'n' }, n)))),
-      el('div', { class: 'p-hint' }, el('kbd', {}, 'A'), ' approve  ', el('kbd', {}, 'R'), ' reject  ', el('kbd', {}, 'J'), '/', el('kbd', {}, 'K'), ' next/previous  ', el('kbd', {}, 'F'), ' flip'));
+      el('div', { class: 'p-hint' }, el('kbd', {}, 'A'), ' approve  ', el('kbd', {}, 'R'), ' reject  ', el('kbd', {}, 'J'), '/', el('kbd', {}, 'K'), ' next/previous  ', el('kbd', {}, 'F'), ' flip  ', el('kbd', {}, 'P'), ' play a sound'));
   }
 
   function failedRow(job) {
@@ -346,7 +361,8 @@ export async function mount(container, ctx) {
     const job = current(); if (!job) return;
     const k = e.key.toLowerCase();
     if (k === 'a') approve(job); else if (k === 'r') reject(job); else if (k === 'j') step(1); else if (k === 'k') step(-1);
-    else if (k === 'f') body.querySelector(`.rv-card[data-id="${job.id}"] .rv-stage`)?.click();
+    else if (k === 'f') body.querySelector(`.rv-card[data-id="${job.id}"] .rv-stage, .rv-card[data-id="${job.id}"] .snd-flip`)?.click();
+    else if (k === 'p') body.querySelector(`.rv-card[data-id="${job.id}"] .snd-play.big`)?.click();
     else return;
     e.preventDefault();
   });
