@@ -106,14 +106,33 @@ class _Pen:
     """Draws in 1x pixel coordinates onto a supersampled image whose top-left is (ox, oy) supersampled px."""
 
     def __init__(self, image, ss, ox=0, oy=0):
-        self.d, self.ss, self.ox, self.oy = ImageDraw.Draw(image), ss, ox, oy
+        self.image, self.d, self.ss, self.ox, self.oy = image, ImageDraw.Draw(image), ss, ox, oy
 
     def _p(self, pts):
         return [(x * self.ss - self.ox, y * self.ss - self.oy) for x, y in pts]
 
     def poly(self, pts, fill, edge=None, width=0.0):
-        if len(pts) >= 3:
-            self.d.polygon(self._p(pts), fill=fill, outline=edge, width=max(1, round(width * self.ss)) if edge else 1)
+        if len(pts) < 3:
+            return
+        xy, w = self._p(pts), max(1, round(width * self.ss)) if edge else 1
+        if w == 1:
+            self.d.polygon(xy, fill=fill, outline=edge, width=1)
+            return
+        # Pillow keeps a wide outline inside its polygon with a mask the size of the whole picture, made anew for every
+        # polygon: 15 s for the 1,600 blocks of an episode's set at 1080p. Drawn on the polygon's own box (the same pixels,
+        # moved by whole pixels) it costs what the polygon covers; a polygon over an eighth of the picture or more is drawn
+        # in place, where the mask costs less than copying the box out and back.
+        W, H = self.image.size
+        x0, y0 = max(0, math.floor(min(p[0] for p in xy)) - w - 2), max(0, math.floor(min(p[1] for p in xy)) - w - 2)
+        x1, y1 = min(W, math.ceil(max(p[0] for p in xy)) + w + 3), min(H, math.ceil(max(p[1] for p in xy)) + w + 3)
+        if x1 <= x0 or y1 <= y0:
+            return
+        if (x1 - x0) * (y1 - y0) * 8 >= W * H:
+            self.d.polygon(xy, fill=fill, outline=edge, width=w)
+            return
+        part = self.image.crop((x0, y0, x1, y1))
+        ImageDraw.Draw(part).polygon([(x - x0, y - y0) for x, y in xy], fill=fill, outline=edge, width=w)
+        self.image.paste(part, (x0, y0))
 
     def line(self, pts, fill, width):
         if len(pts) >= 2:
@@ -222,7 +241,7 @@ class _Block:
         """Screen rectangle and nearest camera depth of the bounding box, to skip blocks that cannot hide a figure."""
         hx, hy, hz = self.half()
         cs = [cam.to_cam(self.world((sx * hx, y, sz * hz))) for sx in (-1, 1) for sz in (-1, 1) for y in (0, 2 * hy)]
-        self.zmin = min(c[2] for c in cs)
+        self.zmin, self.zmax = min(c[2] for c in cs), max(c[2] for c in cs)
         if all(c[2] > NEAR for c in cs):
             pts = [cam.screen(c) for c in cs]
             self.rect = (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts))
@@ -254,6 +273,20 @@ def _quad(A, B, C, t0, t1):
     A2 = np.where(ok, 2 * A, 1.0)
     lo, hi = np.maximum(t0, (-B - s) / A2), np.minimum(t1, (-B + s) / A2)
     return np.where(ok & (lo > 0) & (lo < hi), lo, np.inf)
+
+
+def _in_view(blocks, cam: _Cam, w: int, h: int) -> list:
+    """The blocks any part of which can be on the w x h picture, prepared: not wholly behind the camera, nor wholly off one
+    side of the frame. A scene holds every set its cuts visit (an episode's: 1,600 blocks) and each cut sees one of them."""
+    out = []
+    for b in blocks:
+        b.prepare(cam)
+        if b.rect is None:
+            if b.zmax > NEAR:   # through the near plane: its outline on the picture is not a simple box
+                out.append(b)
+        elif b.rect[2] >= 0 and b.rect[3] >= 0 and b.rect[0] <= w and b.rect[1] <= h:
+            out.append(b)
+    return out
 
 
 def _block_order(blocks, cam: _Cam):
@@ -433,9 +466,8 @@ def _render(shot, f, size, figures, floor, blocks, transparent=False, cam=None, 
             tris = meshes.for_object(o)
             if tris is not None:
                 models[o.get("id") or id(o)] = guide_mesh.ModelFigure(tris, cam)
-    solids = _block_order([_Block(o) for o in objs if (o.get("id") or id(o)) not in models], cam) if blocks else []
-    for b in solids:
-        b.prepare(cam)
+    solids = _block_order(_in_view([_Block(o) for o in objs if (o.get("id") or id(o)) not in models], cam, w, h), cam) \
+        if blocks else []
     base = _floor_image(cam, w, h, ss) if floor else Image.new("RGB", (w, h), BG)
     canvas = base.resize((w * ss, h * ss), Image.NEAREST)
     pen = _Pen(canvas, ss)
