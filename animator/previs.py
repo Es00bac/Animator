@@ -26,6 +26,8 @@ The numbers of a stored fingerprint are the person's approvals: changing what is
 import hashlib
 import json
 
+from . import lit
+
 PARTS = ("poses", "set", "lights", "cameras", "frames")
 # How each part is named to the person: "the cameras and poses changed".
 WORDS = {"poses": "poses", "set": "set", "lights": "lights", "cameras": "cameras", "frames": "length or size"}
@@ -70,8 +72,12 @@ def staging(doc: dict, scene: dict | None = None) -> dict:
         return {"cast": doc.get("cast"), "objects": doc.get("objects"), "lights": doc.get("lights"), "look": doc.get("look"),
                 "cameras": (doc.get("camera3d") or {}).get("keys"), "start": 0}
     cam = next((c for c in scene.get("cameras") or [] if c.get("id") == ln.get("camera_id")), None)
-    return {"cast": scene.get("cast"), "objects": scene.get("objects"), "lights": scene.get("lights"), "look": scene.get("look"),
-            "cameras": cam.get("keys") if cam else (doc.get("camera3d") or {}).get("keys"), "start": int(ln.get("start") or 0)}
+    start = int(ln.get("start") or 0)
+    cut = next((c for c in scene.get("cuts") or [] if c.get("camera_id") == ln.get("camera_id") and int(c.get("start", -1)) == start), None) or {}
+    # (a cut may have a light rig and a look of its own over its range: scenes.resolve)
+    return {"cast": scene.get("cast"), "objects": scene.get("objects"), "lights": cut.get("lights") or scene.get("lights"),
+            "look": lit.over_look(scene.get("look"), cut.get("look")),
+            "cameras": cam.get("keys") if cam else (doc.get("camera3d") or {}).get("keys"), "start": start}
 
 
 def parts(doc: dict, scene: dict | None = None) -> dict:

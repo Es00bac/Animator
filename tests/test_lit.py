@@ -120,6 +120,7 @@ class DataTest(unittest.TestCase):
     def test_colours_are_checked_and_lowercased(self):
         self.assertEqual(lit.hex_color("FFAA00"), "#ffaa00")
         self.assertEqual(lit.hex_color(" #FfAa00 "), "#ffaa00")
+        self.assertEqual(lit.hex_color("#F80"), "#ff8800")                 # (a short color is its long one)
         for bad in ("red", "#12345", "#gg0000", "", None, 5):
             with self.assertRaises(ValueError):
                 lit.hex_color(bad)
@@ -377,6 +378,24 @@ class StudioTest(unittest.TestCase):
             s.set_cuts(sc["id"], [{"camera_id": cam, "start": 0, "end": 48, "look": {"bloom": 5}}])
         with self.assertRaises(StudioError):
             s.set_cuts(sc["id"], [{"camera_id": cam, "start": 0, "end": 48, "lights": "dark"}])
+
+    def test_a_cuts_own_look_is_part_of_what_the_person_approves_for_that_cut(self):
+        s = self.s
+        sc = s.scene_from_shot(self.sid)
+        cam = sc["cameras"][0]["id"]
+        first, second = s.set_cuts(sc["id"], [{"camera_id": cam, "start": 0, "end": 24}, {"camera_id": cam, "start": 24, "end": 48}])["shots"]
+
+        def lights_parts():
+            scene = s.store.get("scenes", sc["id"])
+            return [previs.parts(s.store.get("shots", i), scene)["lights"] for i in (first, second)]
+
+        before = lights_parts()
+        s.set_cuts(sc["id"], [{"camera_id": cam, "start": 0, "end": 24}, {"camera_id": cam, "start": 24, "end": 48, "look": {"bloom": 0.5}}])
+        after = lights_parts()
+        self.assertEqual(after[0], before[0])                            # the first cut is as it was
+        self.assertNotEqual(after[1], before[1])                         # the second is another picture now
+        s.set_cuts(sc["id"], [{"camera_id": cam, "start": 0, "end": 24}, {"camera_id": cam, "start": 24, "end": 48, "look": {"bloom": 0.5}, "lights": [KEY]}])
+        self.assertNotEqual(lights_parts()[1], after[1])
 
     def test_the_setting_animatic_look_is_checked(self):
         self.assertEqual(self.s.settings()["animatic_look"], "auto")

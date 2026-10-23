@@ -133,6 +133,51 @@ def prism(p, c, a, b, ra, rb, sides=SIDES, ext=(0.0, 0.0), caps=(True, True)):
     return _wind(V[tv], N[tn])
 
 
+def prisms(specs):
+    """prism() for many at once: specs are (p, c, a, b, ra, rb, sides, ext, caps); the answers are the same as one by one and in the same order
+    ((tris, normals), or None for a prism that has no length). The prisms with the same number of sides are made together: a figure is thirty of
+    them, and what each costs is not the arithmetic but the many small array calls."""
+    out = [None] * len(specs)
+    groups = {}
+    for i, s in enumerate(specs):
+        groups.setdefault((s[6], tuple(s[8])), []).append(i)
+    for (sides, caps), idx in groups.items():
+        P = np.array([specs[i][0] for i in idx], float)
+        C = np.array([specs[i][1] for i in idx], float)
+        v = C - P
+        L = np.sqrt((v * v).sum(axis=1))
+        keep = np.flatnonzero(L >= 1e-9)
+        if not len(keep):
+            continue
+        idx = [idx[k] for k in keep]
+        P, C, v, L = P[keep], C[keep], v[keep], L[keep]
+        A = np.array([specs[i][2] for i in idx], float)
+        B = np.array([specs[i][3] for i in idx], float)
+        RA = np.array([specs[i][4] for i in idx], float)
+        RB = np.array([specs[i][5] for i in idx], float)
+        EXT = np.array([specs[i][7] for i in idx], float)
+        d = v / L[:, None]
+        p0, c0 = P - EXT[:, 0:1] * d, C + EXT[:, 1:2] * d
+        ca, sa, tv, tn = _prism_tables(sides, caps)
+        a3, b3 = A[:, None, :], B[:, None, :]
+        ring0 = p0[:, None, :] + (RA[:, 0:1] * ca)[:, :, None] * a3 + (RA[:, 1:2] * sa)[:, :, None] * b3
+        ring1 = c0[:, None, :] + (RB[:, 0:1] * ca)[:, :, None] * a3 + (RB[:, 1:2] * sa)[:, :, None] * b3
+        dd = c0 - p0
+        slope = ((RA[:, 0] + RA[:, 1]) - (RB[:, 0] + RB[:, 1])) / 2 / np.maximum(np.sqrt((dd * dd).sum(axis=1)), 1e-9)
+        tilt = (slope[:, None] * d)[:, None, :]
+        n0 = _norm(((ca / np.maximum(RA[:, 0:1], 1e-6))[:, :, None] * a3) + ((sa / np.maximum(RA[:, 1:2], 1e-6))[:, :, None] * b3) + tilt)
+        n1 = _norm(((ca / np.maximum(RB[:, 0:1], 1e-6))[:, :, None] * a3) + ((sa / np.maximum(RB[:, 1:2], 1e-6))[:, :, None] * b3) + tilt)
+        V = np.concatenate([ring0, ring1, p0[:, None, :], c0[:, None, :]], axis=1)
+        N = np.concatenate([n0, n1, -d[:, None, :], d[:, None, :]], axis=1)
+        tris, nrm = V[:, tv], N[:, tn]                                          # (K, T, 3, 3)
+        g = _cross(tris[:, :, 1] - tris[:, :, 0], tris[:, :, 2] - tris[:, :, 0])
+        flip = ((g * nrm.sum(axis=2)).sum(axis=2) < 0)[:, :, None, None]       # (the winding of _wind, for all of them)
+        tris, nrm = np.where(flip, tris[:, :, [0, 2, 1]], tris), np.where(flip, nrm[:, :, [0, 2, 1]], nrm)
+        for n, i in enumerate(idx):
+            out[i] = (tris[n], nrm[n])
+    return out
+
+
 _UNIT_SPHERE = None
 
 
@@ -209,7 +254,7 @@ class Figure:
         self.pos = world["pelvis"]["pos"]
         self.shape = shape
         rows = []
-        self._tris, self._nrm, self._sph, self._mat = [], [], [], []
+        self._queue = []   # the parts in order: ("add", tris, nrm, mats, sph), or ("prism", spec, finish) made together with the others at the end
 
         def material(albedo, kind=0, spec=0.0, hair=(0, 0, 0), mouth_code=0, shut=0, hair_spec=0.0):
             rows.append([albedo[0], albedo[1], albedo[2], 0.0, spec, kind, hair[0], hair[1], hair[2], mouth_code, shut, hair_spec])
@@ -260,34 +305,49 @@ class Figure:
             if np.linalg.norm(d) < 1e-9:
                 continue
             a_axis, b_axis = _frame_axis(prot, d / np.linalg.norm(d))
-            m = prism(a_pt, b_pt, a_axis, b_axis, ra, rb, ext=ext)
-            if m is None:
-                continue
             mat = roles[name]
-            if name == "toe":   # the sole: the side facet that faces most downward
-                mats = np.full(len(m[0]), mat)
-                facets = np.arange(SIDES)
-                down = m[1][:2 * SIDES].reshape(SIDES, 2, 3, 3).sum(axis=(1, 2))[:, 1]
-                mats[:2 * SIDES].reshape(SIDES, 2)[int(np.argmin(down))] = sole
-                self._add(m[0], m[1], mats)
-            else:
-                self._add(m[0], m[1], np.full(len(m[0]), mat))
+
+            def finish(tris, nrm, mat=mat, toe=name == "toe"):
+                mats = np.full(len(tris), mat)
+                if toe:   # the sole: the side facet that faces most downward
+                    down = nrm[:2 * SIDES].reshape(SIDES, 2, 3, 3).sum(axis=(1, 2))[:, 1]
+                    mats[:2 * SIDES].reshape(SIDES, 2)[int(np.argmin(down))] = sole
+                return tris, nrm, mats
+
+            self._prism((a_pt, b_pt, a_axis, b_axis, ra, rb, SIDES, ext, (True, True)), finish)
         if part in (None, "head", "body"):
             for mk in member.get("markers") or []:
                 self._marker(mk, world, shape, material)
         self.table = np.array(rows, np.float32)
+        pending = [e for e in self._queue if e[0] == "prism"]
+        made = iter(prisms([e[1] for e in pending]))
+        tris_l, nrm_l, sph_l, mat_l = [], [], [], []
+        for e in self._queue:
+            if e[0] == "prism":
+                m = next(made)
+                if m is None:
+                    continue
+                t, n, ms = e[2](*m)
+                s = None
+            else:
+                _, t, n, ms, s = e
+            tris_l.append(t)
+            nrm_l.append(n)
+            sph_l.append(s if s is not None else np.zeros_like(t))
+            mat_l.append(ms)
+        del self._queue
         cat = lambda xs, shp: np.concatenate(xs) if xs else np.zeros(shp)  # noqa: E731
-        self.tri = cat(self._tris, (0, 3, 3))
-        self.nrm = cat(self._nrm, (0, 3, 3))
-        self.sph = cat(self._sph, (0, 3, 3))
-        self.mat = np.concatenate(self._mat) if self._mat else np.zeros(0, int)
-        del self._tris, self._nrm, self._sph, self._mat
+        self.tri = cat(tris_l, (0, 3, 3))
+        self.nrm = cat(nrm_l, (0, 3, 3))
+        self.sph = cat(sph_l, (0, 3, 3))
+        self.mat = np.concatenate(mat_l) if mat_l else np.zeros(0, int)
 
     def _add(self, tris, nrm, mats, sph=None):
-        self._tris.append(tris)
-        self._nrm.append(nrm)
-        self._sph.append(sph if sph is not None else np.zeros_like(tris))
-        self._mat.append(mats)
+        self._queue.append(("add", tris, nrm, mats, sph))
+
+    def _prism(self, spec, finish):
+        """A prism for the batch at the end: finish(tris, normals) -> (tris, normals, materials) says what it is made of."""
+        self._queue.append(("prism", spec, finish))
 
     def _head(self, item, shape, head_m, skin):
         tris, nrm, sph = ellipsoid(item["center"], item["rot"], item["radii"])
@@ -299,9 +359,8 @@ class Figure:
                 tip = c + R @ np.array([sgn * 1.12 * r[0], -0.05 * r[1], -0.08 * r[2]])
                 d = (tip - base) / np.linalg.norm(tip - base)
                 a, b = _frame_axis(R, d)
-                m = prism(base, tip, a, b, (0.22 * r[1], 0.12 * r[2]), (0.24 * r[1], 0.13 * r[2]), sides=6)
-                if m:
-                    self._add(m[0], m[1], np.full(len(m[0]), skin))
+                self._prism((base, tip, a, b, (0.22 * r[1], 0.12 * r[2]), (0.24 * r[1], 0.13 * r[2]), 6, (0.0, 0.0), (True, True)),
+                            lambda t, n, skin=skin: (t, n, np.full(len(t), skin)))
         t, n = cone(item["center"], item["rot"], item["radii"])
         self._add(t, n, np.full(len(t), skin))
 
@@ -317,9 +376,7 @@ class Figure:
         knuck = wrist + down * 0.068 * h
 
         def add(p0, p1, a, b, r0, r1, sides=HAND_SIDES):
-            m = prism(p0, p1, a, b, r0, r1, sides=sides)
-            if m:
-                self._add(m[0], m[1], np.full(len(m[0]), skin))
+            self._prism((p0, p1, a, b, r0, r1, sides, (0.0, 0.0), (True, True)), lambda t, n: (t, n, np.full(len(t), skin)))
 
         add(wrist + down * 0.005 * h, knuck, front, medial, (0.026 * h * thick, 0.010 * h * thick),
             (0.030 * h * thick, 0.009 * h * thick))
@@ -361,8 +418,8 @@ class Figure:
         nrm = nrm / nl
         r = float(mk.get("size", 0.02)) * k
         a, b = _frame_axis(R, nrm)
-        m = prism(c - nrm * r * 0.3, c + nrm * r * 0.5, a, b, (r, r), (r * 0.8, r * 0.8), sides=8)
-        if m is None:
+        p, q = c - nrm * r * 0.3, c + nrm * r * 0.5
+        if math.sqrt(float((q - p) @ (q - p))) < 1e-9:   # (a prism of no length is left out, and its material is not made)
             return
         mat = material(lit.lin(lit.parse(mk.get("color"), (1.0, 0.0, 1.0))), 0, SPEC["accent"])
-        self._add(m[0], m[1], np.full(len(m[0]), mat))
+        self._prism((p, q, a, b, (r, r), (r * 0.8, r * 0.8), 8, (0.0, 0.0), (True, True)), lambda t, n, mat=mat: (t, n, np.full(len(t), mat)))

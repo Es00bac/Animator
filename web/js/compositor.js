@@ -280,8 +280,11 @@ export function createCompositor(options = {}) {
   const litParts = (pic, W, H) => pic.parts.filter((p) => p.box).map((p) => ({ id: p.id, box: [p.box[0] * W / pic.w, p.box[1] * H / pic.h, p.box[2] * W / pic.w, p.box[3] * H / pic.h] }));
   // The 3D scene lit: sky, floor, blocks, and the characters standing in it when the plan is unified.
   function litLayoutPicture(env) {
-    const [w, h] = plateSize(env);
-    return pictures.get(env.rig, env.shot, env.f, w, h, litOptions(env, { castIds: env.lit.unified ? [...env.lit.standing] : [], scene: true }));
+    if (env.litLayout === undefined) {   // (the layout and each character's layer in it ask for it: it is made once a frame)
+      const [w, h] = plateSize(env);
+      env.litLayout = pictures.get(env.rig, env.shot, env.f, w, h, litOptions(env, { castIds: env.lit.unified ? [...env.lit.standing] : [], scene: true }));
+    }
+    return env.litLayout;
   }
   function litLayoutSource(env) {
     const { W, H } = env;
@@ -732,6 +735,5 @@ export function createCompositor(options = {}) {
     render, preload, load,
     onLoad(fn) { subs.add(fn); return () => subs.delete(fn); },
     clear() { cache.clear(); grids.clear(); lastLayout.clear(); plates.clear(); pictures.clear(); },
-    pictures,   // the lit animatic's pictures (lit-view.js), for the Rig & staging view to share
   };
 }

@@ -7,6 +7,8 @@ import { createLitGL } from './lit-gl.js';
 import { renderLitCPU } from './lit-cpu.js';
 
 export const CPU_PIXELS = 60000;   // the software twin draws about this many pixels (a bit over half a second); it is not used while playing
+const GPU_PIXELS = 2.4e6;          // the GPU draws at most this many (the multisampled float targets of a bigger picture would take half a gigabyte), and
+const GPU_SIDE = 4096;             // at most this many on a side: a bigger picture is drawn smaller and stretched
 const KEEP_PIXELS = 16e6;          // the pictures kept, together
 
 // ---- The choice: Lit, Plain, or neither (auto: the studio's setting animatic_look, which by default lights a shot that has a look or lights) ----
@@ -52,6 +54,7 @@ export function createLitPictures(options = {}) {
   const want = options.backend || 'auto';
   let gl;   // undefined: not tried yet; null: there is none (or it failed)
   const kept = new Map();   // signature -> {canvas, parts, w, h}, the least recently used first
+  const spare = [];         // the canvases of pictures let go, to draw the next ones on (playing makes one picture a frame)
   const backend = () => {
     if (want !== 'cpu' && gl === undefined) {
       try { gl = createLitGL(); } catch (e) { console.warn('lit: WebGL2 failed, drawing in software', e); gl = null; }
@@ -64,7 +67,14 @@ export function createLitPictures(options = {}) {
     for (const [k, e] of kept) {
       if (px <= KEEP_PIXELS || kept.size <= 1) break;
       kept.delete(k); px -= e.w * e.h;
+      if (spare.length < 3) spare.push(e.canvas);
     }
+  };
+  const canvasFor = (w, h) => {
+    const c = spare.pop() || document.createElement('canvas');
+    if (c.width !== w) c.width = w;
+    if (c.height !== h) c.height = h;
+    return c;
   };
   return {
     backend,
@@ -74,28 +84,31 @@ export function createLitPictures(options = {}) {
     // o: castIds (null: every character), scene (false: the characters alone), camera, view ({focal, cx, cy}: the part of the camera's picture drawn),
     // lightCam (see lit-cpu.js), mouths, eyes, playing.
     get(rig, shot, f, w, h, o = {}) {
-      let be = backend();
-      if (be === 'cpu') {
-        if (o.playing) return null;
-        const k = Math.min(1, Math.sqrt(CPU_PIXELS / (w * h)));
-        if (k < 1) {   // smaller; a window of the camera's picture keeps its place in it
-          const w2 = Math.max(8, Math.round(w * k)), h2 = Math.max(8, Math.round(h * k));
-          if (o.view) o = { ...o, view: { focal: o.view.focal * h2 / h, cx: o.view.cx * w2 / w, cy: o.view.cy * h2 / h } };
-          w = w2; h = h2;
-        }
+      const be = backend();
+      if (be === 'cpu' && o.playing) return null;
+      const k = Math.min(1, Math.sqrt((be === 'cpu' ? CPU_PIXELS : GPU_PIXELS) / (w * h)), be === 'cpu' ? 1 : GPU_SIDE / Math.max(w, h));
+      if (k < 1) {   // smaller; a window of the camera's picture keeps its place in it
+        const w2 = Math.max(8, Math.round(w * k)), h2 = Math.max(8, Math.round(h * k));
+        if (o.view) o = { ...o, view: { focal: o.view.focal * h2 / h, cx: o.view.cx * w2 / w, cy: o.view.cy * h2 / h } };
+        w = w2; h = h2;
       }
       const camera = o.camera || cameraAt(shot, f);
       const key = signature(be, shot, f, w, h, camera, o);
       let e = kept.get(key);
       if (e) { kept.delete(key); kept.set(key, e); return e; }
       const parts = [], opts = { castIds: o.castIds ?? null, scene: o.scene !== false, camera, view: o.view, lightCam: o.lightCam, mouths: o.mouths, eyes: o.eyes, parts };
-      const canvas = document.createElement('canvas');
-      canvas.width = w; canvas.height = h;
+      const canvas = canvasFor(w, h);
       const g = canvas.getContext('2d');
       if (be === 'gl') {
-        try { g.drawImage(gl.render(rig, shot, f, w, h, opts), 0, 0); } catch (err) {
+        try {
+          const src = gl.render(rig, shot, f, w, h, opts);
+          g.globalCompositeOperation = 'copy';   // (a canvas used before holds an older picture: this one replaces it, transparency and all)
+          g.drawImage(src, 0, 0);
+          g.globalCompositeOperation = 'source-over';
+        } catch (err) {
           console.warn('lit: WebGL2 failed, drawing in software', err);
           gl = null;
+          spare.push(canvas);
           return o.playing ? null : this.get(rig, shot, f, w, h, o);
         }
       } else {
@@ -107,7 +120,7 @@ export function createLitPictures(options = {}) {
       trim();
       return e;
     },
-    clear() { kept.clear(); },
-    dispose() { kept.clear(); if (gl) gl.dispose(); gl = undefined; },
+    clear() { kept.clear(); spare.length = 0; },
+    dispose() { kept.clear(); spare.length = 0; if (gl) gl.dispose(); gl = undefined; },
   };
 }

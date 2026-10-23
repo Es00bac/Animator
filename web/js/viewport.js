@@ -77,7 +77,7 @@ export async function mount(container, ctx) {
   const litActive = () => {
     if (!litWanted()) return false;
     if (pictures.can(false) && pictures.backend() === 'gl') return true;
-    if (!litWarned) { litWarned = true; ctx.toast('The lit view needs WebGL2, which this browser does not offer: the Rig & staging view stays plain', 'warn', 6000); }
+    if (!litWarned) { litWarned = true; ctx.toast?.('The lit view needs WebGL2, which this browser does not offer: the Rig & staging view stays plain', 'warn', 6000); }
     return false;
   };
 

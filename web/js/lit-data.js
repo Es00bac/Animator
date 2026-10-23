@@ -8,7 +8,8 @@ export const MAX_LIGHTS = 8;
 export const DEFAULT_BLOCK = '#9aa0a6';
 export const MODES = ['auto', 'lit', 'plain'];
 export const DEFAULT_SKY = ['#46506a', '#8b93a6'];
-const DEFAULT_GROUND = [0.20, 0.21, 0.24];
+const DEFAULT_GROUND = [0.28, 0.29, 0.36];
+const GROUND_MIX = 0.5, GROUND_HORIZON = 0.65;
 const DEFAULT_AMBIENT = [0.30, 0.32, 0.40];
 const DEFAULT_SKIN = '#d9a984';
 const BODY_CYCLE = ['#5f7fb0', '#b0675f', '#6aa07a', '#a58a55', '#8a6fb0', '#5f9ea8'];
@@ -47,7 +48,7 @@ export function effectiveLook(shot) {
   }
   let bloom = Number(look.bloom || 0);
   bloom = Number.isFinite(bloom) ? clamp(bloom, 0, 1) : 0;
-  const ground = DEFAULT_GROUND.map((g, i) => 0.5 * g + 0.5 * 0.55 * hor[i]);
+  const ground = DEFAULT_GROUND.map((g, i) => (1 - GROUND_MIX) * g + GROUND_MIX * GROUND_HORIZON * hor[i]);
   const mid = top.map((a, i) => (a + hor[i]) / 2);
   const ambient = DEFAULT_AMBIENT.map((a, i) => 0.55 * (0.52 * a + 0.48 * mid[i]));
   return { sky_top: lin(top), sky_hor: lin(hor), fog: outFog, bloom, ground: lin(ground), ambient: lin(ambient), has_sky: !!sky };

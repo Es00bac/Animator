@@ -19,6 +19,7 @@ import re
 from . import lights as lightrig
 
 HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
+HEX3 = re.compile(r"^#[0-9a-fA-F]{3}$")
 MAX_LIGHTS = 8                      # the browser's shader has this many slots; the rest of a longer rig is ignored there and here
 DEFAULT_BLOCK = "#9aa0a6"
 LOOK_KEYS = ("sky", "fog", "bloom")
@@ -27,7 +28,9 @@ MODES = ("auto", "lit", "plain")    # the setting animatic_look, and the `look` 
 
 # What a shot without a look, a palette or lights gets when it is shown lit anyway.
 DEFAULT_SKY = ("#46506a", "#8b93a6")                  # top, horizon
-DEFAULT_GROUND = (0.20, 0.21, 0.24)                    # (sRGB 0..1) the floor, before the look's horizon tints it
+DEFAULT_GROUND = (0.28, 0.29, 0.36)                    # (sRGB 0..1) the floor, before the look's horizon tints it
+GROUND_MIX = 0.5                                       # how much of the floor's color is the horizon's (times GROUND_HORIZON of its brightness)
+GROUND_HORIZON = 0.65
 DEFAULT_AMBIENT = (0.30, 0.32, 0.40)
 DEFAULT_SKIN = "#d9a984"
 # Two characters without palettes must not be told apart by their name tags only: the body and hair colors go round.
@@ -42,6 +45,8 @@ def hex_color(v, what: str = "a color") -> str:
     s = str(v if v is not None else "").strip()
     if not s.startswith("#"):
         s = "#" + s
+    if len(s) == 4 and HEX3.match(s):   # #f80 is #ff8800
+        s = "#" + "".join(c * 2 for c in s[1:])
     if not HEX.match(s):
         raise ValueError(f"{what} must be a color like #ff8800, not {v!r}")
     return s.lower()
@@ -216,7 +221,7 @@ def effective_look(shot: dict) -> dict:
         bloom = max(0.0, min(1.0, float(look.get("bloom") or 0.0)))
     except (TypeError, ValueError):
         bloom = 0.0
-    ground = tuple(0.5 * g + 0.5 * 0.55 * h for g, h in zip(DEFAULT_GROUND, hor))
+    ground = tuple((1 - GROUND_MIX) * g + GROUND_MIX * GROUND_HORIZON * h for g, h in zip(DEFAULT_GROUND, hor))
     mid = tuple((a + b) / 2 for a, b in zip(top, hor))
     ambient = tuple(0.55 * (0.52 * a + 0.48 * m) for a, m in zip(DEFAULT_AMBIENT, mid))
     return {"sky_top": lin(top), "sky_hor": lin(hor), "fog": out_fog, "bloom": bloom, "ground": lin(ground),

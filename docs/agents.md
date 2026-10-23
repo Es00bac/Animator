@@ -160,6 +160,13 @@ characters and the voices that speak them, music, the tools used) in a shot of t
 does the same in the Shot tab's Titles section, whose "Ask the director" button sends the request in words. Their name and
 roles (`credits_name`, `credits_roles`) are theirs to set: agents can read them and cannot change them.
 
+Colour and light in 3D: a shot (or scene) `look` (`shot_update`: sky `[top, horizon]`, fog `{color, near, far}`, bloom 0..1, merged by key), block `color`,
+`emissive` and `opacity` (`object_add`, `object_update`), a cast member's `palette` (`cast_update`: skin, hair, body, accent) and the light rig make the
+animatic a lit picture: mannequins in their palettes and blocks in their colours, cel-lit by the lights (hard key and fill, an ambient shadow colour, rim
+highlights, practical lights by position), emissive blocks glowing, glass blended, a sky gradient, distance fog and bloom. It is the default for a shot that has a
+look or lights (`render_frame` and the exports follow; the studio setting `animatic_look` and the person's Lit / Plain buttons choose otherwise), and "Lit look" in
+`docs/design.md` has the arithmetic. A cut of a scene may have a `look` and `lights` of its own (`scene_cuts`). The pose guides the image model receives stay grey.
+
 Previs: nothing is drawn for a shot until the person has watched its 3D animatic and approved it (setting `require_previs`, on by
 default, only the person changes it). Stage and animate the whole shot first (poses, set blocks, the staging camera, lights), check it
 with `render_frame` and `shot_qa`, then tell the person it is ready and ask them to press Play and Approve on the shot's previs banner.

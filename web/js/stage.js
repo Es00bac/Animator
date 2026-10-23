@@ -357,6 +357,7 @@ export async function mount(container, ctx) {
       if (!ctx.state.scenePlay) { V.fit = true; comp.clear(); }
     }
     comp.preload(shot, ctx.state.drawings);
+    paintToolbar();   // (Lit or Plain follows the shot: it has a look or lights, or not)
     draw(); notes.sync(); palette.sync();
   });
   ctx.on('project', () => { if (!ctx.state.shot) { draw(); palette.sync(); } });

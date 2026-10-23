@@ -3,7 +3,7 @@
     python3 -m animator serve [--port N] [--data DIR]     the studio (web interface + API)
     python3 -m animator mcp                               MCP server on stdio (what Claude Code / Codex launch)
     python3 -m animator status | assets [kind] | jobs [status] | approve JOB | reject JOB [note...]
-    python3 -m animator export SHOT [--format mp4|png] [--mode final|animatic]
+    python3 -m animator export SHOT [--format mp4|png] [--mode final|animatic] [--look lit|plain|auto]
     python3 -m animator mcp-config [--codex]              ready-to-paste MCP config for this checkout
     python3 -m animator reel build|bundle|run|report|compare   the quality reel: hard cases drawn once per context strategy (reel.py)
 """
@@ -108,7 +108,7 @@ def cmd_reject(api, a):
 
 
 def cmd_export(api, a):
-    st = api.post(f"/api/shots/{a.shot}/export", {"format": a.format, "mode": a.mode})
+    st = api.post(f"/api/shots/{a.shot}/export", {"format": a.format, "mode": a.mode, **({"look": a.look} if a.look else {})})
     while st["status"] == "running" and not a.no_wait:
         print(f"\rExporting... {int(st.get('progress', 0) * 100)}%", end="", flush=True)
         time.sleep(1)
@@ -170,6 +170,7 @@ def main(argv=None) -> int:
     x.add_argument("shot")
     x.add_argument("--format", choices=["mp4", "png"], default="mp4")
     x.add_argument("--mode", choices=["final", "animatic"], default="final")
+    x.add_argument("--look", choices=["lit", "plain", "auto"], help="an animatic's stand-ins in colour and light, or grey (default: the studio's setting animatic_look)")
     x.add_argument("--no-wait", action="store_true")
     x.set_defaults(run=cmd_export)
     x = sub.add_parser("mcp-config", help="print MCP config for this checkout (Claude Code .mcp.json, or --codex TOML)")

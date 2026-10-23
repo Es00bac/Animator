@@ -33,7 +33,7 @@ CH = 1 << 15
 # The look's numbers; web/js/lit-data.js repeats them.
 KEY_EDGE = (-0.02, 0.02)          # the key light's terminator, in N.L
 FILL_EDGE = (-0.14, -0.08)        # the fill light wraps a little past it
-RIM_FRES = (0.50, 0.58)           # rim highlight: where the surface turns away from the eye (1 - N.V)...
+RIM_FRES = (0.40, 0.48)           # rim highlight: where the surface turns away from the eye (1 - N.V)...
 RIM_FACE = (-0.05, 0.25)          # ...and toward the rim light
 RIM_BASE = 0.4                    # a rim light shows on any color: albedo * (1 - RIM_BASE) + RIM_BASE
 SPEC_EDGE = (0.972, 0.982)        # a highlight is a hard disc: N.H above this
@@ -43,7 +43,7 @@ OUTLINE = 0.55                    # the dark line round a character: how much it
 BLOOM_FROM = 0.72                 # (linear) brightness where a pixel starts to glow
 BLOOM_GAIN = 1.5
 FLOOR_SPEC = 0.35
-FLOOR_SPEC_EDGE = (0.9945, 0.9975)    # the floor's sheen is a small bright disc under a lamp, not a wide one
+FLOOR_SPEC_EDGE = (0.975, 0.998)      # the floor's sheen: a soft glow under each lamp and sign, like a wet street
 GRID_ALPHA = 0.16
 GRID_FADE = 45.0
 GRID_SOFT = 2.0                   # a grid line is filtered over this many pixels (the floor is worked out at half the resolution)
@@ -626,10 +626,12 @@ def floor_color(sc, rays, figures, focal_scale=1.0):
     line = np.maximum(np.clip(F1 - gx / (np.float32(0.8) * fp), 0.0, 1.0), np.clip(F1 - gz / (np.float32(0.8) * fp), 0.0, 1.0))
     fade = np.clip(F1 - dist * np.float32(1.0 / GRID_FADE), 0.0, 1.0)
     rgb *= F1 - np.float32(GRID_ALPHA) * line * fade
-    for fg in figures:
+    for fg in figures:   # (a pool is only under a character: the pixels farther than 5 radii from its feet are what exp(-25) leaves untouched)
         r = 0.3 * fg.height / 1.7
-        g = np.exp(-((P[0] - np.float32(fg.pos[0])) ** 2 + (P[2] - np.float32(fg.pos[2])) ** 2) * np.float32(1.0 / (r * r)))
-        rgb *= F1 - np.float32(CONTACT) * g
+        d2 = (P[0] - np.float32(fg.pos[0])) ** 2 + (P[2] - np.float32(fg.pos[2])) ** 2
+        near = np.flatnonzero(d2 < np.float32(25.0 * r * r))
+        if len(near):
+            rgb[:, near] *= F1 - np.float32(CONTACT) * np.exp(-d2[near] * np.float32(1.0 / (r * r)))
     if sc.look["fog"]:
         rgb = fog_mix(sc, rgb, dist)
     else:
@@ -965,7 +967,7 @@ def _blur(a, r):
 
 
 def _bloom(rgb, emissive, amount):
-    """The glow: what is brighter than BLOOM_FROM (and what glows) blurred at a quarter of the size, twice as wide, added back."""
+    """The glow: what is brighter than BLOOM_FROM (and what glows) blurred at a quarter of the size, twice as wide, added back (into rgb)."""
     h, w = rgb.shape[1:]
     s = np.maximum(np.clip((rgb.max(axis=0) - np.float32(BLOOM_FROM)) * np.float32(1.0 / (1.0 - BLOOM_FROM)), 0, 1), emissive)
     q = 4
@@ -975,7 +977,8 @@ def _bloom(rgb, emissive, amount):
     for rad, wt in ((max(1, round(0.017 * H4)), 0.55), (max(2, round(0.06 * H4)), 0.45)):
         glow += _blur(small, rad) * np.float32(wt)
     glow *= np.float32(amount * BLOOM_GAIN)
-    return np.stack([np.asarray(Image.fromarray(glow[c], "F").resize((w, h), Image.BILINEAR), np.float32) for c in range(3)])
+    for c in range(3):   # (added to the picture a channel at a time: no three more full-size pictures)
+        rgb[c] += np.asarray(Image.fromarray(glow[c], "F").resize((w, h), Image.BILINEAR), np.float32)
 
 
 # The render --------------------------------------------------------------------------------------------------------------
@@ -1077,7 +1080,7 @@ def render(shot, f, size, cast_ids=None, scene=True, window=None, camera=None, m
         rgb[:, b0:b1, a0:a1] *= F1 - np.float32(OUTLINE) * _outline(cov_f[b0:b1, a0:a1], px)
         _lap("outline")
     if emap is not None:
-        rgb = rgb + _bloom(rgb, emap.reshape(h, w), sc.look["bloom"])
+        _bloom(rgb, emap.reshape(h, w), sc.look["bloom"])
         _lap("bloom")
     out = np.empty((h, w, 4), np.uint8)
     if scene:

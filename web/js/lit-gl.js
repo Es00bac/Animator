@@ -370,6 +370,7 @@ export function createLitGL() {
 
   // The picture: draws into this object's canvas (w x h) and returns it. o: as lit-cpu renderLitCPU (castIds, scene, camera, view, lightCam, mouths, eyes, parts).
   function render(rig, shot, f, w, h, o = {}) {
+    if (gl.isContextLost()) throw new Error('the WebGL context was lost');   // (lit-view.js then draws in software)
     const camd = o.camera || cameraAt(shot, f);
     const V = viewOf(camd, w, h, o.view || {});
     const look = effectiveLook(shot), lights = lightsAt(shot, f, o.lightCam || camd);
