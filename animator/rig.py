@@ -936,6 +936,18 @@ def jump_keys(start: int, end: int, a, b, height: float = 1.0, flips: float = 0.
     return timing.upsert_key(keys, key(t_land, 1.0, landing["joints"], landing["root_dy"], 360 * flips, twist, "ease_out"))
 
 
+def jump_arc(a, b, height: float = 1.0, n: int = 24) -> list:
+    """The flight of a jump from floor point a=[x, z] to b (jump_keys): [x, lift, z] points from take-off (4 % of the way
+    along the ground) to the landing at b, `lift` meters above the floor on a parabola whose top is `height`."""
+    out = []
+    for i in range(n + 1):
+        u = i / n
+        s = 0.04 + 0.96 * u
+        out.append([round(a[0] + (b[0] - a[0]) * s, 4), round(4.0 * height * u * (1.0 - u), 4),
+                    round(a[1] + (b[1] - a[1]) * s, 4)])
+    return out
+
+
 # Staging camera ----------------------------------------------------------------------
 CAMERA_DEFAULT = {"pos": [0, 1.4, 6.0], "target": [0, 1.0, 0], "fov": 35}
 

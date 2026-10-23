@@ -96,6 +96,57 @@ and the arms reach to balance, then the knees fold onto the seat with a small gi
 and forward over the feet and straightens last. Feet much longer than the legs (penguin, duck) need a
 flat-footed waddle (roadmap); until then they are only kept out of the floor.
 
+### Previewing and pacing a motion (`gait.describe`, `gait.pace_frames`, `"preview": true`)
+The walk, turn, jump, sit and stand routes (`POST /api/shots/{id}/cast/{cid}/walk|turn|jump|sit|stand`) take `"preview": true`
+and answer with the plan, changing nothing: no key, no event, no recorded action, and the person is not asked why (the plan is
+shown; applying it asks). Only a JSON `true` is a preview; any other value that is not `false` or absent is refused (400), so a
+flag that was not understood can never apply a motion (`server._wants_preview`, which `server.is_preview` shares). Every
+answer says `replaces` (how many pose keys already in those frames the motion would take the place of).
+- **walk** answers `{start, end, frames, pace, capped, from, to, via, gait, style, steps, length, speed, path, footsteps, foot,
+  end_yaw, note, became_run, walk_more_frames, more_frames, seated}`. `footsteps` is `[{side: l|r, f, x, z, yaw}]`: where each
+  foot lands and when, exactly where the walk will put it (`describe` runs the plan's footsteps and none of the pose solve, a
+  few milliseconds against seconds; `tests/test_motion.py` holds the solved ankles to them). `path` is the rounded route. A
+  walk too fast for these legs becomes a run and says so in `note`: `became_run`, with `walk_more_frames`, the *least* number
+  of frames that keeps it a walk, found with the planner itself by bisection (`gait._extra_frames`; the closed-form estimate
+  is short for short legs); a run too fast to run says `more_frames` the same way. `seated`: the character sits or crouches at
+  `start`, and a walk starts from standing.
+- **pace**: without `end`, `pace` (`gait.PACES`: `stroll`, `walk`, `brisk`, `run`) sets it from the length of the path, the
+  frame count whose plan cruises at the speed of that pace (Froude number v^2/(g leg) 0.10, 0.20, 0.36 and 1.20, so long legs
+  walk faster; `pace_speed`, `pace_frames`). A walking pace these legs cannot walk at (a penguin's brisk walk) takes the fastest
+  time they can still walk in rather than turn into a run: `capped`. With neither `end` nor `pace` the route says so.
+- **turn** adds `turned` (degrees, positive to the character's own left), `from_yaw`, `to_yaw` and the footsteps it steps around
+  on; **jump** the `arc` (`rig.jump_arc`: `[x, lift, z]` points, `height` above the floor at the top), the time in the air
+  (`hang`) and the one gravity gives that height (`natural_hang`); **sit** where the hips land (`hips`, `back`: how far behind
+  the feet), `over_block` and `gap` (meters from the block's footprint), `sunk` (how far the hips would sink into a seat too high
+  for the legs) and `warnings` in words; **stand** `seated` and a warning when the character is not sitting at `start`. A
+  sitting down over time needs a seat at least 0.1 m high (the feet stay planted, which the floor does not allow): on the floor
+  the interface holds the pose and seats the character at the last frame.
+
+### The Motion tools (`web/js/motion*.js`, Rig & staging)
+The first section of Rig & staging's inspector, so that the person (not an animator) stages a character by clicking in the 3D
+view: **Walk / Run** (click floor points to lay a path from where the character stands at the playhead; double-click or Enter
+finishes, Backspace takes the last point away; a style; a time from a pace or in seconds), **Turn** (click a point, a block or
+another character to face, or the dial), **Sit** (click a layout block or choose the floor; sit down over N frames or already
+seated; *Put the character in front of it*; **Stand up**) and **Jump** (click the landing point, a height, a landing).
+- A tool takes clicks only while it is active (the Motion tools button, or a tool in the section); Esc leaves it. Name tags,
+  cameras, dragging the ring under the feet and every view control (orbit, fly, look through the camera) work as before; the joint
+  dots are put away so that a click cannot pick one. The pointer is a crosshair, and the block under it lights up in Sit and Turn.
+- Every change of a click or a setting asks the route for a preview (after 140 ms of quiet) and draws the plan on the floor:
+  the path with arrowheads and numbered points, the footsteps in the left (blue) and right (red) colours of the joint dots, the
+  arrow a turn will end in over the grey one it starts from, the seat and where the hips land, the arc of a jump with its height.
+  The plan is also said in words (what will happen, what to know, a button giving the walk the time that keeps it a walk). Apply
+  is only offered for a plan made for the very settings on screen, and it sends the preview's end frame, so what is applied is
+  what was shown (`motion.js` `keyOf`, `walkApply`).
+- Applying is the real route: the person's edit carries a reason (api.js asks on 428), the playhead jumps to the first frame and
+  the motion plays once, stopping on its last frame (the timeline shows the new keys; the tool stays for the next motion, which
+  starts from there). A refusal or an error is said in a sentence in the panel and as a toast; nothing is half applied.
+- **Ask the director instead** on every tool puts the request, in words and with what has been set, in the Director tab's message
+  box (`ctx.askDirector`); the director's walks, turns, jumps and sits are the same routes.
+- `motion-math.js` (requests, words, lining up, floor picking: no DOM), `motion-draw.js` (the drawing), `motion.js` (the
+  controller), `motion-panel.js` (the section); `tests/test_motion_ui.py` runs them under node against the studio's real plans.
+  A development address opens a tool state: `#rig,orbit,tool=walk,pts=1:-1;3:1,style=tired` (also `face=2:2` or `face=90`,
+  `land=2:-1`, `height`, `seat=floor|<block number>`, `pace`, `seconds`).
+
 ## Scenes and cameras (`scenes.py`)
 A **scene** is one continuous piece of action: `cast` (pose keys in scene frames), `objects`, `lights`,
 `environment_id`, `duration`, a list of `cameras` ({id, name, keys}: staging-camera keys in scene frames) and `cuts`

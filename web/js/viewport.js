@@ -9,6 +9,8 @@ import { createActions } from './viewport-actions.js';
 import { coneDepth, drawCone, drawConeWash, drawGuides, drawTrail, lookCamera, shotCameras } from './viewport-camera.js';
 import * as SC from './scene-cams.js';
 import { JOINT_LABEL, keyState, makeKey, onionFrames, upsertKey } from './viewport-data.js';
+import { createMotion } from './motion.js';
+import { floorPoint } from './motion-math.js';
 import { LOOK_DEG_PER_PX, createFlyKeys, dolly, eyePos, isFlyKey, lookAround, lookDir, seat, slide, wheelMeters } from './viewport-fly.js';
 import { showGuide } from './viewport-guide.js';
 import { mountInspector } from './viewport-inspector.js';
@@ -80,6 +82,9 @@ export async function mount(container, ctx) {
     selectJoint(n) { S.joint = n; changed(); },
     selectObject(id) { S.object = id; changed(); },
     stopPlayback() { if (ctx.state.playing) { ctx.state.playing = false; ctx.emit('playing', false); } },
+    redraw() { toolbar.sync(); schedule(); },   // (for the Motion tools: their state changed)
+    repaint() { schedule(); },                  // (and where their clicks would land)
+    showMotionPanel() { if (!S.inspector) H.toggleInspector(); inspector.openMotion(); },
     preview(castId, patch) { S.pv.cast = { castId, f: ctx.state.frame, patch }; schedule(); },
     previewCamera(c) { S.pv.cam = { f: ctx.state.frame, ...c }; schedule(); },
     endPreview() { S.pv = { cast: null, cam: null }; schedule(); },
@@ -97,7 +102,13 @@ export async function mount(container, ctx) {
     toggleInspector() { S.inspector = !S.inspector; store.set('inspector', S.inspector); applyLayout(); if (S.inspector) inspector.update(); changed(); },
     showGuide: () => showGuide(ctx, S, selectedMember()),
   };
-  ctx.rigViewport = { state: S, canvas, hits: () => hit, host: H };   // handy for debugging in the console
+  // Handy for debugging in the console and for driving the viewport from a test: pixelOf(x, z) is where the floor point (x, z) is on the page.
+  ctx.rigViewport = { state: S, canvas, hits: () => hit, host: H, pixelOf: (x, z, y = 0) => {
+    const p = lastView && project(lastView.cam, [x, y, z], lastView.W, lastView.H, lastView.basis);
+    const r = canvas.getBoundingClientRect(), c = p && toCanvas(lastView, p);
+    return c ? [Math.round(r.left + c[0]), Math.round(r.top + c[1])] : null;
+  } };
+  H.motion = createMotion(H);   // the Motion tools: Walk / Run, Turn, Sit, Jump (motion.js)
   const toolbar = buildToolbar(S, H);
   const inspector = mountInspector(inspEl, H);
   root.append(toolbar.el, el('div', { class: 'rg-body' }, stage, inspEl));
@@ -232,7 +243,8 @@ export async function mount(container, ctx) {
     drawOverlays(V, T, shot, sel, f, world);
     updateHud(shot, scene, sel, f);
     if (S.inspector) inspector.update();
-    canvas.style.cursor = drag ? (drag.mode === 'look' ? 'crosshair' : drag.mode === 'orbit' || drag.mode === 'pan' ? 'grabbing' : 'default') : S.hover ? 'pointer' : V.kind === 'editor' ? 'grab' : 'default';
+    const tool = H.motion.tool;   // a Motion tool is active: the pointer is a crosshair, a pointer only over what still takes clicks
+    canvas.style.cursor = drag ? (drag.mode === 'look' ? 'crosshair' : drag.mode === 'orbit' || drag.mode === 'pan' ? 'grabbing' : 'default') : S.hover && (!tool || ['tag', 'cam'].includes(S.hover.type)) ? 'pointer' : tool ? 'crosshair' : V.kind === 'editor' ? 'grab' : 'default';
   }
 
   function drawEmpty(T, title, sub) {
@@ -263,6 +275,7 @@ export async function mount(container, ctx) {
     // Things lying on the floor first (shadows, the walked path), so blocks can stand over them.
     for (const c of shot.cast) drawShadow(g, V, rig, c, evaluatePose(c.keys, f), { shadow: 'rgba(0,0,0,.15)' });
     if (S.paths && sel) drawMotionPath(g, V, sel, shot, { px, color: alpha(T, 0.8) });
+    H.motion.drawUnder(g, V, T, px);   // the path being laid, the planned footsteps, the facing arrow, the seat, the landing
     // The cameras, in the editor views only (looking through one, it is the view): the floor each covers and the path it travels. A shot
     // in a scene shows every camera of the scene, each in its own color: the live one (by the cut list) at full strength, the others dimmed,
     // the picked one outlined. Their paths cover the whole scene, with the keys named by scene frame.
@@ -391,6 +404,7 @@ export async function mount(container, ctx) {
         if (hov) pill(many ? (cn.c.selected ? 'Click to look through this camera' : 'Click to pick this camera') : 'Click to look through this camera', x, y - 24, { bg: 'rgba(24,25,30,.88)', fg: '#fff', font: 11, keep: true });
       }
     }
+    H.motion.drawAbove(g, V, T, 1, { pill, toCanvas, hover: S.hover, width: size.w });   // waypoint numbers, the arc of a jump, the seat's top
     if (!sel) return;
     const jp = jointPoints(V, rig, sel, evaluatePose(sel.keys, f));
     // Floor ring: grab it to slide the character around the set.
@@ -404,7 +418,7 @@ export async function mount(container, ctx) {
       g.fillStyle = alpha(T, active ? 0.2 : 0.08); g.fill(); g.strokeStyle = alpha(T, active ? 1 : 0.7); g.lineWidth = 2; g.setLineDash(active ? [] : [5, 4]); g.stroke(); g.restore();
       hit.ring = { poly };
     }
-    if (S.joints) {
+    if (S.joints && !H.motion.tool) {
       for (const j of jp.joints) {
         const [x, y] = toCanvas(V, [j.x, j.y]);
         const on = j.name === S.joint, hov = S.hover?.type === 'joint' && S.hover.name === j.name;
@@ -445,7 +459,8 @@ export async function mount(container, ctx) {
       liveSlot = lc ? SC.camIndex(scene, lc.id) : 0;
       if (look && lc && lc.id !== info.id) live += `  ·  you are looking through ${info.name}, which is not live here`;
     }
-    const sig = `${look}|${text}|${line2}|${S.view}|${live}|${look ? slot(info) : ''}`;
+    const tool = H.motion.tool ? H.motion.prompt() : '';
+    const sig = `${look}|${text}|${line2}|${S.view}|${live}|${look ? slot(info) : ''}|${H.motion.tool}|${tool}`;
     if (sig === hudKey) return;
     hudKey = sig;
     hudTop.classList.toggle('is-cam', look);
@@ -456,14 +471,15 @@ export async function mount(container, ctx) {
     hudTop.replaceChildren(...[
       el('div', { class: 'rg-hud-row' }, badge, el('span', {}, text)),
       live ? el('div', { class: 'rg-hud-live' }, el('i', { style: { background: SC.camVar(liveSlot) } }), live) : null,
-      line2 ? el('div', { class: 'rg-hud-sub' }, line2) : null].filter(Boolean));
-    hudHelp.replaceChildren(...helpItems(S.view));
+      line2 ? el('div', { class: 'rg-hud-sub' }, line2) : null,
+      tool ? el('div', { class: 'rg-hud-tool' }, el('b', {}, 'Motion tool'), tool) : null].filter(Boolean));
+    hudHelp.replaceChildren(...(H.motion.tool ? H.motion.help(cap, item) : helpItems(S.view)));
   }
 
   // The controls of the current view, as keycaps and what they do.
+  const cap = (...names) => el('span', { class: 'rg-keys' }, names.map((n) => el('kbd', {}, n)));
+  const item = (keysEl, what) => el('span', { class: 'rg-hint' }, keysEl, what);
   function helpItems(view) {
-    const cap = (...names) => el('span', { class: 'rg-keys' }, names.map((n) => el('kbd', {}, n)));
-    const item = (keysEl, what) => el('span', { class: 'rg-hint' }, keysEl, what);
     if (view === 'fly') {
       return [item(cap('right-drag'), 'look'), item(cap('Alt', 'drag'), 'look'), item(cap('W', 'A', 'S', 'D'), 'move'), item(cap('Q'), 'down'), item(cap('E'), 'up'),
         item(cap('Shift'), 'faster'), item(cap('wheel'), 'dolly'), item(cap('drag'), 'slide'), item(cap('double-click'), 'fit')];
@@ -594,6 +610,8 @@ export async function mount(container, ctx) {
   }
   const local = (e) => { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
   const toView = (V, x, y) => [(x - V.tx) / V.s, (y - V.ty) / V.s];
+  // The floor point (meters, [x, z]) under a canvas pixel, or null above the horizon.
+  const floorAtPixel = (x, y) => (lastView ? floorPoint(floorHit, lastView, ...toView(lastView, x, y)) : null);
 
   function selectCast(id) {
     ctx.select('castId', id);
@@ -616,6 +634,7 @@ export async function mount(container, ctx) {
       const root = evaluatePose(m.keys, ctx.state.frame).root;
       if (p0) { drag.mode = 'ring'; drag.grab = [root.pos[0] - p0[0], root.pos[2] - p0[2]]; drag.root = root; H.stopPlayback(); }
     } else if (h?.type === 'cam') drag.mode = viewMode || 'click';   // a click looks through it; a drag still moves the view
+    else if (h && H.motion.tool && ['block', 'body'].includes(h.type)) drag.mode = viewMode || 'click';   // with a Motion tool a click on them is the tool's, a drag still moves the view
     else if (h) drag.mode = 'click';
     else drag.mode = viewMode;
     if (drag.mode) canvas.setPointerCapture(e.pointerId);
@@ -629,6 +648,7 @@ export async function mount(container, ctx) {
       const h = lastView ? pick(x, y) : null;
       const same = JSON.stringify(h) === JSON.stringify(S.hover);
       if (!same) { S.hover = h; schedule(); }
+      if (H.motion.tool && lastView) H.motion.hover(h && h.type !== 'ring' ? null : floorAtPixel(x, y));   // where a click would land
       return;
     }
     const dx = x - drag.x, dy = y - drag.y;
@@ -666,6 +686,7 @@ export async function mount(container, ctx) {
     } else if (d.mode === 'ring') H.endPreview();
     if (!d.moved) {
       const h = d.hit;
+      if (e.type === 'pointerup' && e.button === 0 && H.motion.tool && H.motion.click({ point: floorAtPixel(d.x0, d.y0), hit: h })) { changed(); return; }   // the active Motion tool took the click
       if (h?.type === 'joint') { S.joint = h.name; }
       else if (h?.type === 'tag' || h?.type === 'body') selectCast(h.id);
       else if (h?.type === 'block') S.object = h.id;
@@ -682,7 +703,10 @@ export async function mount(container, ctx) {
   canvas.addEventListener('pointercancel', endDrag);
   canvas.addEventListener('pointerleave', () => { if (!drag && S.hover) { S.hover = null; schedule(); } });
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
-  canvas.addEventListener('dblclick', (e) => { if (S.view !== 'shot' && !pick(...local(e))) fitOrbit(); });
+  canvas.addEventListener('dblclick', (e) => {
+    if (H.motion.tool) { H.motion.doubleClick(); return; }   // (a path is finished; nothing is fitted)
+    if (S.view !== 'shot' && !pick(...local(e))) fitOrbit();
+  });
   canvas.addEventListener('wheel', (e) => {
     if (S.view === 'shot') return;
     e.preventDefault();
@@ -722,6 +746,8 @@ export async function mount(container, ctx) {
 
   const onKey = (e, down) => {
     flyKeys.setFast(e.shiftKey);
+    // An active Motion tool takes Esc (leave), Enter (finish the path) and Backspace (remove the last point), but not while typing, in a dialog or on a button.
+    if (down && H.motion.tool && !!stage.offsetParent && !typing(e) && !modalOpen() && !(e.key === 'Enter' && ['BUTTON', 'A', 'SUMMARY'].includes(e.target?.tagName)) && H.motion.key(e)) { e.preventDefault(); e.stopPropagation(); return; }
     if (down && e.key === 'Escape' && S.view === 'shot' && !e.defaultPrevented && !typing(e) && mine()) { H.setView(S.nav); e.preventDefault(); return; }
     if (!isFlyKey(e.code)) return;
     if (!down) { flyKeys.release(e.code); return; }
@@ -776,7 +802,7 @@ export async function mount(container, ctx) {
   matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => { themeCache = null; schedule(); });
   new MutationObserver(() => { themeCache = null; schedule(); }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
-  // Development shortcuts: #rig opens this tab; #rig,orbit,f=36,joint=r_elbow,az=40,el=20,hideinspector. Also fly, look (through
+  // Development shortcuts (the Motion tools: tool=walk|turn|sit|jump, pts=x:z;x:z, face=x:z, land=x:z, seat=floor|<block number>, style, pace, height): #rig opens this tab; #rig,orbit,f=36,joint=r_elbow,az=40,el=20,hideinspector. Also fly, look (through
   // the camera), guides and tx, ty, tz (the editor camera's target), cam=<n> (pick the nth camera of the scene). The studio's own
   // #shot=…&f=… can follow: #rig,fly&shot=sht_1&f=12.
   let devOpts = null;
@@ -791,6 +817,7 @@ export async function mount(container, ctx) {
     if (o.el) S.orbit.el = +o.el;
     if (o.dist) S.orbit.dist = +o.dist;
     if (o.tx != null || o.ty != null || o.tz != null) S.orbit.target = [+(o.tx ?? S.orbit.target[0]), +(o.ty ?? S.orbit.target[1]), +(o.tz ?? S.orbit.target[2])];
+    if (o.dist || o.tx != null || o.ty != null || o.tz != null) needsFit = false;   // a view given in the address is kept, not fitted over
     if (o.f) ctx.setFrame(+o.f);
     if (o.cast) selectCast(shot.cast[+o.cast]?.id);
     if (o.cam != null && ctx.sceneDoc()) ctx.selectCamera(ctx.sceneDoc().cameras[+o.cam]?.id || null);   // the nth camera of the scene
@@ -799,10 +826,14 @@ export async function mount(container, ctx) {
     if ('hideinspector' in o) { S.inspector = false; applyLayout(); }
     if ('showinspector' in o) { S.inspector = true; applyLayout(); }
     if ('noonion' in o) S.onion.on = false;
+    if (o.tool) H.motion.dev(o);   // tool=walk&pts=1:-1;3:1&style=tired …
     changed();
   };
   const dev = () => {
-    const parts = location.hash.slice(1).split(/[,&]/);
+    // (the workspaces module may already have written the hash back in its own encoding: rig%2Corbit…, so it is decoded first)
+    let hash = location.hash.slice(1);
+    try { hash = decodeURIComponent(hash); } catch { /* not encoded */ }
+    const parts = hash.split(/[,&]/);
     if (parts[0] !== 'rig') return;
     devOpts = Object.fromEntries(parts.slice(1).map((p) => p.split('=')));
     ctx.showTab('center', 'rig');

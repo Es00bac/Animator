@@ -204,21 +204,38 @@ def _preset(s, a, q, b, by):
                           b.get("expression"), by)
 
 
+def _wants_preview(b) -> bool:
+    """Does the request only ask for the plan (`"preview": true`)? Only a JSON true or false is understood: a flag that is not
+    would otherwise decide between changing the shot and not changing it."""
+    v = b.get("preview")
+    if v is None:
+        return False
+    if not isinstance(v, bool):
+        raise StudioError("preview is true or false")
+    return v
+
+
+# The motion routes (turn, walk, jump, sit, stand) take `"preview": true`: they answer with the plan (the footsteps, the arc, where
+# the hips land, any note) and change nothing, so the interface can show a motion before it is applied.
 @route("POST", "/api/shots/{id}/cast/{cid}/turn")
 def _turn(s, a, q, b, by):
-    return s.turn(a["id"], a["cid"], int(b["start"]), int(b["end"]), b.get("yaw"), b.get("toward"), by)
+    return s.turn(a["id"], a["cid"], int(b["start"]), int(b["end"]), b.get("yaw"), b.get("toward"), by,
+                  preview=_wants_preview(b))
 
 
 @route("POST", "/api/shots/{id}/cast/{cid}/walk")
 def _walk(s, a, q, b, by):
-    return s.walk(a["id"], a["cid"], int(b["start"]), int(b["end"]), b["to"], b.get("from"), bool(b.get("run")),
-                  b.get("stride"), by, via=b.get("via") or (), style=b.get("style") or "normal")
+    # `end` or a `pace` (stroll, walk, brisk, run: the time follows from the length of the route)
+    return s.walk(a["id"], a["cid"], int(b["start"]), None if b.get("end") is None else int(b["end"]), b["to"], b.get("from"),
+                  bool(b.get("run")), b.get("stride"), by, via=b.get("via") or (), style=b.get("style") or "normal",
+                  preview=_wants_preview(b), pace=b.get("pace") or None)
 
 
 @route("POST", "/api/shots/{id}/cast/{cid}/jump")
 def _jump(s, a, q, b, by):
     return s.jump(a["id"], a["cid"], int(b["start"]), int(b["end"]), b["to"], b.get("from"), float(b.get("height", 1.0)),
-                  float(b.get("flips", 0)), float(b.get("twist", 0)), b.get("land", "superhero_landing"), by)
+                  float(b.get("flips", 0)), float(b.get("twist", 0)), b.get("land", "superhero_landing"), by,
+                  preview=_wants_preview(b))
 
 
 @route("GET", "/api/shots/{id}/cast/{cid}/pose")
@@ -493,12 +510,12 @@ def _pose_look(s, a, q, b, by):
 def _pose_sit(s, a, q, b, by):
     return s.pose_sit(a["id"], a["cid"], int(b.get("f", 0)), b.get("seat"), b.get("object_id"),
                       float(b.get("forward", 0.3)), float(b.get("apart", 0.09)), by,
-                      start=None if b.get("start") is None else int(b["start"]))
+                      start=None if b.get("start") is None else int(b["start"]), preview=_wants_preview(b))
 
 
 @route("POST", "/api/shots/{id}/cast/{cid}/stand")
 def _pose_stand(s, a, q, b, by):
-    return s.pose_stand(a["id"], a["cid"], int(b["start"]), int(b["f"]), by)
+    return s.pose_stand(a["id"], a["cid"], int(b["start"]), int(b["f"]), by, preview=_wants_preview(b))
 
 
 @route("POST", "/api/shots/{id}/cast/{cid}/plant")
@@ -845,6 +862,20 @@ EDIT_SUFFIX = re.compile(r"^/api/shots/[^/]+(/cast(/[^/]+(/keys(/[^/]+)?|/preset
 SCENE_EDIT = re.compile(r"^/api/scenes/[^/]+(/cuts|/cameras(/[^/]+(/keys(/[^/]+)?)?)?)?$")
 
 
+# A request to preview a motion changes nothing, so the person is not asked why (the plan is shown; applying it asks).
+PREVIEW_PATH = re.compile(r"^/api/shots/[^/]+/cast/[^/]+/(walk|turn|jump|sit|stand)$")
+
+
+def is_preview(method: str, path: str, raw: bytes) -> bool:
+    """Is this a request for the plan of a motion (and nothing else)? It is then answered without asking why."""
+    if method != "POST" or not PREVIEW_PATH.match(path):
+        return False
+    try:
+        return _wants_preview(json.loads(raw or b"{}"))
+    except (ValueError, AttributeError, StudioError):
+        return False
+
+
 def is_edit(method: str, path: str) -> bool:
     if path.startswith("/api/scenes/"):
         return method in ("POST", "PUT", "PATCH", "DELETE") and bool(SCENE_EDIT.match(path))
@@ -895,10 +926,10 @@ class Handler(BaseHTTPRequestHandler):
         why = unquote(self.headers.get("X-Animator-Why") or "").strip()[:500]
         self.studio.set_why(why)
         try:
-            if by == "user" and is_edit(method, path) and not why:
-                # Read the refused request's body: the browser retries on this keep-alive connection, and an unread body
-                # would be taken for the start of that retry (501).
-                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            length = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(length) if length else b""   # (read first: a refused request's unread body would be taken
+            # for the start of the browser's retry on this keep-alive connection, 501)
+            if by == "user" and is_edit(method, path) and not why and not is_preview(method, path, raw):
                 raise NeedsReason("Say why you are making this change: the director reads every change you make, "
                                   "and the reason tells it what you are after.")
             if method == "GET" and path == "/api/events":
@@ -918,8 +949,6 @@ class Handler(BaseHTTPRequestHandler):
                 if "/" in name or name.startswith("."):
                     raise StudioError("bad export name")
                 return self._file(self.studio.store.root / "exports" / name)
-            length = int(self.headers.get("Content-Length") or 0)
-            raw = self.rfile.read(length) if length else b""
             if method == "POST" and path == "/api/blobs":
                 return self._json(200, {"blob": self.studio.store.put_blob(raw)})
             m = re.match(r"^/api/assets/([^/]+)/views/([^/]+)$", path)

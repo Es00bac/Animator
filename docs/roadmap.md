@@ -63,7 +63,7 @@ workspace they came from.
   is drawn until the person approves the previs.
 - **Natural motion tools in the interface:** walk/run with weight shift, pelvis bob and rotation, heel–toe roll, arm
   swing with follow-through, overlapping action on head and markers, jumps with anticipation, squash and landing;
-  reach/sit/lean/plant-feet as pose tools (today they exist only as scripts).
+  reach/sit/lean/plant-feet as pose tools (today they exist only as scripts). *Built for walk, run, turn, sit, stand and jump:* the Motion tools in Rig & staging (docs/design.md "The Motion tools"): click the floor, a block or a character in the 3D view, see the plan (footsteps, arc, seat) before applying, apply with a reason, watch it play once; every tool can ask the director instead. Still to come in the interface: reach, lean and plant-feet, stairs and slopes, carrying weight.
 - **Walk and run (done, `gait.py`):** footsteps first, heel strike, roll and toe-off, pelvis bob, sway, turn and drop,
   counter-turning chest, lagging arm swing, start and stop. Still to come: a flat-footed **waddle** for bodies whose
   feet outsize their legs (penguin, duck), curved paths and turns, stairs and slopes, carrying weight.

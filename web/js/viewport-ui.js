@@ -20,6 +20,10 @@ const ICONS = {
   fit: '<path d="M3 6V3h3M10 3h3v3M13 10v3h-3M6 13H3v-3"/>',
   key: '<path d="M8 2.5l4.5 5.5L8 13.5 3.5 8z" fill="currentColor"/>',
   reset: '<path d="M3 8a5 5 0 1 0 1.6-3.6M3 2.6v2.7h2.7"/>',
+  footsteps: '<ellipse cx="5" cy="4.6" rx="1.8" ry="2.6"/><circle cx="5" cy="9.2" r="1.1"/><ellipse cx="11" cy="8.6" rx="1.8" ry="2.6"/><circle cx="11" cy="13.2" r="1.1"/>',
+  turn: '<path d="M13 8a5 5 0 1 1-1.6-3.7"/><path d="M13 2.6v3h-3"/>',
+  seat: '<path d="M4.5 2.5v6.5h7.5M3.5 9h9M5 9v4.5M11.5 9v4.5"/>',
+  jump: '<path d="M2.5 12.5c1.5-7 9.5-7 11 0"/><path d="M10.6 9.8l2.9 2.7-3.7.4"/>',
 };
 
 export function icon(name, size = 15) {

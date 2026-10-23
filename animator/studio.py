@@ -29,6 +29,18 @@ NOTE_INTENTS = ("conform", "replace", "add", "retime", "other")
 MAX_IMAGES = 16
 
 
+def _footprint_gap(block: dict, x: float, z: float) -> float:
+    """How far (m) the floor point (x, z) lies outside a layout block's footprint (0 over it): the block as the guide
+    draws it, `pos` the base center, `size` [w, h, d], turned by `rot_y` about the vertical."""
+    a = math.radians(block.get("rot_y") or 0.0)
+    wx, wz = x - block["pos"][0], z - block["pos"][2]
+    lx, lz = math.cos(a) * wx - math.sin(a) * wz, math.sin(a) * wx + math.cos(a) * wz
+    hw, hd = max(1e-3, block["size"][0] / 2), max(1e-3, block["size"][2] / 2)
+    if block.get("shape") in ("cylinder", "sphere"):
+        return max(0.0, math.hypot(lx / hw, lz / hd) - 1.0) * min(hw, hd)
+    return math.hypot(max(0.0, abs(lx) - hw), max(0.0, abs(lz) - hd))
+
+
 class Studio(AudioMixin):
     def __init__(self, store: Store, bus: EventBus):
         self.store = store
@@ -974,37 +986,83 @@ class Studio(AudioMixin):
                 prev = y
         return new
 
-    def walk(self, shot_id: str, cast_id: str, start: int, end: int, to, frm=None, run: bool = False,
-             stride: float | None = None, by: str = "user", via=(), style: str = "normal") -> dict:
+    @staticmethod
+    def _words(e: Exception) -> StudioError:
+        """A planner's complaint (a ValueError) as the studio's own error, a sentence."""
+        text = str(e)
+        return StudioError(text[:1].upper() + text[1:])
+
+    @staticmethod
+    def _keys_between(member: dict, start: int, end: int) -> int:
+        """How many pose keys a motion over start..end replaces."""
+        return sum(1 for k in member["keys"] if start <= k["f"] <= end)
+
+    @staticmethod
+    def _low(member: dict, f: int) -> bool:
+        """Is the character sitting (or crouching) at frame f: its hips well under where they are when it stands. A walk, a
+        turn and a jump start from standing, so their previews say so when this is true at the first frame."""
+        body = member.get("body")
+        w = rig.solve(rig.evaluate(member["keys"], f), body)
+        rest = rig.solve(rig.blank_pose(), body)["l_hip"]["pos"][1]
+        return (w["l_hip"]["pos"][1] + w["r_hip"]["pos"][1]) / 2 < 0.78 * rest
+
+    def walk(self, shot_id: str, cast_id: str, start: int, end: int | None, to, frm=None, run: bool = False,
+             stride: float | None = None, by: str = "user", via=(), style: str = "normal", preview: bool = False,
+             pace: str | None = None) -> dict:
+        """Walk (or run) from where the character stands (or `frm`) through `via` to `to`, replacing the keys in
+        start..end. Without `end`, a `pace` (gait.PACES: stroll, walk, brisk, run) sets the time from the length of the
+        route. preview: answer with the plan (route, footsteps and when they land, frames, note, how many keys it would
+        replace) and change nothing."""
         from . import gait
         if (style or "normal") not in gait.STYLES:
             raise StudioError(f"walk style is one of {', '.join(gait.STYLES)}")
+        if pace is not None and pace not in gait.PACES:
+            raise StudioError(f"pace is one of {', '.join(gait.PACES)}")
+        if end is None and pace is None:
+            raise StudioError("say when the walk ends (end), or how fast it goes (pace)")
         with self.lock:
             shot = self.shot(shot_id)
             member = self._cast(shot, cast_id)
+            start = int(start)
+            now_root = rig.evaluate(member["keys"], start)["root"]
             if frm is None:
-                p = rig.evaluate(member["keys"], start)["root"]["pos"]
-                frm = [p[0], p[2]]
-            pitch0 = rig.evaluate(member["keys"], start)["root"].get("pitch", 0.0)
-            new = rig.walk_keys(int(start), int(end), frm, to, member["body"].get("height_m", 1.7), stride, run, pitch0,
-                                body=member["body"], fps=shot.get("fps", 24), via=[list(v)[:2] for v in via or ()],
-                                style=style or "normal")
-            from . import gait
+                frm = [now_root["pos"][0], now_root["pos"][2]]
+            pitch0 = now_root.get("pitch", 0.0)
+            via = [list(v)[:2] for v in via or ()]
+            style, fps = style or "normal", shot.get("fps", 24)
+            if pace is not None:
+                run = gait.PACES[pace]["run"]
+            capped = False
+            try:
+                if end is None:
+                    paced = gait.pace_frames(frm, to, member["body"], pace, fps, via, style)
+                    end, capped = start + paced["frames"], paced["capped"]
+                end = int(end)
+                if preview:
+                    p = gait.plan(start, end, frm, to, member["body"], run, stride, fps, via, style)
+                    return {"preview": True, "start": start, "end": end, "frames": end - start, "pace": pace, "capped": capped,
+                            "from": [round(float(c), 3) for c in frm], "to": [round(float(c), 3) for c in to[:2]],
+                            "via": via, **gait.describe(p, member["body"]), "seated": self._low(member, start),
+                            "replaces": self._keys_between(member, start, end)}
+                new = rig.walk_keys(start, end, frm, to, member["body"].get("height_m", 1.7), stride, run, pitch0,
+                                    body=member["body"], fps=fps, via=via, style=style)
+            except ValueError as e:
+                raise self._words(e) from None
             note = getattr(gait.gait_keys, "note", "")
-            new = self._continuous_yaw(rig.evaluate(member["keys"], start)["root"].get("yaw", 0.0), new)
+            new = self._continuous_yaw(now_root.get("yaw", 0.0), new)
             keys = [k for k in member["keys"] if not (start <= k["f"] <= end)]
             for k in new:
                 keys = timing.upsert_key(keys, k)
             member["keys"] = keys
             self._save_shot(shot, by, f"“{member['name']}” {'runs' if run else 'walks'} from frame {start} to {end}"
                             + (f" ({note})" if note else ""), cast_id=cast_id)
-        return {"keys": len(new), **({"note": note} if note else {})}
+        return {"keys": len(new), "start": start, "end": end, **({"note": note} if note else {})}
 
     def turn(self, shot_id: str, cast_id: str, start: int, end: int, yaw: float | None = None, toward=None,
-             by: str = "user") -> dict:
+             by: str = "user", preview: bool = False) -> dict:
         """Turn on the spot to face `yaw` degrees (0 faces +z, toward the default camera; 90 faces +x) or the floor
         point `toward` [x, z], stepping around (gait.turn_keys) rather than spinning on planted feet; replaces the keys
-        in [start, end]."""
+        in [start, end]. preview: answer with the steps it would take and change nothing."""
         from . import gait
         if yaw is None and toward is None:
             raise StudioError("give the direction to face (yaw) or a point to face (toward)")
@@ -1015,26 +1073,41 @@ class Studio(AudioMixin):
             pos = [now["pos"][0], now["pos"][2]]
             yaw0 = float(now.get("yaw", 0.0))
             if toward is not None:
+                if math.hypot(float(toward[0]) - pos[0], float(toward[1]) - pos[1]) < 0.05:
+                    raise StudioError("That point is where the character stands; pick one further away to face it.")
                 yaw = math.degrees(math.atan2(float(toward[0]) - pos[0], float(toward[1]) - pos[1]))
             turn = (float(yaw) - yaw0 + 180.0) % 360.0 - 180.0
-            new = gait.turn_keys(int(start), int(end), pos, yaw0, turn, member["body"], now.get("pitch", 0.0),
-                                 shot.get("fps", 24))
+            try:
+                if preview:
+                    p = gait.plan(int(start), int(end), pos, pos, member["body"], False, None, shot.get("fps", 24), (),
+                                  "normal", turn=turn, yaw0=yaw0)
+                    return {"preview": True, "start": int(start), "end": int(end), "frames": int(end) - int(start),
+                            "at": [round(c, 3) for c in pos], "from_yaw": round(yaw0, 1), "to_yaw": round(yaw0 + turn, 1),
+                            "turned": round(turn, 1), **gait.describe(p, member["body"]),
+                            "seated": self._low(member, int(start)),
+                            "replaces": self._keys_between(member, int(start), int(end))}
+                new = gait.turn_keys(int(start), int(end), pos, yaw0, turn, member["body"], now.get("pitch", 0.0),
+                                     shot.get("fps", 24))
+            except ValueError as e:
+                raise self._words(e) from None
             keys = [k for k in member["keys"] if not (start <= k["f"] <= end)]
             for k in new:
                 keys = timing.upsert_key(keys, k)
             member["keys"] = keys
             self._save_shot(shot, by, f"“{member['name']}” turns {turn:+.0f}° from frame {start} to {end}",
                             cast_id=cast_id)
-        return {"keys": len(new), "turned": round(turn, 1)}
+        return {"keys": len(new), "turned": round(turn, 1), "start": int(start), "end": int(end)}
 
     def jump(self, shot_id: str, cast_id: str, start: int, end: int, to, frm=None, height: float = 1.0,
-             flips: float = 0.0, twist: float = 0.0, land: str = "superhero_landing", by: str = "user") -> dict:
+             flips: float = 0.0, twist: float = 0.0, land: str = "superhero_landing", by: str = "user",
+             preview: bool = False) -> dict:
         """Anticipation, push-off, a ballistic arc (optionally flipping and twisting) and a landing pose, replacing the
-        keys in [start, end]. Later keys are turned by the same flips so nothing spins back afterwards."""
+        keys in [start, end]. Later keys are turned by the same flips so nothing spins back afterwards. preview: answer
+        with the arc and the hang time and change nothing."""
         if land not in rig.PRESETS:
             raise StudioError(f"unknown landing pose {land!r}; presets: {', '.join(rig.PRESETS)}")
         if int(end) - int(start) < 6:
-            raise StudioError("a jump needs at least 6 frames")
+            raise StudioError("A jump needs at least 6 frames.")
         with self.lock:
             shot = self.shot(shot_id)
             member = self._cast(shot, cast_id)
@@ -1042,6 +1115,15 @@ class Studio(AudioMixin):
             if frm is None:
                 frm = [before["pos"][0], before["pos"][2]]
             pitch0 = before.get("pitch", 0.0)
+            if preview:
+                fps = shot.get("fps", 24)
+                air = (int(end) - (int(start) + round(max(6, int(end) - int(start)) / 6))) / fps
+                return {"preview": True, "start": int(start), "end": int(end), "frames": int(end) - int(start),
+                        "from": [round(float(c), 3) for c in frm], "to": [round(float(c), 3) for c in to[:2]],
+                        "height": float(height), "land": land, "arc": rig.jump_arc(frm, to, float(height)),
+                        "hang": round(air, 2), "natural_hang": round(2.0 * math.sqrt(2.0 * float(height) / 9.81), 2),
+                        "seated": self._low(member, int(start)),
+                        "replaces": self._keys_between(member, int(start), int(end))}
             new = rig.jump_keys(int(start), int(end), frm, to, float(height), float(flips),
                                 member["body"].get("height_m", 1.7), land=land, twist=float(twist), pitch0=pitch0,
                                 body=member["body"])
@@ -1422,33 +1504,92 @@ class Studio(AudioMixin):
         return self.set_pose_key(shot_id, cast_id, f, joints=joints, by=by)
 
     def pose_sit(self, shot_id: str, cast_id: str, f: int, seat: float | None = None, object_id: str | None = None,
-                 forward: float = 0.3, apart: float = 0.09, by: str = "user", start: int | None = None) -> dict:
+                 forward: float = 0.3, apart: float = 0.09, by: str = "user", start: int | None = None,
+                 preview: bool = False) -> dict:
         """Seat `cast_id` at frame f on the floor (seat 0), at a height, or on a layout block's top: the hips rest on it,
         both feet are solved flat onto the floor in front. With `start`, they sit down over start..f from where they
-        stand (transitions.sit_down_keys: the seat is behind them)."""
+        stand (transitions.sit_down_keys: the seat is behind them). preview: answer with where the hips land, whether
+        that is over the block and what could go wrong, and change nothing."""
         shot = self.shot(shot_id)
         m = self._cast(shot, cast_id)
+        block = None
         if object_id:
-            o = self._find(shot["objects"], object_id, "layout block")
-            seat = o["pos"][1] + o["size"][1]
+            block = self._find(shot["objects"], object_id, "layout block")
+            seat = block["pos"][1] + block["size"][1]
         if start is not None:
             from . import transitions
             if int(start) >= int(f):
-                raise StudioError("start must come before the seated frame")
-            return self._replace_keys(shot_id, cast_id, int(start), int(f), lambda keys, body: transitions.sit_down_keys(
-                keys, body, int(start), int(f), seat=float(seat or 0.45), forward=forward), by, "sits down")
+                raise StudioError("The sitting down has to start before the frame where the character is seated.")
+            height = 0.45 if seat is None else float(seat)
+            if height < 0.1 * rig.body_shape(m.get("body"))["h"] / 1.7:
+                raise StudioError("Sitting down over time needs something to sit on, at least 0.1 m high: a layout block, or "
+                                  "a chair's height. For the floor, key the standing pose at the first frame and sit "
+                                  "(without `start`) at the last: the studio blends between them.")
+
+            def make(keys, body, only_end=False):
+                return transitions.sit_down_keys(keys, body, int(start), int(f), seat=height, forward=forward, only_end=only_end)
+
+            if preview:
+                back = forward * rig.body_shape(m.get("body"))["h"] / 1.7 * rig.leg_scale(m.get("body"))   # (transitions.sit_down_keys)
+                return self._sit_preview(m, block, height, int(start), int(f), make(m["keys"], m.get("body"), True)[-1], back)
+            return self._replace_keys(shot_id, cast_id, int(start), int(f), make, by, "sits down")
         pose = rig.evaluate(m["keys"], f)
         out = rig.sit(pose, m.get("body"), seat=float(seat or 0.0), forward=forward, apart=apart)
         out["joints"].update(rig.flat_feet(out, m.get("body")))
+        if preview:   # the hips stay where they are; only the feet go out in front
+            return self._sit_preview(m, block, float(seat or 0.0), int(f), int(f), {"root": out["root"], "joints": out["joints"]}, 0.0)
         return self.set_pose_key(shot_id, cast_id, f, joints=out["joints"], root=out["root"], by=by)
 
-    def pose_stand(self, shot_id: str, cast_id: str, start: int, f: int, by: str = "user") -> dict:
-        """Stand up from sitting at `start` to standing over the feet at f (transitions.stand_up_keys)."""
+    def _sit_preview(self, member: dict, block: dict | None, seat: float, start: int, f: int, last: dict, back: float) -> dict:
+        """What sitting down would do, from the seated key it ends in: where the hips land (`back` m behind where the
+        character stands when it sits down over time) and, said in words, what is wrong with it (the seat is not under
+        the hips, the seat is too high for the legs to reach the floor)."""
+        body = member.get("body")
+        k = rig.body_shape(body)["h"] / 1.7
+        world = rig.solve({"root": last["root"], "joints": last["joints"]}, body)
+        hips = (world["l_hip"]["pos"][1] + world["r_hip"]["pos"][1]) / 2
+        sunk = max(0.0, seat + 0.1 * k - hips)
+        at = [round(last["root"]["pos"][0], 3), round(last["root"]["pos"][2], 3)]
+        gap = _footprint_gap(block, at[0], at[1]) if block else 0.0
+        who, warnings = member["name"], []
+        if block and gap > 0.05:
+            if gap <= 0.3:
+                warnings.append(f"The hips would land {gap * 100:.0f} cm past the edge of “{block['name']}”, so {who} would sit "
+                                f"half in the air. Move {who} a little closer to it.")
+            else:
+                warnings.append(f"“{block['name']}” is about {gap:.1f} m from where the hips would land. "
+                                + (f"{who} sits down on the spot, so the seat has to be right behind {who}: line {who} up "
+                                   f"with it, or walk {who} there first." if back else
+                                   f"The seat has to be right under {who}: move {who} onto it first."))
+        if sunk > 0.03:
+            warnings.append(f"{'“' + block['name'] + '”' if block else 'That seat'} is {seat:.2f} m high, too high for these "
+                            f"legs to sit on: the hips would sink {sunk * 100:.0f} cm into it. Seats are usually 0.4 to 0.6 m.")
+        return {"preview": True, "start": start, "end": f, "frames": f - start, "seat": round(seat, 3),
+                "on": block["name"] if block else "the floor" if seat < 0.05 * k else f"a seat {seat:.2f} m high",
+                "object_id": block["id"] if block else None,
+                "hips": [at[0], round(hips, 3), at[1]], "back": round(back, 3), "over_block": gap <= 0.05 if block else None,
+                "gap": round(gap, 2), "sunk": round(sunk, 3), "warnings": warnings,
+                "replaces": self._keys_between(member, start, f)}
+
+    def pose_stand(self, shot_id: str, cast_id: str, start: int, f: int, by: str = "user", preview: bool = False) -> dict:
+        """Stand up from sitting at `start` to standing over the feet at f (transitions.stand_up_keys). preview: answer
+        with whether the character is sitting at `start` and change nothing."""
         from . import transitions
         if int(start) >= int(f):
-            raise StudioError("start must come before the standing frame")
-        return self._replace_keys(shot_id, cast_id, int(start), int(f), lambda keys, body: transitions.stand_up_keys(
-            keys, body, int(start), int(f)), by, "stands up")
+            raise StudioError("The standing up has to start before the frame where the character is standing.")
+
+        def make(keys, body):
+            return transitions.stand_up_keys(keys, body, int(start), int(f))
+
+        if preview:
+            shot = self.shot(shot_id)
+            m = self._cast(shot, cast_id)
+            seated = self._low(m, int(start))
+            return {"preview": True, "start": int(start), "end": int(f), "frames": int(f) - int(start), "seated": seated,
+                    "warnings": [] if seated else [f"{m['name']} is not sitting at frame {int(start)}. Move the playhead to "
+                                                   f"where {m['name']} sits, or sit {m['name']} down first."],
+                    "replaces": self._keys_between(m, int(start), int(f))}
+        return self._replace_keys(shot_id, cast_id, int(start), int(f), make, by, "stands up")
 
     def _replace_keys(self, shot_id, cast_id, start, end, make, by, what) -> dict:
         with self.lock:
