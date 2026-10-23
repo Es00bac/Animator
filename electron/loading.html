@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Animator</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f4f3f0; --text: #1d1d1f; --muted: #6b6a66; --accent: #4f5bd5; --line: #d0cdc5; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #17181b; --text: #ececef; --muted: #a2a2aa; --accent: #8790ff; --line: #3b3c43; } }
+  html, body { height: 100%; margin: 0; }
+  body { display: grid; place-items: center; background: var(--bg); color: var(--text); text-align: center; cursor: default;
+         font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-user-select: none; user-select: none; }
+  .spin { width: 28px; height: 28px; margin: 0 auto 14px; border: 3px solid var(--line); border-top-color: var(--accent);
+          border-radius: 50%; animation: spin .9s linear infinite; }
+  h1 { margin: 0 0 4px; font-size: 16px; font-weight: 600; }
+  p { margin: 0; color: var(--muted); font-size: 12px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spin { animation-duration: 3s; } }
+</style>
+</head>
+<body>
+<main>
+  <div class="spin" role="progressbar" aria-label="Starting"></div>
+  <h1>Starting the studio…</h1>
+  <p id="where">Animator</p>
+</main>
+<script>
+  const url = new URLSearchParams(location.search).get('url');
+  if (url) document.getElementById('where').textContent = url;
+</script>
+</body>
+</html>

@@ -12,7 +12,7 @@ python3 -m animator serve            # then open http://127.0.0.1:8765
 
 Talk to the director in the **Director** tab, or open Claude Code in this folder (the project
 `.mcp.json` connects it to the studio) and talk to it there. Either way you watch the work happen
-live in the browser.
+live in the browser, or in the [desktop app](#desktop-app) that wraps it.
 
 ## How a shot gets made
 
@@ -65,6 +65,43 @@ live in the browser.
 | Director / Activity / Review / Notes / Agents (right) | The conversation; a live feed of every action by every agent; the review queue; notes; agent and queue management |
 | Timeline (bottom) | Transport and a dope sheet: one row per layer, each frame coloured by its drawing's status, pose and transform keys, note markers. A strip under each drawing layer shows what every frame shows now (drawn, held, stale, in review, drawing, queued, waiting, failed). Shift-drag selects a range of frames with a primary frame, and **Note on frames…** turns it into a note (with an intent) that can go straight to the director |
 
+## Desktop app
+
+`electron/` turns the studio into a desktop application: an Electron window around the same localhost studio, with
+**File, Edit, View, Playback, Window** and **Help** menus. It has no logic of its own. Each menu command does what the
+matching button or control of the interface does (`web/js/desktop.js`), so the app and the browser cannot disagree.
+
+```sh
+electron/run.sh        # from a checkout; needs Electron from Portage (dev-util/electron-bin: `electron-44`)
+animator               # installed: the launcher that goes with animator.desktop
+```
+
+- **The studio.** The app uses `$ANIMATOR_URL` (default `http://127.0.0.1:8765`). If a studio answers there it attaches
+  to it and leaves it running when you quit. If none does it starts `python3 -m animator serve --port N` (working
+  directory and `PYTHONPATH` are `$ANIMATOR_ROOT`, default the folder above `electron/`; the API-key variables are
+  dropped, `ANIMATOR_HOME` passes through), shows a loading window until it answers (30 seconds at most, then an error
+  with the end of the log), and stops that studio when you quit (SIGTERM, then SIGKILL after 5 seconds). The studio's
+  output goes to `server.log` in the app's folder under `~/.config`. If a studio the app started stops by itself it
+  offers to restart it.
+- **The global menu bar.** Under a desktop with a global menu bar (Plasma's, QindaQt's) the menus appear there, not in
+  the window. Chromium hands its menu to that bar (the `com.canonical.AppMenu.Registrar` and `dbusmenu` D-Bus
+  interfaces, through `libdbusmenu-glib`, `dev-libs/libdbusmenu`) only when it runs on X11 (XWayland under a Wayland
+  session), so `main.cjs` asks for `--ozone-platform=x11` before anything else. Since Electron 38, though, Electron picks
+  its backend itself before any script of the app runs, and takes Wayland whenever a Wayland session is around; only
+  the flag on the command line is read in time. A launcher should pass `--ozone-platform=x11` (`electron/run.sh` does);
+  when it does not, `main.cjs` starts the app over once with the flag, which costs about a second. Without a global menu
+  bar the same menus show in the window. `ANIMATOR_OZONE=wayland` runs natively on Wayland (menus in the window);
+  `auto` leaves the choice to Electron.
+- **The window.** Its size, place and zoom are remembered (`window.json` beside the log), links to other sites open in
+  your browser, and **View, Watch Window** opens the `/watch` page as a second window. The View menu's workspaces
+  (Studio, Characters, Outfits, Accessories, Props, Environments) set `#ws=<studio|character|outfit|accessory|prop|environment>`
+  in the page's URL hash, which is how the interface's workspace switcher is driven; **File, Open Project** lists the
+  studio's projects.
+- **Environment.** `ANIMATOR_URL`, `ANIMATOR_ROOT`, `ANIMATOR_HOME` (the studio's data), `ANIMATOR_PYTHON` (default
+  `python3`), `ANIMATOR_OZONE`, and for `run.sh` `ELECTRON` (default `electron-44`).
+- **Tests.** `python3 -m unittest discover -s tests` also runs `tests/desktop/*.test.cjs` under Node (when `node` is
+  installed) with a fake `electron`, a fake page and a real paused studio; no window is ever opened.
+
 ## Who may approve what
 
 **Settings → Review policy** sets, for each class (references, key drawings, in-betweens,
@@ -113,5 +150,5 @@ python3 -m unittest discover -s tests -v      # offline: fake Codex, Claude and 
 ```
 
 Requirements, all from Portage: Python 3 with numpy and Pillow, ffmpeg (with ffprobe), the Codex CLI
-and Claude Code, and ssh to the desktop for sound. The browser code is plain ES modules with no
-external libraries.
+and Claude Code, ssh to the desktop for sound, and for the desktop app Electron 44 (`dev-util/electron-bin:44`).
+The browser code is plain ES modules with no external libraries.

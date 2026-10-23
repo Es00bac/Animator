@@ -15,6 +15,10 @@ references, so characters, clothes, props and places stay consistent across fram
                                    └ guide renderer · compositor · ffmpeg export (picture + mixed sound)
 ```
 
+The desktop app (`electron/`, README "Desktop app") is the same browser UI in an Electron window, started by or attached to
+the same localhost studio. It adds menus (in the desktop's global menu bar when there is one), not behaviour: a menu item
+sends `{name, args}` to `web/js/desktop.js`, which presses the interface's own button or calls its own function.
+
 ## Production model
 
 | Thing | What it is |
