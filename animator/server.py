@@ -148,7 +148,7 @@ def _project_patch(s, a, q, b, by):
 @route("POST", "/api/projects/{id}/shots")
 def _shot_new(s, a, q, b, by):
     return s.create_shot(a["id"], b.get("name", ""), b.get("action", ""), int(b.get("duration", 72)), by,
-                         b.get("environment_id"), b.get("seconds"), b.get("source"))
+                         b.get("environment_id"), b.get("seconds"), source=b.get("source"))
 
 
 @route("GET", "/api/shots/{id}")
