@@ -9,6 +9,7 @@ import { createNotes } from './stage-notes.js';
 import { createGizmo } from './stage-gizmo.js';
 import { createPalette } from './stage-layers.js';
 import { onLockChange } from './layer-lock.js';
+import * as SC from './scene-cams.js';
 
 const PAD = 18;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -88,8 +89,9 @@ export async function mount(container, ctx) {
   const safeEl = el('div', { class: 'stg-safe', hidden: true }, el('i', { class: 'act' }), el('i', { class: 'ttl' }), el('i', { class: 'cx' }));
   const hudFrame = el('span', { class: 'stg-chip dark' });
   const hudBusy = el('span', { class: 'stg-chip busy', hidden: true }, el('i'), el('span'));
+  const hudCam = el('span', { class: 'stg-chip cam', hidden: true }, el('i'), el('span'));   // a shot in a scene: the camera live in this picture
   const hudMode = el('span', { class: 'stg-chip dark' });
-  const hudTL = el('div', { class: 'stg-hud tl' }, hudFrame, hudBusy);
+  const hudTL = el('div', { class: 'stg-hud tl' }, hudFrame, hudCam, hudBusy);
   const hudTR = el('div', { class: 'stg-hud tr' }, hudMode);
   const hudBL = el('div', { class: 'stg-hud bl' });
   const pins = el('div', { class: 'stg-pins' });
@@ -211,9 +213,19 @@ export async function mount(container, ctx) {
       const [kind, text, tip] = (SOURCE_LABEL[l.source] || (() => ['muted', l.kind === 'cel' ? 'no drawing yet' : 'no image', 'Nothing to show for this layer here.']))(l);
       return [kind, `${l.name || l.kind} · ${text}`, tip];
     });
-    const sig = [f, shot.duration, fps, S.mode, rigOn(), busy.map((j) => j.id).join(), chips.map((c) => `${c[0]}:${c[1]}`).join('|')].join('#');
+    // A shot in a scene: which camera is live here, by the scene's cut list (the badge also follows the scene while it plays).
+    const scene = ctx.sceneDoc?.();
+    let cam = null;
+    if (scene) {
+      const sf = SC.sceneFrame(shot, f), i = SC.cutIndexAt(scene, sf), cut = scene.cuts[i], c = SC.cameraOf(scene, (cut || { camera_id: shot.scene.camera_id }).camera_id);
+      cam = { text: `${c?.name || 'Camera'}${cut ? ` · cut ${i + 1} of ${scene.cuts.length}` : ' · not in the edit'}`, slot: c ? SC.camIndex(scene, c.id) % 8 : 0,
+        title: `${c?.name || 'This camera'} is live in this picture${cut ? `: cut ${i + 1} of ${scene.cuts.length} of the scene “${scene.name}”, scene frame ${sf}` : ', though this frame is not in the scene’s edit'}. The shot you are in is filmed by ${SC.cameraOf(scene, shot.scene.camera_id)?.name || 'its camera'}.` };
+    }
+    const sig = [f, shot.duration, fps, S.mode, rigOn(), busy.map((j) => j.id).join(), chips.map((c) => `${c[0]}:${c[1]}`).join('|'), cam?.text].join('#');
     if (sig === hudSig) return;
     hudSig = sig;
+    hudCam.hidden = !cam;
+    if (cam) { hudCam.lastChild.textContent = cam.text; hudCam.title = cam.title; hudCam.style.setProperty('--chip-cam', `var(--cam-${cam.slot})`); }
     hudFrame.textContent = `Frame ${f} / ${shot.duration - 1} · ${timecode(f, fps)} · ${fps} fps`;
     hudMode.textContent = (S.mode === 'final' ? 'FINAL' : 'ANIMATIC') + (rigOn() ? ' + RIG' : '');
     hudMode.title = rigOn() ? 'The rig overlay is a preview aid; it is never part of an export.' : '';
@@ -287,13 +299,18 @@ export async function mount(container, ctx) {
   ctx.on('frame', () => { draw(); notes.sync(); if (!ctx.state.playing) palette.sync(); });
   ctx.on('playing', () => { invalidate(); palette.sync(); });   // a still frame is drawn at full density
   ctx.on('shot', (shot) => {
-    if ((shot?.id || null) !== lastShotId) { lastShotId = shot?.id || null; V.fit = true; notes.close(); hudSig = ''; comp.clear(); }
+    if ((shot?.id || null) !== lastShotId) {
+      lastShotId = shot?.id || null; notes.close(); hudSig = '';
+      // Playing a whole scene crosses from shot to shot: the pictures of all of them are loaded already (scene-play.js) and the zoom stays.
+      if (!ctx.state.scenePlay) { V.fit = true; comp.clear(); }
+    }
     comp.preload(shot, ctx.state.drawings);
     draw(); notes.sync(); palette.sync();
   });
   ctx.on('project', () => { if (!ctx.state.shot) { draw(); palette.sync(); } });
   ctx.on('drawings', (d) => { comp.preload(ctx.state.shot, d); draw(); palette.sync(); });
   ctx.on('notes', () => notes.sync());
+  ctx.on('scene', () => { hudSig = ''; invalidate(); });   // the cuts changed: the camera badge may name another camera
   ctx.on('jobs', () => invalidate());
   ctx.on('select', ({ kind }) => { if (kind === 'noteId') notes.sync(); else { invalidate(); if (kind === 'layerId') palette.sync(); } });
   ctx.on('tab', ({ area, tab }) => { if (area === 'center' && tab === 'stage') { invalidate(); palette.place(); } });

@@ -6,7 +6,8 @@
 import { el } from './ui.js';
 import { cameraAt, cameraBasis, drawMannequins, evaluatePose, loadRig, project, rigDef, solve } from './rig3d.js';
 import { createActions } from './viewport-actions.js';
-import { coneDepth, drawCone, drawConeWash, drawGuides, drawTrail, liveCamera, shotCameras } from './viewport-camera.js';
+import { coneDepth, drawCone, drawConeWash, drawGuides, drawTrail, lookCamera, shotCameras } from './viewport-camera.js';
+import * as SC from './scene-cams.js';
 import { JOINT_LABEL, keyState, makeKey, onionFrames, upsertKey } from './viewport-data.js';
 import { LOOK_DEG_PER_PX, createFlyKeys, dolly, eyePos, isFlyKey, lookAround, lookDir, seat, slide, wheelMeters } from './viewport-fly.js';
 import { showGuide } from './viewport-guide.js';
@@ -52,13 +53,14 @@ export async function mount(container, ctx) {
   const inspEl = el('aside', { class: 'rg-inspector' });
   let size = { w: 0, h: 0, dpr: 1 };
   let hit = { joints: [], tags: [], ring: null, bodies: [], blocks: [], cams: [], camBodies: [] };
-  let lastView = null, drag = null, raf = 0, flyRaf = 0, flyT = 0, shotId = null, needsFit = false, hudKey = '', narrowChecked = false, pointerOver = false;
+  let lastView = null, drag = null, raf = 0, flyRaf = 0, flyT = 0, shotId = null, sceneId = null, needsFit = false, hudKey = '', narrowChecked = false, pointerOver = false;
   const g = canvas.getContext('2d');
 
   // Host interface for the inspector and toolbar ---------------------------------------------------
   const H = {
     ctx, act,
-    get shot() { return ctx.state.shot; },
+    get shot() { return camShot(); },   // the open shot with the camera being worked on as its camera3d (the shot itself unless another camera of its scene is picked)
+    get scene() { return ctx.sceneDoc(); },
     get frame() { return ctx.state.frame; },
     get member() { return selectedMember(); },
     get view() { return S.view; },
@@ -81,7 +83,12 @@ export async function mount(container, ctx) {
     preview(castId, patch) { S.pv.cast = { castId, f: ctx.state.frame, patch }; schedule(); },
     previewCamera(c) { S.pv.cam = { f: ctx.state.frame, ...c }; schedule(); },
     endPreview() { S.pv = { cast: null, cam: null }; schedule(); },
-    effectiveCamera: () => cameraAt(effectiveShot(), ctx.state.frame),
+    effectiveCamera: () => cameraAt(camShot(), ctx.state.frame),
+    // The cameras of the scene for the picker: [{id, name, index, live, own, selected}] (empty for a shot that is not in a scene).
+    cameras: () => { const { shot, scene } = effective(); return shotCameras(shot, scene, { frame: ctx.state.frame, selected: ctx.activeCameraId() }).filter((c) => c.scene); },
+    pickCamera(id) { ctx.selectCamera(id); },
+    lookThrough(id) { if (id) ctx.selectCamera(id); H.setView('shot'); },
+    addCamera: () => addCameraFromView(),
     jointWorld: (member, joint) => solve(rigDef(), evaluatePose(member.keys, ctx.state.frame), member.body)[joint].pos,
     orbitPreset(k) { settle(); [S.orbit.az, S.orbit.el] = PRESETS[k]; changed(); },
     fitOrbit: () => fitOrbit(), frameCamera,
@@ -102,19 +109,34 @@ export async function mount(container, ctx) {
     return s?.cast.find((c) => c.id === ctx.state.selection.castId) || null;
   }
 
-  // The shot as the person currently sees it: stored data plus any in-progress drag preview.
-  function effectiveShot() {
+  // The shot (and its scene) as the person currently sees it: stored data plus any in-progress drag preview. A lens or roll slider being
+  // dragged previews on the camera being worked on: the shot's own (its camera3d) or another camera of the scene (the scene's keys).
+  function effective() {
     const shot = ctx.state.shot;
-    if (!shot) return shot;
+    let scene = ctx.sceneDoc();
+    if (!shot) return { shot, scene };
     let out = shot;
     const { cast, cam } = S.pv;
     if (cast) out = { ...out, cast: out.cast.map((c) => (c.id === cast.castId ? { ...c, keys: upsertKey(c.keys, makeKey(c, cast.f, cast.patch)) } : c)) };
     if (cam) {
-      const cur = cameraAt(shot, cam.f);
-      const ex = shot.camera3d.keys.find((k) => k.f === cam.f);
-      out = { ...out, camera3d: { keys: upsertKey(shot.camera3d.keys, { ...cur, ...cam, ease: ex?.ease || 'ease_in_out' }) } };
+      const id = ctx.activeCameraId();
+      if (!scene || !id || id === shot.scene.camera_id) {
+        const cur = cameraAt(shot, cam.f);
+        const ex = shot.camera3d.keys.find((k) => k.f === cam.f);
+        out = { ...out, camera3d: { keys: upsertKey(shot.camera3d.keys, { ...cur, ...cam, ease: ex?.ease || 'ease_in_out' }) } };
+      } else {
+        const view = SC.withCamera(shot, scene, id), start = SC.sceneStart(shot);
+        const cur = cameraAt(view, cam.f), ex = view.camera3d.keys.find((k) => k.f === cam.f);
+        const key = { ...cur, ...cam, f: start + cam.f, ease: ex?.ease || 'ease_in_out' };
+        scene = { ...scene, cameras: scene.cameras.map((c) => (c.id === id ? { ...c, keys: upsertKey(c.keys, key) } : c)) };
+      }
     }
-    return out;
+    return { shot: out, scene };
+  }
+  // The same with the camera being worked on as camera3d: what the lens slider, the camera readout and Look through read.
+  function camShot() {
+    const { shot, scene } = effective();
+    return SC.withCamera(shot, scene, ctx.activeCameraId());
   }
 
   // Theme --------------------------------------------------------------------------------------------
@@ -125,7 +147,9 @@ export async function mount(container, ctx) {
     const cs = getComputedStyle(canvas);
     const v = (n, d) => cs.getPropertyValue(n).trim() || d;
     const accent = v('--accent', '#4f5bd5'), cam = v('--tl-cam', '#178a99');   // the camera's color is the one its keys have on the timeline
+    const cams = SC.camColors(v);   // a scene's cameras: each its own color, the same on the timeline's Cuts row
     themeCache = {
+      cams, camsRgb: cams.map(hexRgb),
       paper: v('--vp-paper', '#f2f1ee'), orbitBg: v('--vp-orbit-bg', '#e6e4de'),
       floorNear: hexRgb(v('--vp-floor-near', '#f0eee9')), floorFar: hexRgb(v('--vp-floor-far', '#dcdad3')),
       gridMinor: v('--vp-grid', 'rgba(0,0,0,.09)'), gridMajor: v('--vp-grid-major', 'rgba(0,0,0,.17)'),
@@ -144,7 +168,8 @@ export async function mount(container, ctx) {
     return shot ? [shot.width || 1920, shot.height || 1080] : [1920, 1080];
   }
 
-  function makeView(shot, f) {
+  // Looking through a camera shows the one being worked on (picked, else the shot's own); `info` says which, for the labels.
+  function makeView(shot, scene, f) {
     const { w, h } = size;
     if (S.view !== 'shot') {
       const cam = orbitCamera(S.orbit, EDITOR_FOV);
@@ -153,9 +178,12 @@ export async function mount(container, ctx) {
     const [GW, GH] = frameSize();
     const pad = 20, cap = 22;
     const s = Math.max(0.05, Math.min((w - pad * 2) / GW, (h - pad * 2 - cap) / GH));
-    const cam = liveCamera(shotCameras(shot)).at(f);
-    return { kind: 'shot', cam, basis: cameraBasis(cam), W: GW, H: GH, tx: (w - GW * s) / 2, ty: (h - cap - GH * s) / 2 + 4, s, w, h };
+    const cams = shotCameras(shot, scene, { frame: f, selected: ctx.activeCameraId() });
+    const info = lookCamera(cams), cam = info.at(f);
+    return { kind: 'shot', cam, info, liveName: cams.find((c) => c.live)?.name || null, basis: cameraBasis(cam), W: GW, H: GH, tx: (w - GW * s) / 2, ty: (h - cap - GH * s) / 2 + 4, s, w, h };
   }
+  // The palette slot of a camera: a plain shot's one camera has the first, the staging camera's own color.
+  const slot = (c) => (c?.index || 0) % 8;
   const toCanvas = (V, p) => [p[0] * V.s + V.tx, p[1] * V.s + V.ty];
 
   // Rendering ----------------------------------------------------------------------------------------
@@ -179,30 +207,30 @@ export async function mount(container, ctx) {
     const { w, h, dpr } = size;
     if (!w || !h || !stage.offsetParent) return;
     const T = theme();
-    const shot = effectiveShot();
+    const { shot, scene } = effective();
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     if (!shot) { drawEmpty(T, 'No shot open', 'Create a project and a shot from the top bar, then cast a character to pose it here.'); hudTop.textContent = ''; hudKey = ''; if (S.inspector) inspector.update(); return; }
     if (needsFit) { needsFit = false; fitOrbit(true); }
     const f = ctx.state.frame;
     const sel = shot.cast.find((c) => c.id === ctx.state.selection.castId) || null;
-    const V = makeView(shot, f);
+    const V = makeView(shot, scene, f);
     lastView = V;
     g.fillStyle = V.kind === 'shot' ? T.paper : T.orbitBg;
     g.fillRect(0, 0, w, h);
 
     g.save();
     g.setTransform(dpr * V.s, 0, 0, dpr * V.s, dpr * V.tx, dpr * V.ty);
-    const world = drawWorld(V, T, shot, sel, f);
+    const world = drawWorld(V, T, shot, scene, sel, f);
     g.restore();
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     if (V.kind === 'shot') {
       drawFrameMask(V, T);
       drawCutout(V, world, sel);
-      if (S.guides) drawGuides(g, V.tx, V.ty, V.W * V.s, V.H * V.s, { color: T.cam, font: T.font });
+      if (S.guides) drawGuides(g, V.tx, V.ty, V.W * V.s, V.H * V.s, { color: T.cams[slot(V.info)], font: T.font });
     }
     if (!shot.cast.length && !(shot.objects || []).length) drawHint(V, T);
     drawOverlays(V, T, shot, sel, f, world);
-    updateHud(shot, sel, f);
+    updateHud(shot, scene, sel, f);
     if (S.inspector) inspector.update();
     canvas.style.cursor = drag ? (drag.mode === 'look' ? 'crosshair' : drag.mode === 'orbit' || drag.mode === 'pan' ? 'grabbing' : 'default') : S.hover ? 'pointer' : V.kind === 'editor' ? 'grab' : 'default';
   }
@@ -222,7 +250,7 @@ export async function mount(container, ctx) {
     g.restore();
   }
 
-  function drawWorld(V, T, shot, sel, f) {
+  function drawWorld(V, T, shot, scene, sel, f) {
     const px = 1 / V.s;
     const isShot = V.kind === 'shot';
     const dark = !isShot && T.dark;
@@ -235,12 +263,17 @@ export async function mount(container, ctx) {
     // Things lying on the floor first (shadows, the walked path), so blocks can stand over them.
     for (const c of shot.cast) drawShadow(g, V, rig, c, evaluatePose(c.keys, f), { shadow: 'rgba(0,0,0,.15)' });
     if (S.paths && sel) drawMotionPath(g, V, sel, shot, { px, color: alpha(T, 0.8) });
-    // The shot camera, in the editor views only (looking through it, it is the view): the floor it covers and the path it travels.
+    // The cameras, in the editor views only (looking through one, it is the view): the floor each covers and the path it travels. A shot
+    // in a scene shows every camera of the scene, each in its own color: the live one (by the cut list) at full strength, the others dimmed,
+    // the picked one outlined. Their paths cover the whole scene, with the keys named by scene frame.
     const [GW, GH] = frameSize();
-    const cams = isShot ? [] : shotCameras(shot).map((c) => {
-      const cam = c.at(f);
-      return { c, cam, o: { px, rgb: T.camRgb, color: T.cam, halo: T.dark ? 'rgba(20,21,24,.85)' : 'rgba(255,255,255,.85)', live: c.live, far: coneDepth(cam), aspect: GW / GH, duration: shot.duration, unit: clamp(Math.hypot(...cam.pos.map((v, i) => v - V.cam.pos[i])) * 0.04, 0.1, 0.75) } };
-    });
+    const inScene = SC.inScene(shot, scene);
+    const span = inScene ? { duration: Math.max(scene.duration, SC.sceneStart(shot) + shot.duration), first: -SC.sceneStart(shot), offset: SC.sceneStart(shot) } : { duration: shot.duration, first: 0, offset: 0 };
+    const list = isShot ? [] : shotCameras(shot, scene, { frame: f, selected: ctx.activeCameraId() });
+    const cams = list.map((c) => {
+      const cam = c.at(f), i = slot(c);
+      return { c, cam, o: { px, rgb: T.camsRgb[i], color: T.cams[i], halo: T.dark ? 'rgba(20,21,24,.85)' : 'rgba(255,255,255,.85)', live: c.live || !c.scene, selected: c.scene && c.selected, multi: list.length > 1, dim: 0.4, far: coneDepth(cam), aspect: GW / GH, duration: span.duration, first: span.first, offset: span.offset, unit: clamp(Math.hypot(...cam.pos.map((v, k) => v - V.cam.pos[k])) * 0.04, 0.1, 0.75) } };
+    }).sort((a, b) => (a.o.live - b.o.live) || (a.o.selected - b.o.selected));   // the live camera is drawn last, over the others
     for (const { c, o } of cams) if (S.paths) drawTrail(g, V, c, o);
     // Blocks next; a block that hides part of a figure is painted again at the right moment while the figure is drawn.
     const ordered = sortBlocks(V, shot.objects || []);
@@ -257,16 +290,17 @@ export async function mount(container, ctx) {
     return { blocks, drawn, ghosts, cones };
   }
 
-  // Looking through the shot camera: dim everything outside the shot's frame and outline it in the camera's color, the same color
-  // the camera has in the editor views.
+  // Looking through a camera: dim everything outside the shot's frame and outline it in the camera's color, the same color the camera
+  // has in the editor views. In a scene the caption names the camera and says whether the cut list has it live at this frame.
   function drawFrameMask(V, T) {
-    const x = V.tx, y = V.ty, fw = V.W * V.s, fh = V.H * V.s;
+    const x = V.tx, y = V.ty, fw = V.W * V.s, fh = V.H * V.s, info = V.info;
     g.save();
     g.beginPath(); g.rect(0, 0, size.w, size.h); g.rect(x, y, fw, fh);
     g.fillStyle = 'rgba(24,25,30,.5)'; g.fill('evenodd');
-    g.strokeStyle = T.cam; g.lineWidth = 2; g.strokeRect(x - 1, y - 1, fw + 2, fh + 2);
+    g.strokeStyle = T.cams[slot(info)]; g.lineWidth = 2; g.strokeRect(x - 1, y - 1, fw + 2, fh + 2);
     g.fillStyle = 'rgba(255,255,255,.78)'; g.font = `11px ${T.font}`; g.textAlign = 'left';
-    g.fillText(`Shot camera · ${V.W} × ${V.H} · what the audience sees`, x, y + fh + 15);
+    const who = !info?.scene ? 'Shot camera' : info.live ? `${info.name} (live now)` : `${info.name} (${V.liveName ? `${V.liveName} is live here` : 'not in the edit here'})`;
+    g.fillText(`${who} · ${V.W} × ${V.H} · what the audience sees`, x, y + fh + 15);
     g.restore();
   }
 
@@ -340,18 +374,21 @@ export async function mount(container, ctx) {
       const box = pill(c.name, x, y - 8, { bg: on ? T.accent : T.panel, fg: on ? '#fff' : T.text, border: on ? null : T.line, font: 11 });
       hit.tags.push({ id: c.id, ...box });
     }
-    // The shot camera (editor views): a tag with its name and lens; click it, or the camera, to look through it.
+    // The cameras (editor views): a tag with each one's name and lens. One camera: click it to look through it. Several (a scene): click
+    // to pick one (Look through, Set camera from view and the timeline's camera row then act on it), click the picked one to look through.
     if (V.kind === 'editor') {
       drawAxes(g, 46, size.h - 76, V.basis, { axisX: '#d9483b', axisZ: '#3b7bd9' });
       for (const cn of world.cones) {
-        const hov = S.hover?.type === 'cam' && S.hover.id === cn.c.id;
+        const hov = S.hover?.type === 'cam' && S.hover.id === cn.c.id, many = cn.c.scene;
         if (cn.box) { const [x0, y0] = toCanvas(V, [cn.box[0], cn.box[1]]), [x1, y1] = toCanvas(V, [cn.box[2], cn.box[3]]); hit.camBodies.push({ id: cn.c.id, x: x0, y: y0, w: x1 - x0, h: y1 - y0 }); }
         if (!cn.label) continue;
-        const [x, y] = toCanvas(V, cn.label);
+        const [x, y] = toCanvas(V, cn.label), i = slot(cn.c), dim = many && !cn.c.live;
         const roll = cn.cam.roll ? ` · roll ${fmt(cn.cam.roll, 0)}°` : '';
-        const box = pill(`${cn.c.name} · ${fmt(cn.cam.fov, 0)}° fov${roll}`, x, y - 4, { bg: T.cam, fg: T.camInk, font: 10, border: hov ? '#fff' : null, keep: true });
+        const name = many ? `${cn.c.name}${cn.c.live ? ' · live' : ''}` : cn.c.name;
+        const bg = dim ? `rgba(${T.camsRgb[i].join(',')},.62)` : T.cams[i];
+        const box = pill(`${name} · ${fmt(cn.cam.fov, 0)}° fov${roll}`, x, y - 4, { bg, fg: T.camInk, font: 10, border: hov || (many && cn.c.selected) ? (T.dark ? '#fff' : '#1d1d1f') : null, keep: true });
         hit.cams.push({ id: cn.c.id, ...box });
-        if (hov) pill('Click to look through this camera', x, y - 24, { bg: 'rgba(24,25,30,.88)', fg: '#fff', font: 11, keep: true });
+        if (hov) pill(many ? (cn.c.selected ? 'Click to look through this camera' : 'Click to pick this camera') : 'Click to look through this camera', x, y - 24, { bg: 'rgba(24,25,30,.88)', fg: '#fff', font: 11, keep: true });
       }
     }
     if (!sel) return;
@@ -384,26 +421,41 @@ export async function mount(container, ctx) {
     if (S.hover?.type === 'ring') pill('Drag to move on the floor', hit.ring.poly[0][0], hit.ring.poly[0][1] - 14, { bg: 'rgba(24,25,30,.88)', fg: '#fff', font: 11 });
   }
 
-  // The label that says which kind of view this is: the person's own (Orbit, Fly), or the shot camera.
-  function updateHud(shot, sel, f) {
-    const fps = shot.fps || 24, look = S.view === 'shot';
+  // The label that says which kind of view this is: the person's own (Orbit, Fly), or a camera. In a scene it also says which camera the
+  // cut list has live at this frame (the one the audience sees), whatever the view.
+  function updateHud(shot, scene, sel, f) {
+    const fps = shot.fps || 24, look = S.view === 'shot', multi = SC.inScene(shot, scene), sf = SC.sceneFrame(shot, f);
     let line2 = '';
     if (sel) {
       const ks = keyState(sel, f);
       line2 = ks.key ? `${sel.name} · pose key at frame ${f}` : `${sel.name} · in between${ks.prev && ks.next ? ` (frames ${ks.prev.f} → ${ks.next.f})` : ''}`;
     }
-    const cam = look ? lastView.cam : null;
-    const key = look ? (shot.camera3d?.keys || []).find((k) => k.f === f) : null;
-    const where = `frame ${f}  ·  ${(f / fps).toFixed(2)} s`;
+    const info = look ? lastView.info : null, cam = look ? lastView.cam : null;
+    const key = look ? (info.keys || []).find((k) => k.f === f) : null;
+    const where = `frame ${f}  ·  ${(f / fps).toFixed(2)} s${multi ? `  ·  scene frame ${sf}` : ''}`;
+    const who = look && multi ? info.name : 'the shot camera';
     const text = look
-      ? `Through the shot camera  ·  ${fmt(cam.fov, 0)}° fov  ·  ${key ? '◆ camera key  ·  ' : ''}${where}`
-      : `${S.view === 'fly' ? 'Fly' : 'Orbit'}: your own view, not the shot camera  ·  ${where}`;
-    const sig = `${look}|${text}|${line2}|${S.view}`;
+      ? `Through ${who}  ·  ${fmt(cam.fov, 0)}° fov  ·  ${key ? '◆ camera key  ·  ' : ''}${where}`
+      : `${S.view === 'fly' ? 'Fly' : 'Orbit'}: your own view, not ${multi ? 'a shot camera' : 'the shot camera'}  ·  ${where}`;
+    // The live camera by the cut list.
+    let live = '', liveSlot = 0;
+    if (multi) {
+      const i = SC.cutIndexAt(scene, sf), cut = scene.cuts[i], lc = cut && SC.cameraOf(scene, cut.camera_id);
+      live = lc ? `Live now: ${lc.name} · cut ${i + 1} of ${scene.cuts.length}` : 'Live now: nothing (this frame is not in the edit)';
+      liveSlot = lc ? SC.camIndex(scene, lc.id) : 0;
+      if (look && lc && lc.id !== info.id) live += `  ·  you are looking through ${info.name}, which is not live here`;
+    }
+    const sig = `${look}|${text}|${line2}|${S.view}|${live}|${look ? slot(info) : ''}`;
     if (sig === hudKey) return;
     hudKey = sig;
     hudTop.classList.toggle('is-cam', look);
+    hudTop.style.borderLeftColor = look && multi ? SC.camVar(slot(info)) : '';
+    const badge = look
+      ? el('span', { class: 'rg-badge cam', style: multi ? { background: SC.camVar(slot(info)) } : null }, multi ? info.name : 'Shot camera')
+      : el('span', { class: 'rg-badge ed' }, 'Editor view');
     hudTop.replaceChildren(...[
-      el('div', { class: 'rg-hud-row' }, el('span', { class: `rg-badge ${look ? 'cam' : 'ed'}` }, look ? 'Shot camera' : 'Editor view'), el('span', {}, text)),
+      el('div', { class: 'rg-hud-row' }, badge, el('span', {}, text)),
+      live ? el('div', { class: 'rg-hud-live' }, el('i', { style: { background: SC.camVar(liveSlot) } }), live) : null,
       line2 ? el('div', { class: 'rg-hud-sub' }, line2) : null].filter(Boolean));
     hudHelp.replaceChildren(...helpItems(S.view));
   }
@@ -420,20 +472,20 @@ export async function mount(container, ctx) {
     return [el('span', { class: 'rg-hint' }, 'The frame the pose guide, and so every drawing, is made from.'), item(cap('Esc'), 'back to your view')];
   }
 
-  // The staged scene: where the cast stands and moves, the blocks, and (for Fit) the shot camera's positions.
+  // The staged scene: where the cast stands and moves, the blocks, and (for Fit) the cameras' positions (every camera of a scene).
   function scenePoints(shot, withCamera) {
-    const pts = [];
+    const pts = [], sc = ctx.sceneDoc();
     for (const c of shot.cast) {
       const h = c.body?.height_m ?? 1.7;
       for (const k of c.keys) { pts.push([k.root.pos[0], k.root.pos[1], k.root.pos[2]], [k.root.pos[0], k.root.pos[1] + h, k.root.pos[2]]); }
     }
     for (const o of shot.objects || []) pts.push(o.pos, [o.pos[0], o.pos[1] + o.size[1], o.pos[2]]);
-    if (withCamera) for (const k of shot.camera3d?.keys || []) pts.push(k.pos);
+    if (withCamera) for (const k of sc ? sc.cameras.flatMap((c) => c.keys) : shot.camera3d?.keys || []) pts.push(k.pos);
     return pts;
   }
   // The middle and half-size of the staged scene (without the camera); null when nothing is staged. Kept until the shot changes.
   let sceneBox;
-  function scene() {
+  function stagedBox() {
     if (sceneBox !== undefined) return sceneBox;
     const shot = ctx.state.shot, pts = shot ? scenePoints(shot, false) : [];
     sceneBox = null;
@@ -445,18 +497,18 @@ export async function mount(container, ctx) {
   }
   // How far the middle of the scene is along the view; sets how fast panning and the wheel move in Fly.
   function focusDist() {
-    const c = scene()?.center;
+    const c = stagedBox()?.center;
     if (!c) return S.orbit.dist;
     return clamp(v3.dot(v3.sub(c, eyePos(S.orbit)), lookDir(S.orbit)), 1.5, 40);
   }
   // Fly speed grows with the size of the scene: a street takes longer to cross than a table.
-  const flyScale = () => clamp((scene()?.radius ?? 3) / 4, 0.5, 5);
+  const flyScale = () => clamp((stagedBox()?.radius ?? 3) / 4, 0.5, 5);
 
   // Editor view helpers ---------------------------------------------------------------------------------
   // After flying, the target is just a point ahead: pick a better pivot before Orbit (or a preset) turns about it.
   function settle() {
     if (!S.flown) return;
-    Object.assign(S.orbit, seat(S.orbit, scene()?.center));
+    Object.assign(S.orbit, seat(S.orbit, stagedBox()?.center));
     S.flown = false;
   }
 
@@ -470,9 +522,9 @@ export async function mount(container, ctx) {
     if (quiet !== true) changed();
   }
 
-  // Look at the staging camera from the side, with what it is aimed at.
+  // Look at the camera being worked on (the staging camera, or the picked camera of the scene) from the side, with what it is aimed at.
   function frameCamera() {
-    const shot = effectiveShot();
+    const shot = camShot();
     if (!shot) return;
     const cam = cameraAt(shot, ctx.state.frame);
     const off = [cam.pos[0] - cam.target[0], cam.pos[2] - cam.target[2]];
@@ -485,28 +537,44 @@ export async function mount(container, ctx) {
     changed();
   }
 
-  // Make the shot camera look as the editor view does, as a camera key at this frame. The lens (and any dutch angle) stay; a key
+  // Where the editor view is: its eye, and the point it looks at (in Orbit the pivot is what the person is looking at; after flying, the
+  // depth of the staged scene).
+  function editorView() {
+    const r3 = (c) => +c.toFixed(3), eye = eyePos(S.orbit), dir = lookDir(S.orbit);
+    const target = S.view === 'orbit' && !S.flown ? S.orbit.target : v3.add(eye, v3.mul(dir, focusDist()));
+    return { pos: eye.map(r3), target: target.map(r3) };
+  }
+
+  // Make the camera being worked on look as the editor view does, as a camera key at this frame. The lens (and any dutch angle) stay; a key
   // that tracked or chased a character is freed, or the camera would still aim where that character is instead of where you look.
   function setCameraFromView() {
-    const shot = ctx.state.shot;
+    const shot = camShot(), scene = ctx.sceneDoc();
     if (!shot) return;
+    const name = scene ? SC.cameraOf(scene, ctx.activeCameraId())?.name : null;
     if (S.view === 'shot') {
       H.setView(S.nav);
-      ctx.toast('This is already the shot camera. Move to the angle you want, then press Set camera from view.', 'info', 5000);
+      ctx.toast(`This is already ${name || 'the shot camera'}. Move to the angle you want, then press Set camera from view.`, 'info', 5000);
       return;
     }
-    const f = ctx.state.frame, r3 = (c) => +c.toFixed(3);
-    const eye = eyePos(S.orbit), dir = lookDir(S.orbit);
-    // In Orbit the pivot is what the person is looking at; after flying, aim at the depth of the staged scene.
-    const target = S.view === 'orbit' && !S.flown ? S.orbit.target : v3.add(eye, v3.mul(dir, focusDist()));
+    const f = ctx.state.frame;
     const had = (shot.camera3d?.keys || []).find((k) => k.f === f) || {};
-    const patch = { pos: eye.map(r3), target: target.map(r3) };
+    const patch = editorView();
     if (had.look_at) patch.look_at = false;
     if (had.follow) patch.follow = false;
     H.stopPlayback();
     act.setCamera(f, patch).then((saved) => {   // undefined when saving failed (the person has been told why)
-      if (saved) ctx.toast(`Camera key set at frame ${f}` + (had.look_at || had.follow ? ' (it no longer follows the character)' : ''), 'ok');
+      if (saved) ctx.toast(`${name ? `${name} keyed` : 'Camera key set'} at frame ${f}${scene ? ` (scene frame ${ctx.sceneNow()})` : ''}` + (had.look_at || had.follow ? ' (it no longer follows the character)' : ''), 'ok');
     });
+  }
+
+  // A new camera of the scene where the editor view is (looking through a camera: where that camera is). A shot that is not in a scene
+  // is made one first, after asking.
+  function addCameraFromView() {
+    if (!ctx.state.shot) return;
+    const cam = cameraAt(camShot(), ctx.state.frame);
+    const view = S.view === 'shot' ? { pos: cam.pos.map((c) => +c.toFixed(3)), target: cam.target.map((c) => +c.toFixed(3)) } : editorView();
+    H.stopPlayback();
+    ctx.sceneOps.addCamera({ ...view, fov: cam.fov });
   }
 
   // Picking and pointer handling ---------------------------------------------------------------------
@@ -601,8 +669,11 @@ export async function mount(container, ctx) {
       if (h?.type === 'joint') { S.joint = h.name; }
       else if (h?.type === 'tag' || h?.type === 'body') selectCast(h.id);
       else if (h?.type === 'block') S.object = h.id;
-      else if (h?.type === 'cam') { H.setView('shot'); return; }
-      else if (!h && e.button === 0) { S.joint = null; S.object = null; }
+      else if (h?.type === 'cam') {
+        // One camera: click to look through it. In a scene: click picks it, and clicking the picked one looks through it.
+        if (ctx.sceneDoc() && ctx.activeCameraId() !== h.id) { ctx.selectCamera(h.id); changed(); return; }
+        H.setView('shot'); return;
+      } else if (!h && e.button === 0) { S.joint = null; S.object = null; }
       changed();
     }
     schedule();
@@ -664,11 +735,13 @@ export async function mount(container, ctx) {
 
   // Shared state events ------------------------------------------------------------------------------
   ctx.on('frame', schedule);
-  ctx.on('select', () => {
+  ctx.on('select', ({ kind } = {}) => {
     const s = ctx.state.shot;
     if (s && !s.cast.some((c) => c.id === ctx.state.selection.castId) && s.cast.length) { ctx.state.selection.castId = s.cast[0].id; }
+    if (kind === 'cameraId') { hudKey = ''; toolbar.sync(); }   // another camera is being worked on: the labels and the camera section follow
     schedule();
   });
+  ctx.on('scene', () => { sceneBox = undefined; hudKey = ''; toolbar.sync(); schedule(); });
   ctx.on('overview', schedule);
   ctx.on('tab', (e) => {
     if (e.area !== 'center') return;
@@ -678,10 +751,15 @@ export async function mount(container, ctx) {
   ctx.on('shot', (shot) => {
     sceneBox = undefined;
     if (shot?.id !== shotId) {
-      shotId = shot?.id || null;
-      S.joint = null; S.object = null; S.pv = { cast: null, cam: null };
-      needsFit = true; hudKey = '';
+      // Another shot of the scene we are in is the same set and action, so the view, the picked joint and block stay (playing the whole
+      // scene crosses shots all the time).
+      const sameScene = !!shot?.scene && shot.scene.id === sceneId;
+      shotId = shot?.id || null; sceneId = shot?.scene?.id || null;
+      S.pv = { cast: null, cam: null };
+      if (!sameScene) { S.joint = null; S.object = null; needsFit = true; }
+      hudKey = '';
     } else if (shot && !shot.cast.some((c) => c.id === ctx.state.selection.castId) && shot.cast.length) ctx.state.selection.castId = shot.cast[0].id;
+    toolbar.sync();
     if (S.object && !(shot?.objects || []).some((o) => o.id === S.object)) S.object = null;
     schedule();
   });
@@ -699,7 +777,8 @@ export async function mount(container, ctx) {
   new MutationObserver(() => { themeCache = null; schedule(); }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
   // Development shortcuts: #rig opens this tab; #rig,orbit,f=36,joint=r_elbow,az=40,el=20,hideinspector. Also fly, look (through
-  // the camera), guides and tx, ty, tz (the editor camera's target). The studio's own #shot=…&f=… can follow: #rig,fly&shot=sht_1&f=12.
+  // the camera), guides and tx, ty, tz (the editor camera's target), cam=<n> (pick the nth camera of the scene). The studio's own
+  // #shot=…&f=… can follow: #rig,fly&shot=sht_1&f=12.
   let devOpts = null;
   const applyDev = () => {
     const o = devOpts, shot = ctx.state.shot;
@@ -714,6 +793,7 @@ export async function mount(container, ctx) {
     if (o.tx != null || o.ty != null || o.tz != null) S.orbit.target = [+(o.tx ?? S.orbit.target[0]), +(o.ty ?? S.orbit.target[1]), +(o.tz ?? S.orbit.target[2])];
     if (o.f) ctx.setFrame(+o.f);
     if (o.cast) selectCast(shot.cast[+o.cast]?.id);
+    if (o.cam != null && ctx.sceneDoc()) ctx.selectCamera(ctx.sceneDoc().cameras[+o.cam]?.id || null);   // the nth camera of the scene
     if (o.joint) S.joint = o.joint;
     if (o.obj != null) S.object = shot.objects[+o.obj]?.id || null;
     if ('hideinspector' in o) { S.inspector = false; applyLayout(); }

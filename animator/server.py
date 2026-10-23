@@ -542,9 +542,7 @@ def _scene_from_shot(s, a, q, b, by):
 
 @route("GET", "/api/scenes/{id}")
 def _scene(s, a, q, b, by):
-    sc = s.scene(a["id"])
-    return {**sc, "shots": [{"id": x["id"], "name": x["name"], **x["scene"], "duration": x["duration"]}
-                            for x in scenes.shots_of(s.store, a["id"])]}
+    return s.scene_view(a["id"])
 
 
 @route("PATCH", "/api/scenes/{id}")
@@ -554,13 +552,24 @@ def _scene_patch(s, a, q, b, by):
 
 @route("POST", "/api/scenes/{id}/cameras")
 def _scene_cam(s, a, q, b, by):
-    return s.add_camera(a["id"], b.get("name") or "", b.get("copy_from"), by)
+    return s.add_camera(a["id"], b.get("name") or "", b.get("copy_from"), by, b.get("pos"), b.get("target"),
+                        b.get("fov"), b.get("roll"))
+
+
+@route("PATCH", "/api/scenes/{id}/cameras/{cid}")
+def _scene_cam_patch(s, a, q, b, by):
+    return s.update_camera(a["id"], a["cid"], b, by)
 
 
 @route("PUT", "/api/scenes/{id}/cameras/{cid}/keys")
 def _scene_cam_key(s, a, q, b, by):
     return s.set_scene_camera_key(a["id"], a["cid"], int(b.get("f", 0)), b.get("pos"), b.get("target"), b.get("fov"),
-                                  b.get("roll"), b.get("ease"), by)
+                                  b.get("roll"), b.get("ease"), by, b.get("look_at"), b.get("follow"))
+
+
+@route("DELETE", "/api/scenes/{id}/cameras/{cid}/keys/{f}")
+def _scene_cam_key_del(s, a, q, b, by):
+    return s.delete_scene_camera_key(a["id"], a["cid"], int(a["f"]), by)
 
 
 @route("PUT", "/api/scenes/{id}/cuts")
@@ -831,12 +840,14 @@ EDIT_SUFFIX = re.compile(r"^/api/shots/[^/]+(/cast(/[^/]+(/keys(/[^/]+)?|/preset
                          r"|/look|/sit|/stand|/plant)?)?"
                          r"|/(camera3d|camera)/keys(/[^/]+)?|/(?:[^/]+)/keys/[^/]+|/objects(/[^/]+(/fit)?)?"
                          r"|/layers(/[^/]+(/keys(/[^/]+/[^/]+)?|/clear)?)?|/depth-order|/lights|/stage-plan|/plan-camera"
-                         r"|/audio(/[^/]+)?)?$")
+                         r"|/audio(/[^/]+)?|/to-scene)?$")
+# A scene's cameras, their keys and its cuts: the same kind of edit, with the scene's own routes.
+SCENE_EDIT = re.compile(r"^/api/scenes/[^/]+(/cuts|/cameras(/[^/]+(/keys(/[^/]+)?)?)?)?$")
 
 
 def is_edit(method: str, path: str) -> bool:
-    if method in ("PUT", "PATCH") and re.match(r"^/api/scenes/[^/]+(/cuts|/cameras/[^/]+/keys)?$", path):
-        return True
+    if path.startswith("/api/scenes/"):
+        return method in ("POST", "PUT", "PATCH", "DELETE") and bool(SCENE_EDIT.match(path))
     if method not in ("POST", "PUT", "PATCH", "DELETE") or not path.startswith("/api/shots/"):
         return False
     if method == "POST" and re.match(r"^/api/shots/[^/]+$", path):

@@ -16,6 +16,7 @@ export function createActions(ctx) {
     chain = run.then(() => {}, async (e) => {
       ctx.toast(`${what}: ${e.message}`, 'error', 6000);
       await ctx.refresh('shot');
+      await ctx.refresh('scene');   // a scene camera's keys live there (no-op for a shot that is not in a scene)
     });
     return run.catch(() => undefined);
   }
@@ -54,30 +55,36 @@ export function createActions(ctx) {
       return save('Could not remove the key', () => ctx.api.del(url));
     },
 
-    // look_at / follow: {cast_id, joint, offset} to track or ride along with a character; false clears it.
+    // Key the camera being worked on at shot frame f: the shot's own staging camera, or (in a scene, when another camera is picked)
+    // that camera of the scene, at scene frame start + f. look_at / follow: {cast_id, joint, offset} to track or ride along with a
+    // character; false clears it.
     setCamera(f, { pos, target, fov, roll, look_at, follow }) {
+      const t = ctx.cameraTarget();
       const s = shot();
-      const cur = cameraAt(s, f);
-      const existing = s.camera3d.keys.find((k) => k.f === f) || {};
-      const key = { f, pos: pos || cur.pos, target: target || cur.target, fov: fov ?? cur.fov, roll: roll ?? cur.roll ?? 0, ease: existing.ease || 'ease_in_out' };
+      const own = t.kind !== 'scene';
+      const keys = own ? s.camera3d.keys : t.camera.keys, at = own ? f : t.start + f;
+      const cur = cameraAt(ctx.cameraShot(), f);
+      const existing = keys.find((k) => k.f === at) || {};
+      const key = { f: at, pos: pos || cur.pos, target: target || cur.target, fov: fov ?? cur.fov, roll: roll ?? cur.roll ?? 0, ease: existing.ease || 'ease_in_out' };
       const body = { ...key };
       for (const [name, v] of [['look_at', look_at], ['follow', follow]]) {
         const keep = v === undefined ? existing[name] : v;
         if (keep) key[name] = keep;
         if (v !== undefined) body[name] = v;
       }
-      s.camera3d.keys = upsertKey(s.camera3d.keys, key);
-      publish();
-      const url = `${base()}/camera3d/keys`;
+      if (own) { s.camera3d.keys = upsertKey(s.camera3d.keys, key); publish(); } else { t.camera.keys = upsertKey(t.camera.keys, key); ctx.emit('scene', ctx.state.scene); }
+      const url = own ? `${base()}/camera3d/keys` : `/api/scenes/${t.scene.id}/cameras/${t.camera.id}/keys`;
       return save('Could not save the camera', () => ctx.api.put(url, body));
     },
 
     deleteCameraKey(f) {
+      const t = ctx.cameraTarget();
       const s = shot();
-      if (s.camera3d.keys.length <= 1) { ctx.toast('The camera keeps at least one key', 'warn'); return Promise.resolve(); }
-      s.camera3d.keys = s.camera3d.keys.filter((k) => k.f !== f);
-      publish();
-      const url = `${base()}/camera3d/keys/${f}`;
+      const own = t.kind !== 'scene';
+      const keys = own ? s.camera3d.keys : t.camera.keys, at = own ? f : t.start + f;
+      if (keys.length <= 1) { ctx.toast('The camera keeps at least one key', 'warn'); return Promise.resolve(); }
+      if (own) { s.camera3d.keys = keys.filter((k) => k.f !== f); publish(); } else { t.camera.keys = keys.filter((k) => k.f !== at); ctx.emit('scene', ctx.state.scene); }
+      const url = own ? `${base()}/camera3d/keys/${f}` : `/api/scenes/${t.scene.id}/cameras/${t.camera.id}/keys/${at}`;
       return save('Could not remove the camera key', () => ctx.api.del(url));
     },
 

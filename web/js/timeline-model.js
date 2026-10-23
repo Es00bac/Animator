@@ -1,15 +1,16 @@
-// Timeline data model: rows (camera moves, layers), per-frame exposure of drawings, geometry of the
+// Timeline data model: rows (cuts, camera moves, layers), per-frame exposure of drawings, geometry of the
 // frame axis, hit testing and tooltip text. No drawing and no DOM here.
 import { exposure } from './rig3d.js';
 import { STATUS_LABEL } from './ui.js';
 import { intentPhrase } from './intents.js';
+import * as SC from './scene-cams.js';
 import { jobAt, stateAt, stripTip } from './timeline-frames.js';
 
 export const HEAD_W = 220;
 export const RULER_H = 46;
 export const NOTE_Y = 38;
 export const PAD = 14;
-export const ROW_H = { cam: 26, cel: 60, layer: 30 };
+export const ROW_H = { cuts: 34, cam: 26, cel: 60, layer: 30 };
 export const STRIP_H = 8;   // the frame-state strip under a drawing layer's cells
 export const KIND_LABEL = { background: 'Background', cel: 'Drawing layer', vector: 'Vector layer', image: 'Image layer', guide: 'Guide layer' };
 export const cadenceName = (n) => ({ 1: 'ones', 2: 'twos', 3: 'threes' }[n] || (n > 3 ? `${n}s` : ''));
@@ -21,7 +22,7 @@ export const lanes = (row) => (row.type === 'cel' ? { cells: 14, strip: 31, pose
 
 export function buildModel(state) {
   const shot = state.shot;
-  if (!shot) return { rows: [], total: 0, jobs: new Map(), duration: 0 };
+  if (!shot) return { rows: [], total: 0, jobs: new Map(), duration: 0, origin: 0, span: 0, scene: null };
   const duration = shot.duration;
   const jobs = new Map((state.jobs || []).map((j) => [j.id, j]));
   const byLayer = new Map();
@@ -30,9 +31,17 @@ export function buildModel(state) {
     byLayer.get(d.layer_id).push(d);
   }
   for (const list of byLayer.values()) list.sort((a, b) => a.frame - b.frame);
+  // A shot in a scene: the axis is the scene's (this shot is a stretch of it, from `origin`), a Cuts row shows the edit, and the
+  // staging-camera row shows the camera being worked on (the one picked in the viewport, else the shot's own).
+  const scene = SC.inScene(shot, state.scene) ? state.scene : null;
+  const origin = scene ? SC.sceneStart(shot) : 0;
+  const span = scene ? Math.max(scene.duration, origin + duration) : duration;
+  const camId = scene ? SC.activeCameraId(shot, scene, state.selection?.cameraId) : null, cam = scene ? SC.cameraOf(scene, camId) : null;
   const rows = [
+    ...(scene ? [{ id: 'cuts', type: 'cuts', h: ROW_H.cuts, scene, cuts: scene.cuts || [], openShotId: shot.id }] : []),
     { id: 'cam2d', type: 'cam2d', h: ROW_H.cam, keys: shot.camera?.keys || [] },
-    { id: 'cam3d', type: 'cam3d', h: ROW_H.cam, keys: shot.camera3d?.keys || [] },
+    { id: 'cam3d', type: 'cam3d', h: ROW_H.cam, keys: scene ? SC.cameraKeys(shot, scene, camId) : shot.camera3d?.keys || [],
+      camera: cam ? { id: cam.id, name: cam.name, index: SC.camIndex(scene, cam.id), own: cam.id === shot.scene.camera_id } : null },
   ];
   for (const layer of [...shot.layers].reverse()) {   // top-most layer first
     const cast = layer.cast_id ? shot.cast.find((c) => c.id === layer.cast_id) || null : null;
@@ -60,7 +69,7 @@ export function buildModel(state) {
   }
   let y = 0;
   for (const r of rows) { r.y = y; y += r.h; }
-  return { rows, total: y, jobs, duration };
+  return { rows, total: y, jobs, duration, origin, span, scene };
 }
 
 function latestJob(jobs, pred) {
@@ -93,15 +102,23 @@ function emptySlots(list, step) {
 }
 
 // Frame axis ---------------------------------------------------------------------------------------
+// Frames are the open shot's own (0 .. duration - 1) everywhere. For a shot in a scene the axis is the scene's: it starts `origin`
+// frames before the shot does and is `total` frames long, so the other shots' stretches show beside this one; a scene frame is
+// `origin` more than a shot frame. Without a scene origin is 0 and the axis is the shot.
 export class Geo {
-  constructor() { Object.assign(this, { ppf: 10, scrollX: 0, scrollY: 0, duration: 72, viewW: 800, viewH: 200 }); }
-  x(f) { return PAD + f * this.ppf - this.scrollX; }
+  constructor() { Object.assign(this, { ppf: 10, scrollX: 0, scrollY: 0, duration: 72, origin: 0, total: 0, viewW: 800, viewH: 200 }); }
+  get span() { return this.total > 0 ? this.total : this.duration; }
+  xs(sf) { return PAD + sf * this.ppf - this.scrollX; }   // a scene frame (the axis) to a pixel
+  x(f) { return this.xs(f + this.origin); }
   cx(f) { return this.x(f) + this.ppf / 2; }
-  frameAt(px) { return Math.floor((px + this.scrollX - PAD) / this.ppf); }
+  axisAt(px) { return Math.floor((px + this.scrollX - PAD) / this.ppf); }   // the scene frame under a pixel, not limited to the scene
+  frameAt(px) { return this.axisAt(px) - this.origin; }
   clampFrame(f) { return Math.max(0, Math.min(this.duration - 1, f)); }
-  get totalW() { return PAD * 2 + this.duration * this.ppf; }
-  get fitPpf() { return Math.max(1.5, (this.viewW - PAD * 2) / Math.max(1, this.duration)); }
+  get totalW() { return PAD * 2 + this.span * this.ppf; }
+  get fitPpf() { return Math.max(1.5, (this.viewW - PAD * 2) / Math.max(1, this.span)); }
   visible() { return [Math.max(0, this.frameAt(0) - 1), Math.min(this.duration - 1, this.frameAt(this.viewW) + 1)]; }
+  // The scene frames in view (the whole axis, not just this shot's stretch), for the ruler and the grid.
+  visibleAxis() { return [Math.max(0, this.axisAt(0) - 1), Math.min(this.span - 1, this.axisAt(this.viewW) + 1)]; }
 }
 
 // Every key diamond on a row, with the lane (y inside the row) it sits in.
@@ -117,13 +134,14 @@ function diamondsOf(row) {
 export function hitTest(M, geo, x, y, noteHits = []) {
   if (y < RULER_H) {   // a note is its pin or, on a range, its whole band; the pin nearest the pointer wins
     const near = noteHits.filter((n) => Math.abs(y - n.y) <= 7 && x >= n.x0 - 2 && x <= n.x1 + 2).sort((a, b) => Math.abs(x - a.x) - Math.abs(x - b.x));
-    return { area: 'ruler', frame: geo.clampFrame(geo.frameAt(x)), note: near[0]?.id || null, notePin: !!near[0] && Math.abs(x - near[0].x) <= 7 };
+    return { area: 'ruler', frame: geo.clampFrame(geo.frameAt(x)), axis: Math.max(0, Math.min(geo.span - 1, geo.axisAt(x))), note: near[0]?.id || null, notePin: !!near[0] && Math.abs(x - near[0].x) <= 7 };
   }
   const yy = y - RULER_H + geo.scrollY;
   const row = M.rows.find((r) => yy >= r.y && yy < r.y + r.h);
   const frame = geo.clampFrame(geo.frameAt(x));
   if (!row) return { area: 'empty', frame };
-  const out = { area: 'row', row, frame, outside: geo.frameAt(x) < 0 || geo.frameAt(x) >= geo.duration };
+  const out = { area: 'row', row, frame, axis: geo.axisAt(x), outside: geo.frameAt(x) < 0 || geo.frameAt(x) >= geo.duration };
+  if (row.type === 'cuts') return { ...out, ...cutHit(row, geo, x) };
   const ry = yy - row.y;
   const dist = (d) => Math.hypot(x - geo.cx(d.f), ry - d.y);
   const near = diamondsOf(row).filter((d) => Math.abs(x - geo.cx(d.f)) <= 7 && Math.abs(ry - d.y) <= (d.kind === 'xform' ? 6 : 8)).sort((a, b) => dist(a) - dist(b));
@@ -138,14 +156,34 @@ export function hitTest(M, geo, x, y, noteHits = []) {
   return out;
 }
 
+// What is under the pointer on the Cuts row: the cut point between two cuts that touch ({edge: {index, at}}: index is the cut before
+// it, at the scene frame where the next begins), else a cut ({cut: {index, cut}}), else a gap of the edit ({gap: [a, b]}). The nearest
+// cut point within a few pixels wins, so a cut can always be told from its edge.
+export const EDGE_PX = 5;
+export function cutHit(row, geo, x) {
+  const cuts = row.cuts;
+  let best = null;
+  for (let i = 0; i + 1 < cuts.length; i++) {
+    if (cuts[i].end !== cuts[i + 1].start) continue;
+    const d = Math.abs(x - geo.xs(cuts[i].end));
+    if (d <= EDGE_PX && (!best || d < best.d)) best = { d, index: i, at: cuts[i].end };
+  }
+  if (best) return { edge: { index: best.index, at: best.at } };
+  const at = geo.axisAt(x), i = cuts.findIndex((c) => at >= c.start && at < c.end);
+  if (i >= 0) return { cut: { index: i, cut: cuts[i] } };
+  if (at < 0 || at >= geo.span) return {};
+  const before = [...cuts].reverse().find((c) => c.end <= at), after = cuts.find((c) => c.start > at);
+  return { gap: [before ? before.end : 0, after ? after.start : geo.span] };
+}
+
 // Tooltips -----------------------------------------------------------------------------------------------
 const fnum = (v) => (typeof v === 'number' ? +v.toFixed(2) : v);
 
 export function describe(hit, M, state) {
   const shot = state.shot;
   if (!hit || !shot) return null;
-  const fps = shot.fps || 24;
-  const at = (f) => `frame ${f} · ${(f / fps).toFixed(2)} s`;
+  const fps = shot.fps || 24, origin = M.origin || 0;
+  const at = (f) => `frame ${f} · ${(f / fps).toFixed(2)} s${M.scene ? ` · scene frame ${f + origin}` : ''}`;
   if (hit.area === 'ruler') {
     if (hit.note) {
       const n = (state.notes || []).find((x) => x.id === hit.note);
@@ -155,12 +193,23 @@ export function describe(hit, M, state) {
         return { title: `${n.verdict[0].toUpperCase()}${n.verdict.slice(1)} note · ${where}`, lines: [n.text, ...(n.intent ? [`Asks the director to ${intentPhrase(n.intent)}`] : []), n.status === 'resolved' ? 'Resolved' : 'Click to open the note'] };
       }
     }
+    if (M.scene) {
+      const sf = hit.axis, i = SC.cutIndexAt(M.scene, sf), shotName = (M.scene.shots || []).find((s) => s.id === M.scene.cuts[i]?.shot_id)?.name;
+      const elsewhere = sf - origin < 0 || sf - origin >= M.duration;
+      return { title: `Scene frame ${sf} · ${SC.secs(sf, fps)}`, lines: [i >= 0 ? `${SC.cameraOf(M.scene, M.scene.cuts[i].camera_id)?.name || 'A camera'} is live here (cut ${i + 1} of ${M.scene.cuts.length})` : 'Not in the edit: no shot shows this frame',
+        elsewhere && shotName ? `Click to go to the shot “${shotName}”` : 'Click or drag to move the playhead; it follows the scene into the other shots', 'Shift-drag to select a range of frames']};
+    }
     return { title: at(hit.frame), lines: ['Click or drag to move the playhead', 'Shift-drag to select a range of frames'] };
   }
   if (hit.area !== 'row') return null;
   const { row, frame } = hit;
-  if (hit.diamond) return describeKey(hit.diamond, row, fps);
+  if (row.type === 'cuts') return describeCuts(hit, M, fps, state);
+  if (hit.diamond) return describeKey(hit.diamond, row, fps, origin);
   if (hit.strip) return stripTip(row, frame, M, fps, hit.hold);
+  if (hit.outside && M.scene) {   // the stretch of another shot of the scene: this shot's rows are empty there
+    const i = SC.cutIndexAt(M.scene, hit.axis), name = (M.scene.shots || []).find((s) => s.id === M.scene.cuts[i]?.shot_id)?.name;
+    return { title: `Scene frame ${hit.axis}`, lines: [name ? `This stretch belongs to the shot “${name}”.` : 'No shot shows this stretch of the scene.', 'This row only holds the open shot’s layers; click to go there.'] };
+  }
   if (row.type === 'cel') {
     const name = row.cast?.name || row.layer.name;
     if (hit.drawing) {
@@ -183,15 +232,24 @@ export function describe(hit, M, state) {
     const extra = l.kind === 'background' ? (row.job ? `Background picture: ${STATUS_LABEL[row.job.status] || row.job.status}` : l.blob ? 'Background picture approved' : 'No background picture yet') : l.kind === 'vector' ? `${(l.shapes || []).length} shape(s)` : l.matte ? 'Holdout of another layer' : l.blob ? 'Still image' : 'No image yet';
     return { title: `${l.name} · ${at(frame)}`, lines: [`${KIND_LABEL[l.kind] || l.kind} · ${extra}`] };
   }
-  return { title: `${row.type === 'cam2d' ? 'Camera move' : 'Staging camera'} · ${at(frame)}`, lines: [] };
+  return { title: `${row.type === 'cam2d' ? 'Camera move' : row.camera ? row.camera.name : 'Staging camera'} · ${at(frame)}`, lines: [] };
+}
+
+// The Cuts row: a cut (which camera films this stretch, which shot it is, what a click does), a cut point (what drags it), a gap.
+function describeCuts(hit, M, fps, state) {
+  const sc = M.scene;
+  if (hit.edge) return SC.cutPointTip(sc, hit.edge.index, fps);
+  if (hit.cut) return SC.cutTip(sc, hit.cut.index, fps, state.shot?.id);
+  if (hit.gap) return SC.gapTip(hit.gap[0], hit.gap[1], fps);
+  return { title: 'Cuts', lines: ['Which camera is live when. Each stretch of colour is one cut, a shot filmed by one camera.'] };
 }
 
 function ordinal(n) { const s = ['th', 'st', 'nd', 'rd'], v = n % 100; return n + (s[(v - 20) % 10] || s[v] || s[0]); }
 
-function describeKey(d, row, fps) {
-  const when = `frame ${d.f} · ${(d.f / fps).toFixed(2)} s`;
+function describeKey(d, row, fps, origin = 0) {
+  const when = `frame ${d.f} · ${(d.f / fps).toFixed(2)} s${row.camera ? ` · scene frame ${d.f + origin}` : ''}`;
   if (d.kind === 'pose') return { title: `Pose key · ${when}`, lines: [`${row.cast?.name || 'Character'}: a pose you set on purpose`, `Easing to the next key: ${d.key.ease || 'linear'}`, 'Click to jump here · Alt-click to delete'] };
   if (d.kind === 'xform') return { title: `Layer move key · ${when}`, lines: d.props.map((p) => `${p.prop} = ${fnum(p.v)} (${p.ease || 'linear'})`).concat(['Click to jump here · Alt-click to delete']) };
   if (d.kind === 'cam2d') return { title: `Camera move key · ${when}`, lines: [['zoom', 'pan_x', 'pan_y', 'rotation'].map((k) => `${k} ${fnum(d.key[k] ?? 0)}`).join(' · '), 'Click to jump here · Alt-click to delete'] };
-  return { title: `Staging camera key · ${when}`, lines: [`lens ${fnum(d.key.fov)}° · at ${d.key.pos.map(fnum).join(', ')}`, 'Click to jump here · Alt-click to delete'] };
+  return { title: `${row.camera ? `${row.camera.name} key` : 'Staging camera key'} · ${when}`, lines: [`lens ${fnum(d.key.fov)}° · at ${d.key.pos.map(fnum).join(', ')}`, 'Click to jump here · Alt-click to delete'] };
 }

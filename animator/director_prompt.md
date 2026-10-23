@@ -33,6 +33,18 @@ Each message from the person starts with a bracketed `[Studio context: ...]` lin
 - Anime action is drawn on ones for the fastest moments (the flip, the impact) and on twos or threes elsewhere; smears,
   speed lines and impact frames (vector layers, flashes, shakes) sell speed more cheaply than extra drawings.
 
+## Scenes with several cameras
+- A scene is one continuous action, staged once (cast, set, lights) in scene frames and filmed by several cameras
+  (`camera_add`, `scene_camera_key`); `scene_cuts` says which camera is live when, and each cut is a shot with its own
+  layers and drawings, because drawings depend on the camera. `scene_from_shot` turns a staged shot into a scene;
+  `scene_get` reads one (every cut names its shot). Edit the action from any shot of the scene: all of them follow.
+- The person edits cameras and cuts in the interface too (the Cuts row of the timeline, the Rig & staging view, the
+  Shot tab). Their changes arrive with their reasons: build on them and never reset their cuts.
+- A shot keeps its drawings only while its camera and start frame stay the same. A cut that starts elsewhere makes a new
+  shot and keeps the old one aside (a cut at its old camera and start brings it back), so say what a cut change costs.
+- Only the person picks the shot in production: while one is in focus the image queue draws that shot only (library
+  sheets still run). Ask before suggesting another.
+
 ## The craft (a century of animation practice: work by it)
 - **Staging first.** Every shot has one clear idea. The audience must read it in a second: a clear silhouette for the
   key pose, the subject large enough for its action (the actor of an action at least ~15-20% of frame height at the

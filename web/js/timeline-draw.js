@@ -1,6 +1,8 @@
 // Canvas painting of the timeline: ruler, rows, drawing cells, holds, key diamonds, notes, playhead.
 // Everything is drawn from the model each time, only for the visible frames, so long shots stay fast.
+import { camColors } from './scene-cams.js';
 import { RULER_H, SLOT_STATUS, STRIP_H, lanes } from './timeline-model.js';
+import { drawCutsRow } from './timeline-cuts.js';
 import { drawStrip } from './timeline-strip.js';
 import { drawNoteSpan, drawNotes, drawRangeRows, drawRangeRuler } from './timeline-range.js';
 import { diamond, rr } from './timeline-shapes.js';
@@ -12,6 +14,7 @@ export function readTheme(el) {
   for (const s of SLOT_STATUS) st[s] = v(`--st-${s}`, '#999');
   st.stale = v('--st-stale', '#e8702a');   // a held drawing the rig has moved away from
   return {
+    cams: camColors(v),   // a scene's cameras, one colour each (the same as in the viewport)
     st, text: v('--text', '#1d1d1f'), muted: v('--muted', '#6b6a66'), faint: v('--faint', '#9a9892'), line: v('--line', '#e2e0da'),
     line2: v('--line-2', '#d0cdc5'), panel: v('--panel', '#fff'), panel2: v('--panel-2', '#f8f7f4'), accent: v('--accent', '#4f5bd5'),
     range: v('--tl-range', '#7a4fd0'), pose: v('--tl-pose', '#c2388f'), cam: v('--tl-cam', '#178a99'), xform: v('--tl-xform', '#8a6d3b'),
@@ -37,15 +40,18 @@ export function drawTimeline(g, S, T, t) {
     if (y > H || y + row.h < RULER_H) continue;
     g.save();
     if (row.layer && row.layer.visible === false) g.globalAlpha = 0.42;
-    if (row.type === 'cel') drawCel(g, S, T, row, y, t);
+    if (row.type === 'cuts') drawCutsRow(g, S, T, row, y);
+    else if (row.type === 'cel') drawCel(g, S, T, row, y, t);
     else if (row.type === 'layer') drawLayer(g, S, T, row, y, t);
     else drawCameraRow(g, S, T, row, y);
     g.restore();
   }
-  // Outside the shot's frames.
-  g.fillStyle = 'rgba(0,0,0,.06)';
-  g.fillRect(0, RULER_H, Math.max(0, geo.x(0)), H);
-  g.fillRect(geo.x(geo.duration), RULER_H, W, H);
+  // Outside the shot's frames (in a scene: the stretches of the other shots, which this shot's rows do not hold). The Cuts row shows the
+  // whole edit, so it is not dimmed.
+  const cutsH = M.rows[0]?.type === 'cuts' ? Math.max(0, M.rows[0].h - geo.scrollY) : 0;
+  g.fillStyle = M.scene ? 'rgba(0,0,0,.09)' : 'rgba(0,0,0,.06)';
+  g.fillRect(0, RULER_H + cutsH, Math.max(0, geo.x(0)), H);
+  g.fillRect(geo.x(geo.duration), RULER_H + cutsH, W, H);
   drawNoteSpan(g, S, T);
   drawRangeRows(g, S, T);
   // Playhead: a column on the current frame and a line through every row.
@@ -69,7 +75,7 @@ function rowBackgrounds(g, S, T) {
 
 function verticalGrid(g, S, T) {
   const { geo } = S;
-  const [f0, f1] = geo.visible();
+  const [f0, f1] = geo.visibleAxis();   // scene frames (the shot's own without a scene): a second is a second of the scene
   const fps = S.fps;
   g.strokeStyle = T.grid; g.lineWidth = 1;
   for (const secs of [false, true]) {
@@ -78,7 +84,7 @@ function verticalGrid(g, S, T) {
     g.beginPath();
     for (let f = f0; f <= f1 + 1; f++) {
       if ((f % fps === 0) !== secs) continue;
-      const x = Math.round(geo.x(f)) + 0.5;
+      const x = Math.round(geo.xs(f)) + 0.5;
       g.moveTo(x, RULER_H); g.lineTo(x, geo.viewH);
     }
     g.stroke();
@@ -101,7 +107,8 @@ function keyDiamond(g, S, T, row, x, y, f, color, r, hollow) {
 function drawCameraRow(g, S, T, row, y) {
   const { geo } = S;
   const cy = y + row.h / 2;
-  const color = row.type === 'cam3d' ? T.cam : T.xform;
+  // In a scene the staging-camera row is the camera being worked on, in that camera's colour.
+  const color = row.type === 'cam3d' ? (row.camera ? T.cams[row.camera.index % 8] : T.cam) : T.xform;
   const keys = row.keys;
   g.strokeStyle = color; g.lineWidth = 2; g.globalAlpha = 0.4; g.beginPath();
   for (let i = 0; i + 1 < keys.length; i++) {
@@ -109,8 +116,8 @@ function drawCameraRow(g, S, T, row, y) {
     g.moveTo(geo.cx(keys[i].f), cy); g.lineTo(geo.cx(keys[i + 1].f), cy);
   }
   g.stroke(); g.globalAlpha = 1;
-  const [f0, f1] = geo.visible();
-  for (const k of keys) if (k.f >= f0 - 1 && k.f <= f1 + 1) keyDiamond(g, S, T, row, geo.cx(k.f), cy, k.f, color, 5.5);
+  const [a0, a1] = geo.visibleAxis();   // a scene camera is keyed over the whole scene, so its keys outside this shot show too
+  for (const k of keys) if (k.f + geo.origin >= a0 - 1 && k.f + geo.origin <= a1 + 1) keyDiamond(g, S, T, row, geo.cx(k.f), cy, k.f, color, 5.5);
 }
 
 function drawLayer(g, S, T, row, y, t) {
@@ -212,15 +219,15 @@ function drawCel(g, S, T, row, y, t) {
 function drawRuler(g, S, T) {
   const { geo } = S;
   const W = geo.viewW, fps = S.fps;
-  const [f0, f1] = geo.visible();
+  const [f0, f1] = geo.visibleAxis();   // numbered in scene frames when the shot is in a scene (its own frames otherwise)
   g.fillStyle = T.panel2; g.fillRect(0, 0, W, RULER_H);
   g.fillStyle = T.line; g.fillRect(0, RULER_H - 1, W, 1); g.fillRect(0, 30, W, 1);
   g.textBaseline = 'middle';
   // Seconds.
   const secStep = [1, 2, 5, 10, 30, 60, 120].find((s) => s * fps * geo.ppf >= 46) || 300;
   g.font = `600 11px ${T.font}`; g.textAlign = 'left';
-  for (let s = 0; s * fps < geo.duration + 1; s += secStep) {
-    const x = geo.cx(s * fps);
+  for (let s = 0; s * fps < geo.span + 1; s += secStep) {
+    const x = geo.xs(s * fps) + geo.ppf / 2;
     if (x < -50 || x > W + 10) continue;
     g.fillStyle = T.muted; g.globalAlpha = 0.6; g.fillRect(Math.round(x), 2, 1, 12); g.globalAlpha = 1;
     g.fillStyle = T.text; g.fillText(`${s}s`, x + 4, 8);
@@ -231,7 +238,7 @@ function drawRuler(g, S, T) {
   for (let f = f0; f <= f1; f++) {
     const major = f % labelStep === 0;
     if (!major && geo.ppf < 4) continue;
-    const x = Math.round(geo.cx(f)) + 0.5;
+    const x = Math.round(geo.xs(f) + geo.ppf / 2) + 0.5;
     g.globalAlpha = major ? 0.7 : 0.35; g.fillStyle = T.muted;
     g.fillRect(x - 0.5, major ? 22 : 26, 1, major ? 8 : 4);
     g.globalAlpha = 1;
@@ -241,7 +248,7 @@ function drawRuler(g, S, T) {
   drawNotes(g, S, T);
   // Playhead flag.
   const px = geo.cx(S.frame);
-  const label = `f${S.frame}`;
+  const label = `f${S.frame + geo.origin}`;
   g.font = `700 10px ${T.font}`;
   const tw = g.measureText(label).width + 12;
   g.fillStyle = T.accent;

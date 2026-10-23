@@ -109,7 +109,54 @@ environment or staging camera of its own.
   camera keys to the linked camera, the rest to the shot; `sync_layers` gives every other shot of the scene a cel layer
   for each new cast member and drops layers of removed members.
 - `set_cuts` makes one shot per cut (reusing a shot with the same camera and start), and the project's shot order follows
-  the cuts. Editing the action from any shot of a scene edits it for all of them.
+  the cuts. Editing the action from any shot of a scene edits it for all of them. The cuts must be inside the scene and
+  must not overlap (they are put in order of time; gaps, frames no shot shows, are allowed). A shot's drawings were made
+  for those exact scene frames, so **a shot is tied to its camera and its first frame**: a cut that starts elsewhere is a
+  new shot (with a cel layer per cast member) and the old one is kept, with its drawings, but leaves the project's order;
+  a cut with its camera and start brings it back. The answer lists `created` (new shot ids) and `aside` (shots of the
+  scene no cut uses, each with its count of approved drawings), and `GET /api/scenes/{id}` (`scenes.view`) names the shot
+  behind every cut (`cuts[].shot_id`) and lists the scene's `shots` in the order of the edit. A cut's shot is as long as
+  its cut: `update_shot` refuses another `duration` for it (the cut list is the edit; move the cut point instead).
+- A camera is `add_camera` (a name that no other camera has: "Camera A", "Camera B"... by default; placed at `pos`/`target`
+  it is one key at scene frame 0, so it films from there all scene long; else a copy of another's keys or a default view),
+  `update_camera` (rename), `set_scene_camera_key` (scene frames; `look_at`/`follow` as for a shot's staging camera) and
+  `delete_scene_camera_key` (it keeps one). A shot's own staging-camera edits go through its linked camera, as before.
+- The person's edits of cameras and cuts, and "make this a scene", need a reason like every edit of a shot's content, are
+  recorded as actions and reach the director with it (`awareness` names the scene); an agent's own need none.
+- **Production focus** (`project.focus_shot_id`, `POST /api/projects/{id}/focus`, only the person): the image queue only
+  runs jobs of that shot; library jobs (no `shot_id`) always run, running jobs finish, and the other shots' jobs wait where
+  they are. The focus is lifted when its shot is deleted or cut away from the edit (a queue waiting on a shot nobody can
+  see would never run), and the director is told when it changes. The top bar's queue summary says how many waiting drawings
+  of the project's other shots it holds back, so a queue that looks idle explains itself.
+
+**In the interface** the scene is `ctx.state.scene` (`GET /api/scenes/{id}` of the open shot's scene, kept current by the
+`scene.*` events), `selection.cameraId` is the camera being worked on (null: the open shot's own), and `scene-cams.js` holds
+what decides things, with no DOM: the camera live at a scene frame (the cut list), the keys of any camera in the open shot's
+frames (shifted by `-start`; the shot's own camera is read from the shot, whose `camera3d` is always the freshest copy), and
+every edit a cut list can take (split, move a cut point, another camera for a cut, join, take a cut point away: they return the
+list to send or a sentence saying why not). Frames stay the open shot's own everywhere in the interface; a **scene frame** is
+`start + frame` and is what the timeline's ruler and the Cuts row count in.
+- *Rig & staging* draws every camera of the scene (`viewport-camera.js` `shotCameras(shot, scene, {frame, selected})`) in the
+  colour its place in the scene gives it (`--cam-0`… `--cam-7`, the same on the timeline): the live camera at full strength with
+  a stronger wash on the floor it covers, the others dimmed, the picked one with a band under its lines; their paths cover the
+  whole scene, keys labelled by scene frame. Clicking a camera picks it (clicking the picked one looks through it); Look
+  through, Set camera from view, the lens and roll sliders, track/chase and the quick framings all act on the picked camera:
+  the shot's own through `PUT /api/shots/{id}/camera3d/keys`, another through `PUT /api/scenes/{id}/cameras/{cid}/keys` at
+  scene frame `start + f` (`viewport-actions.js`). **+ Camera** places a camera at the editor view (or, looking through one, where
+  that camera is) with a name prompt; on a shot that is not in a scene it first asks to make it one.
+- *Timeline*: `Geo` takes `origin` (the scene frame of the shot's frame 0) and `total` (the scene's length), so this shot's rows
+  sit where the shot is in the scene, the other shots' stretches are dimmed, and the playhead can cross into them (the shot
+  that holds the frame opens). The **Cuts** row (`timeline-cuts.js`) draws each cut as a stretch in its camera's colour (solid for
+  the one under the playhead), with the cut points as grips: dragging one moves it (one request on release; Esc cancels), a click
+  on a cut opens the menu of cameras for it, **Cut here** asks which camera takes over at the playhead, the camera row shows the
+  keys of the camera being worked on. Every write goes through the routes above, so the reason prompt (HTTP 428) applies, and what
+  it did to the shots is said in a toast (`scene-cams.js` `reportCuts`).
+- **Play scene** (`scene-play.js`): loads every shot of the scene once, then the playback clock asks the player for the next
+  frame; crossing a cut switches the open shot (and, with it, the composite and the cut's camera badge) and keeps the view,
+  selection and zoom; the live camera is the one the cut list names at the scene frame. Gaps in the edit are skipped, the end
+  of the scene loops or stops with the timeline's Loop button.
+- The top bar's **focus chip** (`focus.js`) says *Drawing now: <shot>* or *All shots*; its menu sets the focus (with what the queue
+  holds for each shot) or lifts it, and says in plain words that only that shot's drawings are made while library sheets still run.
 
 ## Workspaces and floor plans (`model.WORKSPACES`, `plans.py`)
 Each kind of thing is made in its workspace (character, outfit, accessory, prop, environment, style). Items record

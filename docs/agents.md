@@ -124,6 +124,11 @@ drawn motion, "always `render_guide` before drawing", "references must be approv
 | Notes | `notes_list`, `note_add`, `note_reply`, `note_resolve` |
 | Seeing, output | `shot_qa`, `render_guide`, `render_frame`, `view_image` (PNG as MCP image content, at most 1024 px wide), `export_shot` |
 
+Scenes: `scene_get` returns the scene with the shot behind every cut (`cuts[].shot_id`) and the shots kept aside; `scene_cuts`
+answers with `created` (new shots) and `aside` (shots no cut uses now, with their drawing counts). Frames of a scene's cameras
+and cuts are scene frames. The person edits cameras and cuts in the interface too (their changes reach you with their
+reasons at the start of your next turn); only they choose the shot in production, which limits the image queue to that shot.
+
 List results are digests (jobs and assets without prompts or history) and failures come back as `isError` results with the
 studio's own message. Agents cannot delete library items or shots or change settings; the review policy decides whether an
 agent may approve an image or a take (`review_queue` shows `you_may_approve`); when it may not, the agent leaves a note

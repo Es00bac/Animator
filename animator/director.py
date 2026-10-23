@@ -272,7 +272,7 @@ class DirectorManager:
     def context_line(self, d: dict, ctx: dict | None) -> str:
         ctx = ctx or {}
         sel, bits = ctx.get("selection") or {}, []
-        for label, coll, key in (("project", "projects", "project_id"), ("shot", "shots", "shot_id")):
+        for label, coll, key in (("project", "projects", "project_id"), ("shot", "shots", "shot_id"), ("scene", "scenes", "scene_id")):
             ident = ctx.get(key) or d.get(key)
             if ident:
                 doc = self.store.get(coll, ident)
@@ -281,7 +281,8 @@ class DirectorManager:
             bits.append(f"frame {ctx['frame']}")
         picked = [f"{label} {sel.get(camel) or sel.get(snake)}" for label, camel, snake in
                   (("asset", "assetId", "asset_id"), ("cast member", "castId", "cast_id"), ("layer", "layerId", "layer_id"),
-                   ("job", "jobId", "job_id"), ("note", "noteId", "note_id")) if sel.get(camel) or sel.get(snake)]
+                   ("job", "jobId", "job_id"), ("note", "noteId", "note_id"),
+                   ("scene camera", "cameraId", "camera_id")) if sel.get(camel) or sel.get(snake)]
         if picked:
             bits.append("selected " + ", ".join(picked))
         return "[Studio context: " + ("; ".join(bits) or "nothing open") + "]"
@@ -296,7 +297,8 @@ class DirectorManager:
         lines = []
         for a in self.studio.recent_actions(since, project, limit=40):
             shot = self.store.get("shots", a.get("shot_id") or "")
-            where = f'"{shot["name"]}"' if shot else (a.get("shot_id") or "")
+            scene = self.store.get("scenes", a.get("scene_id") or "")
+            where = f'"{shot["name"]}"' if shot else f'scene "{scene["name"]}"' if scene else (a.get("shot_id") or "")
             lines.append(f"- {where}: {a['message']}" + (f" — why: {a['why']}" if a.get("why") else ""))
         out = []
         if lines:

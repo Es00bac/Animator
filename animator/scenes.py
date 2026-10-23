@@ -18,6 +18,23 @@ from .store import new_id
 SCENE_FIELDS = ("cast", "objects", "lights", "environment_id", "audio")
 
 
+def camera_name(scene: dict, wanted: str = "") -> str:
+    """A name for a new camera: the wanted one (which no other camera of the scene may have), else the first free
+    "Camera A", "Camera B"..."""
+    taken = {c["name"].strip().lower() for c in scene.get("cameras") or []}
+    wanted = " ".join((wanted or "").split())
+    if wanted:
+        if wanted.lower() in taken:
+            raise ValueError(f"this scene already has a camera called {wanted!r}")
+        return wanted
+    n = 0
+    while True:
+        name = f"Camera {chr(ord('A') + n) if n < 26 else n + 1}"
+        if name.lower() not in taken:
+            return name
+        n += 1
+
+
 def new_scene(project: dict, name: str, duration: int) -> dict:
     cam = {"id": new_id("cam"), "name": "Camera A",
            "keys": [{"f": 0, "pos": [0, 1.4, 6.0], "target": [0, 1.0, 0], "fov": 35, "ease": "ease_in_out"}]}
@@ -151,3 +168,55 @@ def sync_layers(store, scene: dict, skip: str | None = None):
 
 def shots_of(store, scene_id: str) -> list:
     return [s for s in store.list("shots") if (link(s) or {}).get("id") == scene_id]
+
+
+def normalize_cuts(cuts: list, scene: dict) -> list:
+    """The scene's edit as stored: [{camera_id, start, end}] in order of time, each inside the scene, none overlapping.
+    Raises ValueError (with a sentence for the person) when it is not a usable edit."""
+    cams = {c["id"] for c in scene.get("cameras") or []}
+    out = []
+    for c in cuts or []:
+        a, b = int(c["start"]), int(c["end"])
+        if c["camera_id"] not in cams:
+            raise ValueError(f"no camera {c['camera_id']} in this scene")
+        if not 0 <= a < b <= scene["duration"]:
+            raise ValueError(f"a cut must lie within the scene's 0..{scene['duration']} frames")
+        out.append({"camera_id": c["camera_id"], "start": a, "end": b})
+    if not out:
+        raise ValueError("a scene needs at least one cut")
+    out.sort(key=lambda c: c["start"])
+    for p, q in zip(out, out[1:]):
+        if q["start"] < p["end"]:
+            raise ValueError(f"cuts overlap: frames {q['start']}-{p['end']} are in two cuts")
+    return out
+
+
+def match_shots(shots: list, cuts: list) -> list:
+    """The shot behind each cut, or None when the cut has none yet: a shot of the scene with the cut's camera and start
+    (each shot serves one cut). A shot's drawings were made for those exact scene frames, so nothing else matches."""
+    used, out = set(), []
+    for c in cuts:
+        sh = next((x for x in shots if x["id"] not in used and x["scene"]["camera_id"] == c["camera_id"]
+                   and int(x["scene"]["start"]) == int(c["start"])), None)
+        if sh:
+            used.add(sh["id"])
+        out.append(sh)
+    return out
+
+
+def view(store, scene: dict) -> dict:
+    """The scene as the interface and agents read it: every cut says which shot it is (`shot_id`), `shots` lists the
+    scene's shots in the order of the edit, and `aside` the ones no cut uses now (kept, with their drawings, in case a
+    cut returns to them)."""
+    shots = shots_of(store, scene["id"])
+    hit = match_shots(shots, scene.get("cuts") or [])
+    cuts = [{**c, "shot_id": sh["id"] if sh else None} for c, sh in zip(scene.get("cuts") or [], hit)]
+    used = {sh["id"] for sh in hit if sh}
+
+    def brief(x):
+        return {"id": x["id"], "name": x["name"], "camera_id": x["scene"]["camera_id"],
+                "start": int(x["scene"]["start"]), "duration": x["duration"]}
+
+    return {**scene, "cuts": cuts, "shots": [brief(sh) for sh in hit if sh],
+            "aside": [{**brief(x), "drawings": sum(1 for d in store.list("drawings", shot_id=x["id"]) if d.get("blob"))}
+                      for x in shots if x["id"] not in used]}
