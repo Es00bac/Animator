@@ -338,6 +338,10 @@ class DirectorManager:
             out.append("[The person's own changes since your last message (build on them; never undo them without "
                        "asking):\n" + "\n".join(lines) + "]")
         shot_id = ctx.get("shot_id") or d.get("shot_id")
+        if shot_id and self.store.get("shots", shot_id):
+            pv = self.studio.previs_state(shot_id)
+            if not pv["ok"]:   # the shot in view cannot be drawn yet: say so before the director queues anything
+                out.append(f"[Previs: {pv['text']}]")
         if shot_id:
             notes = [n for n in self.store.list("notes", shot_id=shot_id) if n.get("status") == "open"]
             if notes:

@@ -3,6 +3,7 @@ import { api, listen, onReason, askReason, currentReason } from './api.js';
 import { el, toast, modal, form } from './ui.js';
 import { initScene } from './scene-edit.js';
 import { mountFocus } from './focus.js';
+import { queueParts } from './previs.js';
 
 const ctx = {
   api,
@@ -189,6 +190,9 @@ function onEvent(ev) {
     if (ev.data.cue_id) schedule('audio'); else schedule('frames');
     if (ctx.state.shot?.scene) schedule('scene');
   }
+  // Another cut of the open shot's scene was edited: the action is the scene's, shared by every cut, so what this shot is staged as (and so
+  // whether its previs is still the approved one) may have changed too.
+  if (t === 'shot.updated' && ev.data.shot_id !== shotId && ctx.state.shot?.scene && (ctx.state.scene?.shots || []).some((x) => x.id === ev.data.shot_id)) { schedule('shot'); schedule('frames'); }
   if (t.startsWith('drawings.') && ev.data.shot_id === shotId) { schedule('drawings'); schedule('frames'); }
   // A scene's cameras and cuts changed: the cuts reshape the project's shots, a camera's keys are the keys of the shots cut from it.
   if (t.startsWith('scene.')) {
@@ -201,6 +205,7 @@ function onEvent(ev) {
   if (t.startsWith('project.') || t.startsWith('shot.created') || t.startsWith('shot.deleted')) { schedule('overview'); renderProjects(); }
   if (t.startsWith('note.')) { schedule('notes'); schedule('overview'); }
   if (t.startsWith('agent.') || t.startsWith('director.') || t === 'settings.updated') schedule('overview');
+  if (t === 'settings.updated' && ev.data.changes && 'require_previs' in ev.data.changes) { schedule('shot'); schedule('project'); schedule('frames'); }   // turning the previs gate on or off changes every shot's banner and the held frames
 }
 
 // Top bar ---------------------------------------------------------------------------------------
@@ -226,20 +231,20 @@ function renderQueue() {
   const o = ctx.state.overview;
   if (!o) return;
   const j = o.jobs || {};
-  // Takes of sound are jobs too and the counts include them: say "recording" for those and keep "drawing" for pictures.
+  // Takes of sound are jobs too and the counts include them: say "recording" for those and keep "drawing" for pictures;
+  // drawings the previs holds back are counted on their own ("3 waiting for previs approval").
   const recording = (ctx.state.jobs || []).filter((x) => x.type === 'audio' && x.status === 'running').length;
   const drawing = Math.max(0, (j.running || 0) - recording);
-  const parts = [];
-  if (drawing) parts.push(`${drawing} drawing`);
-  if (recording) parts.push(`${recording} recording`);
-  if (j.queued) parts.push(`${j.queued} queued`);
-  if (j.waiting) parts.push(`${j.waiting} waiting`);
-  if (j.review) parts.push(`${j.review} to review`);
-  if (j.failed) parts.push(`${j.failed} failed`);
+  const parts = queueParts({ ...j, running: drawing }, o.previs);
+  if (recording) parts.splice(drawing ? 1 : 0, 0, `${recording} recording`);
+  const onHold = o.previs?.required ? Math.min(o.previs.held || 0, j.waiting || 0) : 0;
   // With a shot in production, the drawings of this project's other shots wait for their turn: say so, or the queue looks stuck.
   const p = ctx.state.project, focus = p?.focus_shot_id, mine = new Set(p?.shots || []);
   const held = focus ? (ctx.state.jobs || []).filter((x) => x.shot_id && x.shot_id !== focus && mine.has(x.shot_id) && (x.status === 'queued' || x.status === 'waiting')).length : 0;
-  $('#queue-status').title = held ? 'Some of these drawings belong to other shots. Only the shot in production is drawn (the chip in the top bar); they start when you pick their shot or choose All shots.' : '';
+  $('#queue-status').title = [
+    onHold ? `${onHold} waiting drawing${onHold === 1 ? ' is' : 's are'} on hold until you approve the previs of ${onHold === 1 ? 'its' : 'their'} shot: open the shot, watch its animatic and press Approve (the banner above the timeline).` : '',
+    held ? 'Some of these drawings belong to other shots. Only the shot in production is drawn (the chip in the top bar); they start when you pick their shot or choose All shots.' : '',
+  ].filter(Boolean).join(' ');
   $('#queue-status').textContent = (parts.join(' · ') || 'Queue idle') + (held ? ` (${held} held for other shots)` : '');
   $('#queue-toggle').textContent = o.settings.queue_paused ? 'Resume queue' : 'Pause queue';
   $('#queue-toggle').classList.toggle('warn', !!o.settings.queue_paused);
@@ -352,7 +357,7 @@ async function boot() {
   const at = parseInt(hash.get('f'), 10);
   if (owner && Number.isFinite(at) && ctx.state.shot?.id === linked) ctx.setFrame(at);
   if (hash.get('job')) ctx.showModelSees(hash.get('job'));   // #job=job_… opens "What the model sees" for that job
-  if (hash.has('settings')) setTimeout(() => $('#settings-open').click(), 500);   // dev hook for screenshots: #settings opens the dialog
+  if (hash.has('settings')) import('./settings.js').then((m) => m.open(ctx)).catch((e) => toast(e.message, 'error'));   // dev hook for screenshots: #settings opens the Settings dialog
   listen(onEvent);
   // Playback clock shared by all modules.
   // Frames fall on a fixed beat (lastT advances by one frame length), not on the display's refresh ticks: restarting the

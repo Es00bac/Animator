@@ -57,6 +57,7 @@ export async function open(ctx) {
   const size = select(SIZES, (s.gen_size || [1536, 1024]).join('x'));
   const credName = el('input', { value: s.credits_name || '', placeholder: 'e.g. Jarrod C', maxlength: 120 });
   const credRoles = el('input', { value: (s.credits_roles || []).join(', '), placeholder: 'e.g. Director, Writer, Animator' });
+  const previs = el('input', { type: 'checkbox', checked: s.require_previs !== false });
   const cmds = { codex_command: el('input', { value: s.codex_command || '' }), claude_command: el('input', { value: s.claude_command || '' }) };
 
   const body = el('div', { class: 'form set-form' },
@@ -76,6 +77,9 @@ export async function open(ctx) {
     field('Monthly allowance (characters)', sound.month, 'The most ElevenLabs credit this studio may spend on sound in a month; 0 means no limit. A spoken line costs one character per letter, an effect about 20 a second and music about 40 a second. A take that would go over is refused with a message.'),
     field('Voice model', sound.model, 'The ElevenLabs model that speaks dialogue. A character’s voice can name its own. Delivery tags such as [whispers] work only with Eleven v3.'),
     spent,
+    el('h3', {}, 'Before anything is drawn'),
+    el('label', { class: 'field check' }, previs, el('span', {}, 'Ask me to approve the 3D animatic (the previs) first'),
+      el('small', {}, 'On: nothing is drawn for a shot until you have watched its animatic (the mannequins acting on the set, seen through the camera) and pressed Approve. The poses, set, cameras, lights and length are approved together; if any of them changes afterwards, you are asked again. Drawings already queued or being drawn carry on; library sheets and sound are never held. Off: drawings start as soon as they are ready.')),
     el('h3', {}, 'Who approves what'),
     ...Object.keys(CLASS_LABEL).map((k) => field(CLASS_LABEL[k], policy[k], CLASS_HINT[k])),
     el('h3', {}, 'Credits'),
@@ -92,7 +96,7 @@ export async function open(ctx) {
     if (!(aw >= 0 && aw <= 8)) { ctx.toast('Recordings at once: choose 0 to 8', 'warn'); return undefined; }
     if (!(am >= 0)) { ctx.toast('Monthly allowance: a number of characters, or 0 for no limit', 'warn'); return undefined; }
     const next = { codex_model: model.value.trim(), codex_effort: effort.value, image_workers: w, director_backend: backend.value, director_model: dmodel.value.trim(),
-      max_directors: d, review_policy: Object.fromEntries(Object.keys(policy).map((k) => [k, policy[k].value])), gen_size: size.value.split('x').map(Number),
+      max_directors: d, require_previs: previs.checked, review_policy: Object.fromEntries(Object.keys(policy).map((k) => [k, policy[k].value])), gen_size: size.value.split('x').map(Number),
       audio_enabled: sound.on.checked, audio_workers: aw, elevenlabs_month_chars: am, tts_model: sound.model.value,
       codex_command: cmds.codex_command.value.trim() || s.codex_command, claude_command: cmds.claude_command.value.trim() || s.claude_command,
       credits_name: credName.value.trim(), credits_roles: credRoles.value.split(',').map((r) => r.trim()).filter(Boolean) };

@@ -33,6 +33,7 @@ sends `{name, args}` to `web/js/desktop.js`, which presses the interface's own b
 | **Job** | A frozen generation request: prompt + numbered images (references, pose guide, endpoints). Status: waiting → queued → running → review → approved / rejected / failed / cancelled. A job of type `audio` is a *take* of a sound cue. |
 | **Cue** | One sound written as text on a shot's (or scene's) timeline: `dialog`, `sfx`, `music` or `ambience`; made into audio by takes ("Audio"). |
 | **Voice** | `asset.voice` of a character: an ElevenLabs voice with its settings; composites and variants speak with their parent's. |
+| **Previs** | The staged, animated 3D animatic of a shot (its cast's pose keys, layout blocks, staging camera, lights and length) as the person last approved it: `previs` `{approved_at, by, signature, parts}` on the shot, or on its scene for a shot linked to one. While the setting `require_previs` is on (it is by default), no drawing of a shot is promoted or started until its previs is approved and current ("Previs" below). |
 | **Note** | A review annotation pinned to a shot, frame (or range, `frame`…`frame_end`, with the `primary` frame it is mainly about), layer and optional point; verdict good / fix / idea / question; for a range an `intent` (conform / replace / add / retime / other); replies; open/resolved. |
 | **Script** | The project's screenplay: Fountain text with a version, parsed into elements (scene headings, action, character cues, parentheticals, dialogue, transitions). Anything made from a line carries `source = {project_id, element_id, text}` and is stale when the line changes ("Script"). |
 
@@ -44,7 +45,8 @@ sends `{name, args}` to `web/js/desktop.js`, which presses the interface's own b
    itself a reference.
 2. **Stage.** Place layout blocks, the staging camera and cast. The director poses the
    mannequin at key frames (presets, walk/run generator, per-joint rotations) and renders
-   the guide to check it from the camera.
+   the guide to check it from the camera. The person then watches the shot's animatic and approves it (the **previs**,
+   below): nothing is drawn before that, and a later change to the staging asks again.
 3. **Keys.** For each cel layer, draw key drawings at the extremes. A drawing is never a whole
    frame: it is a cut-out of one character on its own canvas, fitted around the mannequin (tall for
    a standing figure, wide for a lying one) so the character gets the full resolution of the
@@ -158,6 +160,60 @@ list to send or a sentence saying why not). Frames stay the open shot's own ever
   of the scene loops or stops with the timeline's Loop button.
 - The top bar's **focus chip** (`focus.js`) says *Drawing now: <shot>* or *All shots*; its menu sets the focus (with what the queue
   holds for each shot) or lifts it, and says in plain words that only that shot's drawings are made while library sheets still run.
+
+## Previs: nothing is drawn until the person approves the animatic (`previs.py`, `studio_previs.py`)
+A shot is staged and animated completely in 3D first (the cast's pose keys, layout blocks, staging camera, lights) and plays as an
+animatic (the Composite tab in Animatic mode: mannequins acting on the set, seen through the shot's camera). Nothing is drawn for it
+until the person has watched that and approved it.
+- **The approval** is `previs = {approved_at, by, signature, parts}` on the shot. For a shot linked to a scene it is on the scene,
+  `{approved_at, by, signature, shots: {shot_id: {signature, parts}}}`: one approval covers every cut of the scene as it stands then (the
+  shots of its edit and the one it was made from). A cut added afterwards has no entry (`new_cut`: it needs the person's approval too), and
+  `scene_from_shot` moves an existing approval to the new scene when the staging did not change (only where it lives did).
+- **The signature** is `previs.fingerprint(shot document, scene document)`: a hash of what the drawings depend on, kept in five parts that are
+  hashed on their own so a stale approval can say what changed. `poses`: each cast member's id, pose keys, body and markers (not its name, its layer
+  or the library item that plays it, because staging is approved first and the character is recast as its composite before drawing); `set`:
+  the layout blocks (not their names); `lights`; `cameras`: the staging camera's keys (a linked shot: its linked camera's);
+  `frames`: length, frame rate, size and where the shot starts in its scene. Numbers are rounded to 4 decimals first (5 and 5.0 are the same
+  staging) and cast and blocks are ordered by id. Not covered: the action text, layers, the 2D camera move, transitions, sound and the
+  environment, none of which moves the staged animation the person watched. It reads the stored documents without copying them (a heavy
+  shot is hundreds of pose keys): a linked shot's action is read in the scene's own frames, where `scenes.resolve` would shift it by the
+  shot's start, and the start is part of `frames`, so the two say the same thing (`tests/test_previs.py` keeps them in step). The hash is
+  what the person's approval is, so changing what it covers or how it is made asks every approval again.
+- **Kept answers.** Working out where a shot stands takes tens of milliseconds on a heavy shot (about 55 ms for two characters running ten
+  seconds), and every job made, every pass of the engine and every refresh of the interface asks, so `Studio._previs_summary(shot_id)` keeps the
+  answer under the revisions of the shot and of its scene (`Store.rev(collection, id)`: how many times this process has written or deleted the
+  document, bumped by every `put` and `delete`; the `updated` timestamps are too coarse to tell two quick writes apart). A revision is read
+  before the document, so a write in between can only make a kept answer newer than its key, never older, and it is worked out again exactly
+  when the shot or its scene was written, never from a clock. Queuing 119 in-betweens of such a shot with the gate on took 20 s before this
+  and 0.16 s after.
+- **State** (`Studio.previs_state(shot_id)`): `required` (the setting), `status` (`none` | `approved` | `changed`), `ok` (drawings of the shot may
+  start: not required, or approved and current), `approved_at`, `by`, `changed` (the parts that differ from what was approved, in the order
+  poses, set, lights, cameras, frames), `signature` (of the staging now), `scope` (`shot` | `scene`, with `scene_id` and `cuts`), `new_cut`,
+  `held` (drawings waiting for it) and `text` (all of it in plain words, for the director to relay). It travels as `previs_state` in
+  `GET /api/shots/{id}`, every `shot_docs` entry of `GET /api/projects/{id}` and `GET /api/shots/{id}/summary` (the MCP `shot_get`), and as
+  `previs` in `GET /api/state` (`{required, held, shots: {shot_id: n}}`, for the queue summary).
+- **The gate.** Setting `require_previs` (default true, person only). `previs.GATED` job types (`key`, `inbetween`, `background` (plates too),
+  `prop`) of a shot are not promoted (frozen) by the engine while the shot's previs is not `approved`; a job that was already frozen (queued) or
+  is running is left alone, whatever happens to the approval afterwards, and goes on to be drawn. Reference sheets (no shot) and takes of sound
+  are never held. A retry or a redraw puts a job back in `waiting`, so it waits too. The check is `Studio.previs_gate()` (one lookup per shot per
+  pass, from the kept answers), applied after the production focus in `JobEngine._tick`. A held job is in `waiting` as ever; its first event and the `job.created` message
+  say so, `frame_states` shows `previs` instead of `waiting` for its frame, `job_inputs.waiting_on` lists "the shot's previs" first (so the
+  panel says what it waits for), and `GET /api/state` counts it in `previs.held`.
+- **Only the person decides.** `POST /api/shots/{id}/previs` `{signature?}` approves, `DELETE` takes it back; both are refused for an agent
+  (403, "Only the person can approve a shot's previs ... ask them to watch it (Play) and press Approve"), `GET` is open to agents. `signature` is the
+  staging the person was shown: if the director changed it meanwhile nothing is approved (400, "watch the animatic again"). `require_previs` is
+  changed with the other person-only settings; `previs` cannot be written through `update_shot`, `update_scene` or any other route. No reason
+  (`X-Animator-Why`) is needed, like the production focus; both are recorded as actions (the director reads "Approved the previs of ..." at the
+  start of its next turn, and its context also says when the shot in view is held) and published as `shot.updated` (a scene: `scene.updated`) with
+  `previs: "approved" | "revoked"`. Previews of the watch page ignore the record (`preview.Previews.signature`).
+- **In the interface** (`web/js/previs.js`): the **previs banner** at the top of the Shot tab (full words) and as one line above the timeline's
+  transport. Not approved: "Watch the animatic, then approve it to start drawing", how many drawings wait, **Play animatic** (the Composite tab in
+  Animatic mode from frame 0; for a scene, Play scene through its cuts) and **Approve previs** (a scene: "Approve all N cuts"); if this staging was not
+  played in this session Approve asks first, and it always sends the signature it showed. Approved: "Previs approved <time>", Watch again and Take back.
+  Changed: "Previs changed since you approved it" with what changed (cameras, poses, set, lights, length or size) and Approve again. With the setting off the
+  Shot tab says so and the timeline line is hidden. The frame strip has the state **Waiting for previs** (dashed amber cell, in the legend and the cell's
+  tooltip), the top bar says "N waiting for previs approval", the focus menu marks shots whose previs is not approved, the "queued" toasts say a drawing
+  waits, and Settings has the toggle with its explanation.
 
 ## Workspaces and floor plans (`model.WORKSPACES`, `plans.py`)
 Each kind of thing is made in its workspace (character, outfit, accessory, prop, environment, style). Items record

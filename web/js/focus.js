@@ -57,7 +57,7 @@ export function mountFocus(ctx, chip) {
       items.push({ label: `Draw only this shot (“${open.name}”)`, hint: queueWords(ctx.state.jobs, open.id) || 'nothing queued for it yet', run: () => set(open.id, open.name) });
     }
     items.push({ label: `All shots${f ? '' : '  ✓'}`, hint: 'no limit: every shot’s drawings are made as the queue allows', run: () => set(null) }, { sep: true });
-    shots.forEach((s, i) => items.push({ label: `${i + 1}. ${s.name}${s.id === f ? '  ✓' : ''}`, hint: queueWords(ctx.state.jobs, s.id) || 'nothing queued', run: () => set(s.id, s.name) }));
+    shots.forEach((s, i) => items.push({ label: `${i + 1}. ${s.name}${s.id === f ? '  ✓' : ''}`, hint: [queueWords(ctx.state.jobs, s.id) || 'nothing queued', s.previs_state && !s.previs_state.ok ? 'previs not approved' : ''].filter(Boolean).join(' · '), run: () => set(s.id, s.name) }));
     if (!shots.length) items.push({ note: 'This project has no shots yet.' });
     showMenu(items, r.left, r.bottom + 4, 'Production focus');
   });

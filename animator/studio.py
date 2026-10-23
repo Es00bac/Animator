@@ -11,13 +11,14 @@ import threading
 import numpy as np
 from PIL import Image
 
-from . import audio, fonts, lights, model, prompts, rig, scenes, timing, titles
+from . import audio, fonts, lights, model, previs, prompts, rig, scenes, timing, titles
 from .config import DEFAULT_SETTINGS
 from .errors import Forbidden, NeedsReason, NotFound, StudioError  # noqa: F401 - re-exported for the rest of the studio
 from .events import EventBus
 from .store import Store, new_id, now
 from .studio_audio import AudioMixin
 from .studio_script import ScriptMixin
+from .studio_previs import PrevisMixin
 
 
 # What a note on a range of frames asks for.
@@ -30,7 +31,7 @@ NOTE_INTENTS = ("conform", "replace", "add", "retime", "other")
 MAX_IMAGES = 16
 
 
-class Studio(AudioMixin, ScriptMixin):
+class Studio(AudioMixin, ScriptMixin, PrevisMixin):
     def __init__(self, store: Store, bus: EventBus):
         self.store = store
         self.bus = bus
@@ -64,6 +65,12 @@ class Studio(AudioMixin, ScriptMixin):
                                            "elevenlabs_month_chars", "tts_model", "sfx_model", "music_model",
                                            "audio_format"}:
             raise Forbidden("Only the person running the studio can change limits, models and review policy.")
+        if "require_previs" in changes:
+            if by != "user":
+                raise Forbidden("Only the person can switch the previs approval on or off: it is their gate before anything is "
+                                "drawn. Ask them.")
+            if not isinstance(changes["require_previs"], bool):
+                raise StudioError("require_previs is true or false")
         self._check_audio_settings(changes)
         if by != "user" and set(changes) & {"credits_name", "credits_roles"}:
             raise Forbidden("Only the person can say how they are credited: it is their name.")
@@ -247,7 +254,14 @@ class Studio(AudioMixin, ScriptMixin):
             shot["scene"] = {"id": sc["id"], "camera_id": cam["id"], "start": 0}
             for k in ("cast", "objects", "lights", "environment_id", "camera3d", "audio"):
                 shot.pop(k, None)
+            approved = shot.pop("previs", None)
             self.store.put("shots", shot)
+            if approved:   # the staging did not change, only where it lives: the person's approval moves to the scene with it
+                fp = previs.fingerprint(shot, sc)
+                if fp["signature"] == approved.get("signature"):
+                    sc["previs"] = {"approved_at": approved["approved_at"], "by": approved["by"], "signature": fp["signature"],
+                                    "shots": {shot["id"]: fp}}
+                    self.store.put("scenes", sc)
         self.bus.publish("scene.created", f"“{shot['name']}” is now a scene with one camera", by, scene_id=sc["id"],
                          shot_id=shot_id, project_id=shot["project_id"], **self._why_data(by))
         self._act(by, f"Made shot “{shot['name']}” a scene: one action, filmed by {cam['name']} so far (more cameras and "
@@ -474,12 +488,14 @@ class Studio(AudioMixin, ScriptMixin):
         """Per cel layer and frame what the frame shows and where its drawing is: "drawn" (an approved drawing made for
         this frame), "held" (an earlier drawing still stands for the rig), "stale" (an earlier drawing held far from
         the rig's pose), "review" / "running" / "queued" / "waiting" / "failed" (a drawing for this frame in that
-        state), "empty" (nothing yet). {layer_id: {"name", "states": [...], "jobs": {frame: job_id}}}."""
+        state), "previs" (a drawing for this frame is waiting for the person to approve the shot's previs), "empty"
+        (nothing yet). {layer_id: {"name", "states": [...], "jobs": {frame: job_id}}}."""
         from . import compose
         shot = self.shot(shot_id)
         out = {}
         jobs = [j for j in self.store.list("jobs", shot_id=shot_id) if j.get("layer_id")
                 and j["status"] in ("review", "running", "queued", "waiting", "failed")]
+        gate = self.previs_gate()   # a waiting drawing the previs holds back shows as "previs", not "waiting"
         cache = {}
         for layer in shot["layers"]:
             if layer["kind"] != "cel":
@@ -496,7 +512,8 @@ class Studio(AudioMixin, ScriptMixin):
             have = set(frames)
             for f in range(int(shot["duration"])):
                 if f in pending:
-                    states.append(pending[f]["status"])
+                    held = pending[f]["status"] == "waiting" and not gate(pending[f])
+                    states.append("previs" if held else pending[f]["status"])
                     ids[f] = pending[f]["id"]
                 elif f in have:
                     states.append("drawn")
@@ -2076,6 +2093,10 @@ class Studio(AudioMixin, ScriptMixin):
                "requested_by": by, "review_class": review_class, "title": title, "worker": None,
                "review": None, "events": []}
         job.update(fields)
+        held = not self.previs_allows(job)   # a drawing of a shot whose previs the person has not approved
+        if held:
+            job["events"].append({"ts": now(), "status": "waiting", "by": "studio",
+                                  "message": f"Waiting for previs approval. {self.previs_hold_text(job)}."})
         self.store.put("jobs", job)
         if job.get("drawing_id"):
             d = self.store.get("drawings", job["drawing_id"])
@@ -2084,8 +2105,8 @@ class Studio(AudioMixin, ScriptMixin):
                 if d["status"] != "approved":
                     d["status"] = "waiting"
                 self.store.put("drawings", d)
-        self.bus.publish("job.created", f"Queued: {title}", by, job_id=job["id"], shot_id=job.get("shot_id"),
-                         job_type=type, cue_id=job.get("cue_id"))
+        self.bus.publish("job.created", f"Queued: {title}" + (" (waiting for previs approval)" if held else ""), by,
+                         job_id=job["id"], shot_id=job.get("shot_id"), job_type=type, cue_id=job.get("cue_id"))
         if self.engine:
             self.engine.wake()
         return job
@@ -2610,6 +2631,8 @@ class Studio(AudioMixin, ScriptMixin):
             return found[-1] if found else None
 
         out = []
+        if not self.previs_allows(job):
+            out.append({"what": "the shot’s previs", "status": "previs", "text": self.previs_hold_text(job)})
         for dep in job.get("deps") or []:
             if "view" in dep:
                 aid, view = dep["view"]
@@ -2824,6 +2847,7 @@ class Studio(AudioMixin, ScriptMixin):
                          for p in self.list_projects()],
             "library": {k: len(self.store.list("assets", kind=k)) for k in model.KINDS},
             "jobs": counts,
+            "previs": self.previs_overview(),
             "open_notes": len(self.store.list("notes", status="open")),
             "agents": self.list_agents(),
             "event_seq": self.bus.seq,
@@ -2852,5 +2876,6 @@ class Studio(AudioMixin, ScriptMixin):
             "camera_keys": [k["f"] for k in shot["camera"]["keys"]],
             "objects": [{"id": o["id"], "name": o["name"], "shape": o["shape"]} for o in shot["objects"]],
             "audio": self.audio_summary(shot),
+            "previs_state": self.previs_state(shot_id),
             "open_notes": len([n for n in self.list_notes(shot_id) if n["status"] == "open"]),
         }

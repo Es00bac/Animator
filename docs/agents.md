@@ -138,8 +138,17 @@ characters and the voices that speak them, music, the tools used) in a shot of t
 does the same in the Shot tab's Titles section, whose "Ask the director" button sends the request in words. Their name and
 roles (`credits_name`, `credits_roles`) are theirs to set: agents can read them and cannot change them.
 
+Previs: nothing is drawn for a shot until the person has watched its 3D animatic and approved it (setting `require_previs`, on by
+default, only the person changes it). Stage and animate the whole shot first (poses, set blocks, the staging camera, lights), check it
+with `render_frame` and `shot_qa`, then tell the person it is ready and ask them to press Play and Approve on the shot's previs banner.
+`shot_get` carries `previs_state` (`status` none / approved / changed, `ok`, what `changed`, how many drawings are `held`, and a `text` in
+plain words to relay). Until it is approved and current the studio holds every drawing of the shot (`draw_key`, `plan_inbetweens`,
+`fill_motion`, `paint_background`, `paint_plates`, `draw_prop`) as waiting for previs approval: the request is accepted but nothing starts,
+so do not queue before the approval. Work already queued or being drawn carries on when the staging changes; library sheets and sound are
+never held. You cannot approve it (the studio answers 403 and says to ask the person); in a scene one approval covers all its cuts.
+
 List results are digests (jobs and assets without prompts or history) and failures come back as `isError` results with the
-studio's own message. Agents cannot delete library items or shots or change settings; the review policy decides whether an
+studio's own message. Agents cannot delete library items or shots, approve a previs or change settings; the review policy decides whether an
 agent may approve an image or a take (`review_queue` shows `you_may_approve`); when it may not, the agent leaves a note
 instead.
 

@@ -137,6 +137,10 @@ def _project_new(s, a, q, b, by):
 def _project(s, a, q, b, by):
     p = s.project(a["id"])
     p["shot_docs"] = [scenes.resolve(s.store, s.store.get("shots", i)) for i in p["shots"]]
+    required = s.previs_required()
+    for doc in p["shot_docs"]:   # the previs the person has decided on, with the shot (docs/design.md "Previs")
+        if doc:
+            doc["previs_state"] = s.previs_state(doc["id"], required=required)
     return p
 
 
@@ -153,7 +157,9 @@ def _shot_new(s, a, q, b, by):
 
 @route("GET", "/api/shots/{id}")
 def _shot(s, a, q, b, by):
-    return s.shot(a["id"])
+    shot = s.shot(a["id"])
+    shot["previs_state"] = s.previs_state(a["id"])   # computed here for the reader: the stored record is `previs`
+    return shot
 
 
 @route("GET", "/api/shots/{id}/summary")
@@ -642,6 +648,22 @@ def _frames(s, a, q, b, by):
 @route("POST", "/api/projects/{id}/focus")
 def _focus(s, a, q, b, by):
     return s.set_focus(a["id"], b.get("shot_id"), by)
+
+
+# The previs gate (docs/design.md "Previs"): reading it is open to agents, deciding is the person's alone.
+@route("GET", "/api/shots/{id}/previs")
+def _previs(s, a, q, b, by):
+    return s.previs_state(a["id"])
+
+
+@route("POST", "/api/shots/{id}/previs")
+def _previs_approve(s, a, q, b, by):
+    return s.approve_previs(a["id"], by, b.get("signature"))
+
+
+@route("DELETE", "/api/shots/{id}/previs")
+def _previs_revoke(s, a, q, b, by):
+    return s.revoke_previs(a["id"], by)
 
 
 @route("GET", "/api/notes")

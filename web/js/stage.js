@@ -326,7 +326,7 @@ export async function mount(container, ctx) {
   ctx.on('tab', ({ area, tab }) => { if (area === 'center' && tab === 'stage') { invalidate(); palette.place(); } });
   palette.onChange(() => { paintToolbar(); invalidate(); });
   onLockChange(() => invalidate());   // a locked layer loses its handles
-  ctx.stage = { comp, state: S, view: V, draw, ro, gizmo, palette, get report() { return lastRep; } };
+  ctx.stage = { comp, state: S, view: V, draw, ro, gizmo, palette, setMode, get report() { return lastRep; } };   // setMode: the previs banner's Play shows the animatic
 
   // Dev hook for screenshots: #final #onion #safe #outline #zoom100 #frame=24 #note=<n> (open the nth pin) #lpfloat (palette floating)
   // #notransform (transform tools off); with the Shot tab's &layer=<n> the nth layer from the top is selected and shows its box.

@@ -15,6 +15,7 @@ export function readTheme(el) {
   const st = {};
   for (const s of SLOT_STATUS) st[s] = v(`--st-${s}`, '#999');
   st.stale = v('--st-stale', '#e8702a');   // a held drawing the rig has moved away from
+  st.previs = v('--st-previs', '#c98a12');   // a drawing on hold until the person approves the shot's previs
   return {
     cams: camColors(v),   // a scene's cameras, one colour each (the same as in the viewport)
     st, text: v('--text', '#1d1d1f'), muted: v('--muted', '#6b6a66'), faint: v('--faint', '#9a9892'), line: v('--line', '#e2e0da'),

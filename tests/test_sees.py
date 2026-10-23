@@ -45,7 +45,7 @@ class InputsCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.s = s = server.build(self.tmp.name, start_engine=False)
-        s.update_settings({"codex_command": FAKE, "queue_paused": True})
+        s.update_settings({"codex_command": FAKE, "queue_paused": True, "require_previs": False})   # the previs gate: tests/test_previs.py
         self.mara = s.create_asset("character", "Mara", "courier with a green scarf")
         for v in VIEWS:
             s.import_view(self.mara["id"], v, png())

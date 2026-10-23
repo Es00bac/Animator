@@ -60,7 +60,14 @@ workspace they came from.
 
 ## Phase 5 — Previs before generation
 - A shot is staged and animated completely in 3D (cast, props, cameras, lights) and plays as a full animatic; nothing
-  is drawn until the person approves the previs.
+  is drawn until the person approves the previs. *Built (docs/design.md "Previs"): the person-owned setting `require_previs` (on by
+  default); an approval of a shot, or of a scene's cuts, that records a fingerprint of the staging (poses, set, lights, cameras,
+  length and size) and reads "changed since you approved it", with what changed, when any of it moves; the engine promotes no key,
+  in-between, background, plate or set-piece cut-out of a shot until its previs is approved and current (work already frozen or
+  running is left alone, reference sheets and sound are never held); the state in `shot_get`, the shot API and the queue summary;
+  the previs banner on the Shot tab and above the timeline (Play, Approve, what changed), "Waiting for previs" in the frame strip's
+  legend, and the toggle in Settings. Still to come: lights shown in the animatic itself, the animatic with its sound, and
+  approving or sending notes on a stretch of the animatic rather than the whole.*
 - **Natural motion tools in the interface:** walk/run with weight shift, pelvis bob and rotation, heel–toe roll, arm
   swing with follow-through, overlapping action on head and markers, jumps with anticipation, squash and landing;
   reach/sit/lean/plant-feet as pose tools (today they exist only as scripts).

@@ -32,13 +32,19 @@ from, so when you change a line it shows what is out of date and what to update.
    shot camera, tells Codex exactly where every limb goes. To film one action from several
    directions, make the shot a **scene**: the action is staged once, each camera films all of it,
    and a cut list says which camera is live when (each cut is a shot with its own drawings).
-3. **Keys, then in-betweens midpoint first.** Key drawings are made at the extremes. Between two
+3. **Previs: you approve the animatic first.** The staged, animated shot plays as a 3D animatic (the mannequins acting on
+   the set, seen through the shot camera). **Nothing is drawn for a shot until you have watched its animatic and approved it**
+   (*Watch the animatic, then approve it to start drawing*: Play and Approve on the shot's previs banner). The approval covers the
+   poses, set, cameras, lights and length; if any of them changes later the banner says what changed and asks again. Only you can
+   approve (the director cannot), drawings already queued or being drawn carry on, and library sheets and sound are never held. It
+   is a setting (**Settings, Before anything is drawn**) and on by default.
+4. **Keys, then in-betweens midpoint first.** Key drawings are made at the extremes. Between two
    approved drawings the studio draws the middle frame first from both ends, plus the
    onion-skinned guide, then splits each half again until the layer's cadence is filled (on ones,
    twos or threes). A drawing never starts before both of its end drawings are approved. Every
    new drawing is then registered to the rig (scaled and placed to match the mannequin's height
    and feet), so the character doesn't pulse in size or slide between frames.
-4. **Layers and cheap motion.** Background, character cels, vector effects and stills each have
+5. **Layers and cheap motion.** Background, character cels, vector effects and stills each have
    their own frame rate, keyframed position/scale/rotation/skew/opacity, blend mode, shake and
    flash effects, and cycles (blinks, walk loops). A 2D camera pans, zooms and rolls over them
    with parallax (multiplane). When the 3D staging camera itself turns (tracking a leap, whip
@@ -47,11 +53,11 @@ from, so when you change a line it shows what is out of date and what to update.
    frame with feathered seams and motion blur. A cel layer can **carry** its held drawings with
    the rig, so drawings on twos still travel, scale and spin smoothly. The director uses these
    before asking for more drawings.
-5. **Review and notes.** New pictures wait in **Review** next to the pictures the model was given
+6. **Review and notes.** New pictures wait in **Review** next to the pictures the model was given
    (references, guide, end frames), with an A/B flip against the pose guide, and a **What the model sees**
    panel that shows all of it, and the words, in plain language. Pin notes on the
    frame (*good*, *fix*, *idea*, *question*); the director reads them and redraws.
-6. **Sound.** Characters get voices (ElevenLabs), and a shot or scene gets dialogue, effects, music
+7. **Sound.** Characters get voices (ElevenLabs), and a shot or scene gets dialogue, effects, music
    and ambience written as text cues. Each cue becomes takes that wait in Review like drawings (you
    listen and approve); a dialogue take's lip sync moves the mannequin's mouth and tells the drawing
    prompts which mouth shape each frame needs.
@@ -73,13 +79,13 @@ from, so when you change a line it shows what is out of date and what to update.
 | Top bar | Workspace switcher (Studio, Script, Characters, Outfits, Accessories, Props, Environments), project and shot, the **production-focus chip** (*Drawing now: <shot>* or *All shots*: pick the one shot the image queue works on; only its drawings are made while library sheets still run and the other shots wait), live agent chips, queue summary, pause/resume, settings |
 | Script workspace | The project's screenplay. Scenes with their breakdown status (not started, partly made, made, needs update), speaking roles and places (left); the script read as a page, where each line carries small tags for what the director made from it (character, voice, place, scene, shot, movement, spoken take, effect, music) and a mark when you changed the line afterwards, or edited as plain Fountain text that saves by itself (centre); a director conversation scoped to the project with the shortcuts *Write the opening scene from my idea*, *Break down this scene* and *Update what changed* (right). `#ws=script&scene=2` in the URL returns to a scene |
 | Design workspaces | Each kind of thing is designed in its own place: its items (left), the open item's description and reference sheet (centre; for characters also **Body & rig** with a live mannequin preview, and **Markers**; for environments the **Floor plan** area), and a director conversation scoped to that workspace and item (right). `#ws=character&asset=…` in the URL returns to one |
-| Library / Shot (left) | Asset cards with sheet progress and lineage; the shot, cast, layer, **titles** and camera inspector. The **Scene** section is the way into scenes: *Make this a scene* (one action, several cameras: stage it once, each shot becomes a stretch of it seen through one camera; nothing is redrawn), then which cut of the scene the shot is and the scene's shots to go between |
+| Library / Shot (left) | Asset cards with sheet progress and lineage; the shot, cast, layer, **titles** and camera inspector, with the **previs banner** on top (*Watch the animatic, then approve it to start drawing*: **Play animatic** and **Approve previs**; once approved, when, and if the staging changed since, what). The **Scene** section is the way into scenes: *Make this a scene* (one action, several cameras: stage it once, each shot becomes a stretch of it seen through one camera; nothing is redrawn), then which cut of the scene the shot is and the scene's shots to go between |
 | Composite (centre) | Live layered playback, animatic/final, onion skin, safe areas, click-to-pin notes; a **layers palette** (thumbnails, visibility, lock, drag to reorder) and **click to select** a layer on the picture, then move, scale, rotate or skew it with handles: letting go keys the change at the playhead |
 | Rig & staging (centre) | The scene in your own Orbit or Fly view (the shot camera is drawn as a camera with its view cone and path), a look through the shot camera, Set camera from view, onion skin, joint and preset editing, layout blocks. In a **scene** every camera is drawn in its own colour, the one the cut list has live at the playhead at full strength and the others dimmed; click a camera to pick it (Look through, Set camera from view, the lens sliders and the timeline's camera row then act on it), **+ Camera** adds one where you are looking, and the *Cameras* section lists them (live, rename) |
 | Reference sheet (centre) | Every view of the selected asset, version history and, for each view's drawing, a **What the model sees** button |
 | What the model sees (a panel) | Everything the image model is given for one drawing, in plain words: the numbered pictures (pose guide, motion strip, model sheet views, neighbouring drawings with their mannequins, light study, backdrop, style…), each with why it is given; the exact words, every “Image N” line tied to its picture; and the picture it drew. A drawing that has not started shows a clearly marked **preview** and says what it still waits for. Open it from the timeline (select a frame that has a drawing, then **What the model sees**, or right-click it), from every Review item and from reference-sheet views; `#job=job_…` in the address opens one |
 | Director / Activity / Review / Notes / Agents (right) | The conversation; a live feed of every action by every agent; the review queue; notes; agent and queue management |
-| Timeline (bottom) | Transport and a dope sheet: one row per layer, each frame coloured by its drawing's status, pose and transform keys, note markers. A strip under each drawing layer shows what every frame shows now (drawn, held, stale, in review, drawing, queued, waiting, failed). Shift-drag selects a range of frames with a primary frame, and **Note on frames…** turns it into a note (with an intent) that can go straight to the director. For a shot in a scene the axis is the scene's and a **Cuts** row sits above the layers: one coloured stretch per cut, named for its camera. Drag the edge between two cuts to move the cut point, click a cut to choose its camera, **Cut here** cuts to another camera at the playhead, **Play scene** plays every cut in turn (the picture, the camera badge and the viewport follow into each shot); hovering says what each thing is and does |
+| Timeline (bottom) | Transport and a dope sheet: one row per layer, each frame coloured by its drawing's status, pose and transform keys, note markers. A one-line previs banner sits above the transport (Play and Approve; one approval covers every cut of a scene). A strip under each drawing layer shows what every frame shows now (drawn, held, stale, in review, drawing, queued, waiting, waiting for previs, failed). Shift-drag selects a range of frames with a primary frame, and **Note on frames…** turns it into a note (with an intent) that can go straight to the director. For a shot in a scene the axis is the scene's and a **Cuts** row sits above the layers: one coloured stretch per cut, named for its camera. Drag the edge between two cuts to move the cut point, click a cut to choose its camera, **Cut here** cuts to another camera at the playhead, **Play scene** plays every cut in turn (the picture, the camera badge and the viewport follow into each shot); hovering says what each thing is and does |
 
 ### Sound in the interface
 
@@ -141,6 +147,11 @@ animator               # installed: the launcher that goes with animator.desktop
 backgrounds, sound takes), whether approval needs **you**, can come from an **agent**, or is **automatic**.
 By default only in-betweens may be agent-approved; a director cannot hear a take, so sound is yours to
 approve. Agents cannot change limits, models or the policy.
+
+**Previs approval** is yours alone too: with **Settings → Before anything is drawn** on (the default) the engine holds every
+drawing of a shot (keys, in-betweens, backgrounds and plates, set-piece cut-outs) until you have approved the shot's previs and the
+staging has not changed since. Held drawings show as *waiting for previs approval* (the frame strip, the queue summary); drawings
+already queued or being drawn are left alone, and reference sheets and sound are never held.
 
 ## Watching the director work
 

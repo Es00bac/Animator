@@ -43,6 +43,7 @@ class Store:
         (self.root / "work").mkdir(exist_ok=True)
         (self.root / "exports").mkdir(exist_ok=True)
         self._lock = threading.RLock()
+        self._rev = {}   # (collection, id) -> how many times this process has written or deleted the document (see rev)
         self._db = sqlite3.connect(self.root / "studio.db", check_same_thread=False, isolation_level=None)
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute(
@@ -64,12 +65,21 @@ class Store:
                 "INSERT OR REPLACE INTO docs (coll, id, body, updated) VALUES (?,?,?,?)",
                 (coll, doc["id"], json.dumps(doc, separators=(",", ":")), doc["updated"]),
             )
+            self._rev[(coll, doc["id"])] = self._rev.get((coll, doc["id"]), 0) + 1
         return doc
 
     def delete(self, coll: str, id: str) -> bool:
         with self._lock:
             cur = self._db.execute("DELETE FROM docs WHERE coll=? AND id=?", (coll, id))
+            self._rev[(coll, id)] = self._rev.get((coll, id), 0) + 1
         return cur.rowcount > 0
+
+    def rev(self, coll: str, id: str) -> int:
+        """How many times this process has written or deleted a document: a number that changes whenever the document does
+        (every write goes through put or delete, and the timestamps in `updated` are too coarse to tell two quick writes apart).
+        What is worked out from a document can be kept under (id, rev): read the rev BEFORE the document, so that a write
+        in between can only make the kept answer newer than its key, never older. 0 until the process writes it."""
+        return self._rev.get((coll, id), 0)
 
     def list(self, coll: str, **match) -> list:
         """Documents of a collection in update order; match filters on top-level fields (None matches anything),

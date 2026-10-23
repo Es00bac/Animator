@@ -10,6 +10,7 @@ import { drawTimeline, readTheme } from './timeline-draw.js';
 import { jobAt } from './timeline-frames.js';
 import { icon } from './timeline-icons.js';
 import { noteOnRange } from './timeline-note.js';
+import { previsBanner } from './previs.js';
 import { createRange, createRangeAction } from './timeline-range.js';
 import { Geo, HEAD_W, KIND_LABEL, PAD, RULER_H, buildModel, cadenceHint, cadenceName, describe, hitTest, kindOf } from './timeline-model.js';
 import { retime } from './titles.js';
@@ -74,7 +75,7 @@ export function mount(container, ctx) {
   const empty = el('div', { class: 'tl-empty' }, 'Open a shot to see its timeline.');
   const main = el('div', { class: 'tl-main' }, side, scroller, empty);
   side.style.width = `${HEAD_W}px`;
-  container.replaceChildren(el('div', { class: 'tl-root' }, bar, main));
+  container.replaceChildren(el('div', { class: 'tl-root' }, previsBanner(ctx, 'bar'), bar, main));   // the previs approval line sits above the transport
   const g = canvas.getContext('2d');
   ctx.timeline = { geo, state: S, canvas, get model() { return M; } };   // handy for debugging in the console
 

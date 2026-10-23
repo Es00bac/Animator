@@ -8,6 +8,7 @@ import { createExports } from './shotpanel-export.js';
 import { sceneSection } from './shotpanel-scene.js';
 import { createTitles } from './shotpanel-titles.js';
 import { voiceOfAsset } from './sound-math.js';
+import { heldNote, previsBanner } from './previs.js';
 
 const KIND_TAG = { background: 'BG', cel: 'CEL', vector: 'VEC', image: 'IMG', guide: 'GUIDE', title: 'TITLE' };
 const kindOf = (l) => (l.title ? 'title' : l.kind);   // a title is a vector layer made from words
@@ -105,7 +106,8 @@ export function mount(container, ctx) {
     if (!v) return;
     try {
       await api.post(`/api/shots/${shot.id}/background`, { layer_id: v.layer_id || (sel?.kind === 'background' ? sel.id : undefined), environment_id: shot.environment_id || undefined, direction: v.direction || '' });
-      ctx.toast(ctx.state.overview?.settings?.queue_paused ? 'Background queued — the queue is paused, resume it from the top bar to start drawing' : 'Background queued — approve it in Review when it arrives', 'ok');
+      const held = heldNote(shot);
+      ctx.toast((ctx.state.overview?.settings?.queue_paused ? 'Background queued — the queue is paused, resume it from the top bar to start drawing' : 'Background queued — approve it in Review when it arrives') + held, held ? 'warn' : 'ok', held ? 9000 : 3500);
       ctx.refresh('jobs');
     } catch (e) { ctx.toast(e.message, 'error'); }
   }
@@ -231,7 +233,7 @@ export function mount(container, ctx) {
       root.replaceChildren(el('div', { class: 'empty' }, ctx.state.project ? 'This project has no shots yet. Use + Shot above, or ask the director to stage one.' : 'No shot to inspect yet. Ask the director to start a project, or use + Project above.'));
       return;
     }
-    root.replaceChildren(shotSection(), sceneSection(kit), castSection(), layersSection(), titlesSection(), layerInspector(kit), cameraSection());
+    root.replaceChildren(previsBanner(ctx, 'panel'), shotSection(), sceneSection(kit), castSection(), layersSection(), titlesSection(), layerInspector(kit), cameraSection());
   }
 
   // Rebuild only when the data behind the panel changed, keep the scroll position and the field being edited.
