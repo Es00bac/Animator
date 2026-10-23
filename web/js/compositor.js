@@ -24,12 +24,13 @@
 //  * a flash tints the layer's own pixels (alpha kept) before the layer is composited; several flashes stack.
 //  * vector layers are flattened as a group, then composited with opacity and blend like any layer.
 //  * shake with no start/end runs for the whole shot.
-import { track, keyed, exposure, drawMannequins, cameraAt, objectsAt } from './rig3d.js';
+import { track, keyed, exposure, drawMannequins, cameraAt, objectsAt, rigDef, isFacePart } from './rig3d.js';
 import { mouthsAt } from './sound-math.js';
+import { eyesAt, baseLayer } from './faces.js';
 import { drawWithHeld } from './compositor-held.js';
 import { drawShapes } from './stage-vector.js';
 import { layoutUrl, drawGridFallback } from './stage-layout.js';
-import { platePlan, carryMatrix, plateOrder, isStale } from './compositor-plate.js';
+import { platePlan, carryMatrix, faceStand, plateOrder, isStale } from './compositor-plate.js';
 import { createPlateRenderer, MAX_SAMPLES } from './compositor-gl.js';
 import { blockMask, matteBlocks, coverPlacement, maskCanvas, maskRect } from './compositor-matte.js';
 import { recordPlacement, refit } from './compositor-hit.js';
@@ -270,7 +271,7 @@ export function createCompositor(options = {}) {
   // The mannequin where the drawing will go: drawn straight into the shot frame through the staging camera.
   function standIn(env, castIds) {
     const { f, shot, W, H } = env;
-    const src = frameDrawn(env, 'standin', (c) => { src.parts = drawWithHeld(c, env.rig, shot, f, castIds, W, H, { mouths: mouthsAt(shot, f) }); });
+    const src = frameDrawn(env, 'standin', (c) => { src.parts = drawWithHeld(c, env.rig, shot, f, castIds, W, H, { mouths: mouthsAt(shot, f), eyes: eyesAt(shot, f) }); });
     return src;
   }
 
@@ -372,12 +373,48 @@ export function createCompositor(options = {}) {
   function drawingSource(env, layer, d, tag = 'drawing') {
     const e = load(blobUrl(d.blob));
     if (e.state !== 'ready') return waiting(e, d.frame);
-    return d.placement ? placed(env, e.img, d.placement, tag, d.frame) : fromImage(env, layer, e.img, tag, d.frame);
+    const src = d.placement ? placed(env, e.img, d.placement, tag, d.frame) : fromImage(env, layer, e.img, tag, d.frame);
+    if (src && d.candidate) src.candidate = d.candidate;   // a drawing waiting for review (stage-review.js): its report entry says so
+    return src;
+  }
+
+  // A mouth or eyes drawing (docs/design.md "Face layers"): a patch glued to the base drawing that shows (the head layer's, else the whole
+  // figure's), not to the rig's head: it stays where it was drawn on that drawing while the drawing holds, and goes to the face of the next
+  // one (compositor-plate.js faceStand / faceGlue, compose.face_stand / face_glue). It is cut to that drawing's outline (src.clipBase,
+  // see clipOf). Hidden while the face points away from the lens, and never replaced by a stand-in (the layers under it show the mannequin).
+  function faceSource(env, layer, entry, ef) {
+    const rig = env.rig || rigDef();
+    const member = (env.shot.cast || []).find((c) => c.id === layer.cast_id);
+    if (ef == null || !member || !rig?.face) return null;
+    const base = baseLayer(env.shot, layer), baseEntry = base ? env.index.get(base.id) : null;
+    const d = entry.byFrame.get(ef), src = drawingSource(env, layer, d);
+    let stand = null;
+    try {
+      stand = faceStand(rig, env.shot, member, layer, base, baseEntry ? baseEntry.frames : [], d.made_for ?? ef, d.face?.on ?? null,
+        env.f, env.W, env.H, env.mode === 'animatic' && !!env.rig);
+    } catch (e) { console.warn('face', layer.id, e); }
+    if (!stand) return null;
+    if (src.ready && src.box) {
+      src.carry = stand.matrix;
+      if (stand.clip) src.clipBase = stand.clip;
+    }
+    return src;
+  }
+
+  // The picture of the base drawing a face part is laid on, placed as it is shown now, on a canvas of the frame's size (compose.render_frame
+  // multiplies the part by its alpha). null when it is not there to cut by.
+  function clipOf(env, base) {
+    const src = celSource(env, base);
+    if (!src || !src.ready || src.tag === 'standin') return null;
+    let M = finalMatrix(env.W, env.H, env.cam, base, layerValues(base, env.f), src.w, src.h, src.fit, shakeOffset(base, env.f, env.fps));
+    if (src.carry) M = mul(M, src.carry);
+    return group(env, 'clip', M, src.paint);
   }
 
   function celSource(env, layer) {
     const entry = env.index.get(layer.id);
     const ef = entry ? exposure(entry.frames, env.f, layer.cycle) : null;
+    if (layer.cast_id && isFacePart(layer.part)) return faceSource(env, layer, entry, ef);
     if (ef != null && env.mode === 'animatic' && env.rig && layer.cast_id && ef !== env.f) {
       const member = (env.shot.cast || []).find((c) => c.id === layer.cast_id);
       let stale = false;
@@ -446,7 +483,8 @@ export function createCompositor(options = {}) {
   // Paint a layer's picture through M (picture pixels -> composition pixels) at `alpha`, with the layer's blend and flashes.
   function paintSource(env, layer, src, M, alpha, op, flashes) {
     const { g } = env;
-    if (!flashes.length && !(src.vector && (alpha < 1 || op !== 'source-over'))) {
+    const clip = src.clipBase ? clipOf(env, src.clipBase) : null;   // a face part is cut to the outline of the drawing it is laid on
+    if (!flashes.length && !clip && !(src.vector && (alpha < 1 || op !== 'source-over'))) {
       g.save();
       g.globalAlpha = alpha; g.globalCompositeOperation = op;
       g.transform(M[0], M[1], M[2], M[3], M[4], M[5]);
@@ -455,6 +493,11 @@ export function createCompositor(options = {}) {
       return;
     }
     const grp = group(env, 'layer', M, src.paint);
+    if (clip) {   // keep the part only where the base drawing is (multiplied by its alpha)
+      grp.og.globalCompositeOperation = 'destination-in';
+      grp.og.drawImage(clip.off, 0, 0);
+      grp.og.globalCompositeOperation = 'source-over';
+    }
     for (const fl of flashes) tint(grp, fl.color, fl.a);
     blit(env, grp, alpha, op);
   }
@@ -494,7 +537,7 @@ export function createCompositor(options = {}) {
     const alpha = clamp01((layer.opacity ?? 1) * v.opacity);
     if (env.opts.onion && env.opts.onion.layerId === layer.id && layer.kind === 'cel' && alpha > 0) { flushPlates(env); drawOnion(env, layer, v, shake); }
     const src = resolve(env, layer);
-    const entry = { id: layer.id, name: layer.name, kind: layer.kind, source: src ? src.tag : 'none', frame: src?.frame ?? null, carried: !!src?.carry };
+    const entry = { id: layer.id, name: layer.name, kind: layer.kind, source: src ? src.tag : 'none', frame: src?.frame ?? null, carried: !!src?.carry, candidate: src?.candidate ?? null };
     report.layers.push(entry);
     if (!src) return;
     if (src.pending) report.pending++;
@@ -527,7 +570,7 @@ export function createCompositor(options = {}) {
     og.setTransform(B.a, B.b, B.c, B.d, B.e, B.f);
     og.transform(M[0], M[1], M[2], M[3], M[4], M[5]);
     let parts;
-    try { parts = drawWithHeld(og, rig, shot, f, ids, W, H, { mouths: mouthsAt(shot, f) }); } catch (e) { og.setTransform(1, 0, 0, 1, 0, 0); og.clearRect(0, 0, cw, ch); throw e; }
+    try { parts = drawWithHeld(og, rig, shot, f, ids, W, H, { mouths: mouthsAt(shot, f), eyes: eyesAt(shot, f) }); } catch (e) { og.setTransform(1, 0, 0, 1, 0, 0); og.clearRect(0, 0, cw, ch); throw e; }
     og.setTransform(1, 0, 0, 1, 0, 0);
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const { box } of parts) {
@@ -572,7 +615,7 @@ export function createCompositor(options = {}) {
       groups.get(key).ids.push(c.id);
     }
     for (const { M, alpha, ids } of groups.values()) {
-      if (alpha >= 0.999) { g.save(); g.transform(M[0], M[1], M[2], M[3], M[4], M[5]); drawWithHeld(g, rig, shot, f, ids, W, H, { mouths: mouthsAt(shot, f) }); g.restore(); }
+      if (alpha >= 0.999) { g.save(); g.transform(M[0], M[1], M[2], M[3], M[4], M[5]); drawWithHeld(g, rig, shot, f, ids, W, H, { mouths: mouthsAt(shot, f), eyes: eyesAt(shot, f) }); g.restore(); }
       else flatRig(env, M, alpha, ids);
     }
     let n = 0;

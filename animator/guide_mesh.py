@@ -24,6 +24,14 @@ SQUARE_MAX = 0.35    # and is at most this fraction of the length (half-width)
 DISC = math.cos(math.radians(36))  # the face disc: a cap of the head surface around the facing direction
 EYES = [tuple(float(c) for c in np.array(v) / np.linalg.norm(v)) for v in ((-0.33, 0.14, 0.93), (0.33, 0.14, 0.93))]
 EYE_R2 = 0.085 ** 2
+EYE_SHUT = 0.017   # a shut eye (a blink) is a bar this high (half height) and as wide as the open eye, in the same units
+
+
+def _eye_pixels(d, e, shut):
+    """Which face-disc pixels (local unit-sphere coordinates d) belong to the eye at e: a dot, or a bar while it is shut."""
+    if shut:
+        return (np.abs(d[0] - np.float32(e[0])) < 0.085) & (np.abs(d[1] - np.float32(e[1])) < EYE_SHUT)
+    return (d[0] - e[0]) ** 2 + (d[1] - e[1]) ** 2 + (d[2] - e[2]) ** 2 < EYE_R2
 
 
 def light_dir(cam) -> np.ndarray:
@@ -195,10 +203,11 @@ class _Head:
 class Figure:
     """One cast member posed at one frame and seen from `cam` (a guide._Cam): bone triangles and a head ellipsoid."""
 
-    def __init__(self, member, f, cam, ghost=None, style="body", part=None, lights=None, mouth=None):
+    def __init__(self, member, f, cam, ghost=None, style="body", part=None, lights=None, mouth=None, eyes=None):
         body = member.get("body") or {}
         self.style = style
         self.mouth = mouth  # lip sync: a lipsync.SHAPES name while the character speaks; None draws the resting line
+        self.eyes = eyes    # "blink": the eyes are shut (a dark bar each); None draws them open
         self.study = lights  # a light study: neutral material lit by the shot's lights (lights.evaluate)
         self.markers = member.get("markers") or []
         self.ghost = ghost  # None | "onion" | "gray"
@@ -714,7 +723,7 @@ def _shade_head(fg, h, cam, light, ss, cols, rows, z, edge):
         disc = np.flatnonzero(s[2] >= DISC)
         d = [x[disc] for x in s]
         for e in EYES:
-            dark = disc[(d[0] - e[0]) ** 2 + (d[1] - e[1]) ** 2 + (d[2] - e[2]) ** 2 < EYE_R2]
+            dark = disc[_eye_pixels(d, e, getattr(fg, "eyes", None) == "blink")]
             col[dark] *= f(0.35)
         return col
     if fg.style == "body":  # hair over the back and the crown: the head's facing reads even from behind
@@ -731,7 +740,7 @@ def _shade_head(fg, h, cam, light, ss, cols, rows, z, edge):
             teeth = disc[(np.abs(d[0]) < 0.17) & (np.abs(d[1] + f(0.47)) < 0.012)]
             col[teeth] = fg.face * np.minimum(f(1), (f(0.8) + f(0.2) * lit[teeth]) * depth[teeth])[:, None]
     for e in EYES:
-        dark = disc[(d[0] - e[0]) ** 2 + (d[1] - e[1]) ** 2 + (d[2] - e[2]) ** 2 < EYE_R2]
+        dark = disc[_eye_pixels(d, e, getattr(fg, "eyes", None) == "blink")]
         col[dark] = fg.nose_color * np.minimum(f(1), lit[dark] * depth[dark])[:, None]
     col[edge] *= f(EDGE)
     return col

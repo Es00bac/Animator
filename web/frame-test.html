@@ -16,9 +16,11 @@
 <canvas id="c"></canvas>
 <script type="module">
 import { createCompositor } from '/js/compositor.js';
+import { loadRig } from '/js/rig3d.js';
 
 const q = new URLSearchParams(location.search);
 const get = async (path) => (await fetch(path)).json();
+const rig = await loadRig({ get });   // (a mouth or eyes cel is placed by the head's face frame, which needs the rig, as in the Composite tab)
 const shot = await get(`/api/shots/${q.get('shot')}`);
 const drawings = await get(`/api/shots/${shot.id}/drawings`);
 const w = Number(q.get('w')) || shot.width, h = Math.round((w * shot.height) / shot.width);
@@ -29,7 +31,7 @@ g.setTransform(w / shot.width, 0, 0, h / shot.height, 0, 0);
 const comp = createCompositor();
 comp.preload(shot, drawings);
 await new Promise((done) => setTimeout(done, 500));   // let the pictures load
-comp.render(g, shot, Number(q.get('f')) || 0, { W: shot.width, H: shot.height, mode: q.get('mode') || 'final', drawings, pixelScale: w / shot.width });
+comp.render(g, shot, Number(q.get('f')) || 0, { W: shot.width, H: shot.height, mode: q.get('mode') || 'final', drawings, rig, pixelScale: w / shot.width });
 document.title = 'rendered';
 </script>
 </body>

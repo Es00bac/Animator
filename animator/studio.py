@@ -11,12 +11,13 @@ import threading
 import numpy as np
 from PIL import Image
 
-from . import audio, carry as carrying, fonts, lights, model, previs, prompts, rig, scenes, shotplan, timing, titles
+from . import audio, carry as carrying, faces, fonts, lights, model, previs, prompts, rig, scenes, shotplan, timing, titles
 from .config import DEFAULT_SETTINGS
 from .errors import Forbidden, NeedsReason, NotFound, StudioError  # noqa: F401 - re-exported for the rest of the studio
 from .events import EventBus
 from .store import Store, new_id, now
 from .studio_audio import AudioMixin
+from .studio_edit import EditMixin
 from .studio_metrics import MetricsMixin
 from .studio_outdated import ACTIVE, OutdatedMixin
 from .studio_plan import PlanMixin
@@ -46,7 +47,7 @@ def _footprint_gap(block: dict, x: float, z: float) -> float:
     return math.hypot(max(0.0, abs(lx) - hw), max(0.0, abs(lz) - hd))
 
 
-class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, MetricsMixin):
+class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, MetricsMixin, EditMixin):
     def __init__(self, store: Store, bus: EventBus):
         self.store = store
         self.bus = bus
@@ -506,7 +507,9 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
         "running" / "queued" / "waiting" / "failed" (a drawing for this frame in that state), "previs" (a drawing for this
         frame is waiting for the person to approve the shot's previs), "empty" (nothing yet). {layer_id: {"name",
         "states": [...], "jobs": {frame: job_id}, "outdated": {frame: {"why", "text", "redrawing"}}}} ("outdated" only for
-        a layer that has such drawings, whatever their frames show now: a redraw may be on its way)."""
+        a layer that has such drawings, whatever their frames show now: a redraw may be on its way). A mouth or eyes layer
+        adds "want" and "shows": [[frame, label]] where what the frame should show, and what it shows, change; it is
+        "stale" where it shows another shape than the frame wants or sits on a head drawing at another attitude."""
         sig = self._frames_signature(shot_id)   # what this answer is made from, so that Studio.acceptance can reuse it (studio_plan.py)
         key = self._shot_key(shot_id)   # what the held and stale frames of a layer are is kept under the shot's revisions
         kept = self._kept(key)
@@ -521,11 +524,33 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
         for d in docs:
             if d.get("blob") and self.store.has_blob(d["blob"]):
                 approved.setdefault(d["layer_id"], set()).add(int(d["frame"]))
+        by_id, by_job = {d["id"]: d for d in docs}, {j["id"]: j for j in jobs}
+        shot = None   # (the whole shot, for the mouth and eyes layers only)
         for lid, info in lay["layers"].items():
             if info["kind"] != "cel":
                 continue
             frames = sorted(approved.get(lid, ()))
-            kinds, _shown = self._frame_kinds(key, kept, lid, frames)
+            member = None
+            want, shows = [], []   # (face layers) what the part should show and what it shows: [[frame, label]] at each change
+            if info.get("part") in rig.FACE_PARTS and info.get("cast_id"):
+                shot = shot or self._staged(key)
+                layer = next(l for l in shot["layers"] if l["id"] == lid)
+                member = next((c for c in shot["cast"] if c["id"] == layer.get("cast_id")), None)
+            if member:
+                have = set(frames)
+                rws = faces.rows(self.store, shot, layer, member, {d["frame"]: d for d in docs if d["layer_id"] == lid},
+                                 kept.setdefault("faces", {}), {k: sorted(v) for k, v in approved.items()})
+                kinds = []
+                for f, r in enumerate(rws):   # a mouth or eyes drawing is stale when what it shows is not what the frame wants
+                    shown = r["shown"]   # (None while the face is turned away from the lens: nothing is shown, nothing is wanted)
+                    kinds.append(("drawn" if f in have else "empty") if shown is None else
+                                 "stale" if r["stale"] else "drawn" if f in have else "held")
+                    if r["want"] is not None and (not want or want[-1][1] != r["want"]):
+                        want.append([f, r["want"]])
+                    if not shows or shows[-1][1] != r["shows"]:
+                        shows.append([f, r["shows"]])
+            else:
+                kinds, _shown = self._frame_kinds(key, kept, lid, frames)
             states, ids = [], {}
             pending = {}
             for j in jobs:
@@ -534,6 +559,13 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
                     cur = pending.get(j["frame"])
                     if cur is None or rank.index(j["status"]) > rank.index(cur["status"]):
                         pending[j["frame"]] = j
+            if member:
+                for d in docs:   # a reused picture still to come waits for the job of its source
+                    if d["layer_id"] != lid or not d.get("reuse_of") or d.get("blob"):
+                        continue
+                    j = by_job.get((by_id.get(d["reuse_of"]) or {}).get("job_id"))
+                    if j and d["frame"] not in pending:
+                        pending[d["frame"]] = j
             odd = flagged.get(lid) or {}
             for f in range(lay["duration"]):
                 if f in pending:
@@ -543,6 +575,8 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
                 else:
                     states.append("outdated" if kinds[f] == "drawn" and f in odd else kinds[f])
             out[lid] = {"name": info["name"], "states": states, "jobs": ids}
+            if member:
+                out[lid].update(want=want, shows=shows)
             if odd:
                 out[lid]["outdated"] = {f: {"why": e["why"], "text": e["text"], "redrawing": f in pending and pending[f]["status"] != "failed"}
                                         for f, e in odd.items()}
@@ -961,13 +995,28 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
                     layer = next((l for l in shot["layers"] if l["id"] == member.get("layer_id")), None)
                     if layer:
                         layer["name"] = member["name"]
+                    for l in faces.member_layers(shot, cast_id):   # the head, eyes and mouth cels keep "Name · part"
+                        if l.get("part") in ("head", *rig.FACE_PARTS):
+                            l["name"] = f"{member['name']} · {l['part']}"
                 elif k == "body":  # merged into the member's body; a key set to null is removed
                     merged = {**member["body"], **self._check_body(v or {})}
                     member["body"] = {b: x for b, x in merged.items() if x is not None}
+                elif k in ("blinks", "auto_blinks"):   # frames where the eyes blink: a list, or natural ones (faces.parse_blinks)
+                    if k == "auto_blinks" and not v:
+                        continue
+                    try:
+                        member["blinks"] = faces.parse_blinks("auto" if k == "auto_blinks" else v, shot, member)
+                    except ValueError as e:
+                        raise StudioError(str(e)) from None
                 else:
-                    raise StudioError(f"cannot change {k}; use asset_id, name or body")
-            names = self.asset(member["asset_id"])["name"]
-            self._save_shot(shot, by, f"“{member['name']}” is now played by “{names}”", cast_id=cast_id)
+                    raise StudioError(f"cannot change {k}; use asset_id, name, body, blinks or auto_blinks")
+            if set(changes) <= {"blinks", "auto_blinks"}:
+                n = len([b for b in member.get("blinks") or [] if 0 <= b < shot["duration"]])
+                self._save_shot(shot, by, f"“{member['name']}” blinks {n} time{'s' if n != 1 else ''} in “{shot['name']}”",
+                                cast_id=cast_id)
+            else:
+                names = self.asset(member["asset_id"])["name"]
+                self._save_shot(shot, by, f"“{member['name']}” is now played by “{names}”", cast_id=cast_id)
         return member
 
     def remove_cast(self, shot_id: str, cast_id: str, by: str = "user") -> dict:
@@ -1730,8 +1779,9 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
     def depth_order(self, shot_id: str, frame: int = 0, by: str = "user") -> dict:
         """Stack the cast's cel layers and the set pieces' cut-out layers by distance from the staging camera at
         `frame`, farthest first, the way they stand in the 3D scene (a person behind a counter, the counter, a stool,
-        the person on it). Backgrounds stay at the bottom and effects keep their places above; a head layer stays
-        right above its body. Within 0.25 m a character goes in front of a set piece (someone sitting on a stool)."""
+        the person on it). Backgrounds stay at the bottom and effects keep their places above; a character's head, eyes
+        and mouth layers stay right above its body, in that order. Within 0.25 m a character goes in front of a set piece
+        (someone sitting on a stool)."""
         from . import guide
 
         with self.lock:
@@ -1744,7 +1794,7 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
 
             movable = []
             for layer in shot["layers"]:
-                if layer["kind"] == "cel" and layer.get("cast_id") and layer.get("part") != "head":
+                if layer["kind"] == "cel" and layer.get("cast_id") and layer.get("part") not in ("head", *rig.FACE_PARTS):
                     m = self._cast(shot, layer["cast_id"])
                     w = rig.solve(rig.evaluate(m["keys"], frame), m.get("body"))
                     movable.append((depth(w["pelvis"]["pos"]) - 0.25, layer))
@@ -1760,15 +1810,17 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
             if not movable:
                 return {"order": []}
             ids = {id(l) for _, l in movable}
-            heads = {l["cast_id"]: l for l in shot["layers"] if l.get("part") == "head"}
-            ids |= {id(l) for l in heads.values()}
+            on_top = {}   # a character's other cels (head, eyes, mouth) go right above its body, in that order
+            for l in sorted(shot["layers"], key=lambda l: rig.PART_ORDER.index(l.get("part") or "body")):
+                if l["kind"] == "cel" and l.get("cast_id") and l.get("part") in ("head", *rig.FACE_PARTS):
+                    on_top.setdefault(l["cast_id"], []).append(l)
+            ids |= {id(l) for ls in on_top.values() for l in ls}
             first = min(i for i, l in enumerate(shot["layers"]) if id(l) in ids)
             rest = [l for l in shot["layers"] if id(l) not in ids]
             ordered = []
             for _d, l in sorted(movable, key=lambda t: -t[0]):
                 ordered.append(l)
-                if l.get("cast_id") in heads:
-                    ordered.append(heads[l["cast_id"]])
+                ordered += on_top.get(l.get("cast_id"), [])
             at = sum(1 for l in shot["layers"][:first] if id(l) not in ids)
             shot["layers"] = rest[:at] + ordered + rest[at:]
             self._save_shot(shot, by, "Stacked characters and set pieces by depth", )
@@ -1778,8 +1830,10 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
         with self.lock:
             shot = self.shot(shot_id)
             layer = self._layer(shot, layer_id)
-            if layer.get("cast_id"):
-                raise StudioError("remove the cast member instead; its cel layer goes with it")
+            if layer.get("cast_id") and layer.get("part") not in rig.FACE_PARTS:
+                raise StudioError("remove the cast member instead; its cel layer goes with it (a mouth or eyes layer can be deleted)")
+            if layer.get("part") in rig.FACE_PARTS:
+                self.clear_drawings(shot_id, layer_id, by=by)   # (its drawings, and what was queued for them, go with it)
             shot["layers"].remove(layer)
             self._save_shot(shot, by, f"Deleted layer “{layer['name']}”")
         return {"removed": layer_id}
@@ -2019,22 +2073,34 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
         return d
 
     def add_part_layer(self, shot_id: str, cast_id: str, part: str = "head", by: str = "user") -> dict:
-        """Split a cast member into cels the way animators do: a separately animated `part` layer ("head": head, hair,
-        face and neck) stacked right above the member's layer, which becomes the body. Hair in the wind, blinks,
-        glances and lip sync then need only small head drawings over a held body. Returns the new layer."""
-        if part != "head":
-            raise StudioError("the part layer is the head (the member's own layer becomes the body)")
+        """Split a cast member into cels the way animators do. "head": a separately animated head (head, hair, face and
+        neck) stacked right above the member's layer, which becomes the body. "eyes" (with the brows) and "mouth": small
+        face parts laid on the head, stacked body, head, eyes, mouth; they are the only drawings that change while the
+        character talks, blinks or emotes, so the body and head hold (docs/design.md "Face layers"). Hair in the wind,
+        blinks, glances and lip sync then need only small drawings over a held figure. Returns the new layer."""
+        if part not in ("head", *rig.FACE_PARTS):
+            raise StudioError("part is head (the head over a body layer), or eyes or mouth (small drawings on the head)")
         with self.lock:
             shot = self.shot(shot_id)
             member = self._cast(shot, cast_id)
             base = self._layer(shot, member["layer_id"])
-            if any(l.get("cast_id") == cast_id and l.get("part") == "head" for l in shot["layers"]):
-                raise StudioError(f"{member['name']} already has a head layer")
-            layer = model.new_layer("cel", f"{member['name']} · head", cast_id=cast_id, fit="cover")
-            layer.update({"part": "head", "carry": base.get("carry", False)})
-            base["part"] = "body"
-            shot["layers"].insert(shot["layers"].index(base) + 1, layer)
-            self._save_shot(shot, by, f"Split “{member['name']}” into body and head cels", cast_id=cast_id)
+            mine = faces.member_layers(shot, cast_id)
+            if any(l.get("part") == part for l in mine):
+                raise StudioError(f"{member['name']} already has a {part} layer")
+            if part == "head":
+                layer = model.new_layer("cel", f"{member['name']} · head", cast_id=cast_id, fit="cover")
+                layer.update({"part": "head", "carry": base.get("carry", False)})
+                base["part"] = "body"
+                shot["layers"].insert(shot["layers"].index(base) + 1, layer)
+                self._save_shot(shot, by, f"Split “{member['name']}” into body and head cels", cast_id=cast_id)
+                return layer
+            # A face part is registered by the head's face frame, not by the figure's silhouette; it sits above every
+            # layer of the member that stacks below it (body, head, eyes, mouth).
+            layer = model.new_layer("cel", f"{member['name']} · {part}", cast_id=cast_id, fit="cover", register=False, part=part)
+            rank = rig.PART_ORDER.index(part)
+            below = [shot["layers"].index(l) for l in mine if rig.PART_ORDER.index(l.get("part") or "body") < rank]
+            shot["layers"].insert(max(below) + 1, layer)
+            self._save_shot(shot, by, f"Gave “{member['name']}” a {part} cel over the head", cast_id=cast_id)
         return layer
 
     # Acting tools: solved poses on a cast member's key at frame f ------------------------------------------------------
@@ -2214,6 +2280,7 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
             with self.lock:
                 self.store.delete("drawings", d["id"])
             removed.append(d["frame"])
+        self._drop_dead_reuse(shot_id, layer_id)   # (a reused picture waiting for a source that is gone)
         self.bus.publish("drawings.cleared", f"Removed {len(removed)} drawings from the x-sheet", by, shot_id=shot_id,
                          layer_id=layer_id, frames=removed)
         return {"removed": sorted(removed)}
@@ -2242,12 +2309,43 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
             nd = self._drawing_at(shot_id, layer_id, int(x))
             if nd and not nd.get("blob"):
                 deps.append({"drawing": nd["id"]})
+        face = self._face_request(shot, layer, member, int(f), deps) if layer.get("part") in rig.FACE_PARTS else None
         with self.lock:
             d = self._drawing_at(shot_id, layer_id, int(f)) or self._new_drawing(shot, layer, f, "key")
+            if face is not None:   # what this drawing will show, so that a later frame wanting the same can use it (reuse)
+                d.pop("reuse_of", None)
+                d["origin"] = "key"
+                if not d.get("blob"):
+                    d.update({"face": face, "made_for": int(f)})
+                self.store.put("drawings", d)
+        title = f"{member['name']} · {layer['part']} {face['label']} f{f}" if face else f"{member['name']} · key f{f}"
         job = self._new_job("key", by, shot_id=shot_id, layer_id=layer_id, drawing_id=d["id"], frame=int(f),
-                            deps=deps, request={"direction": direction}, review_class="key",
-                            title=f"{member['name']} · key f{f}")
+                            deps=deps, request={"direction": direction}, review_class="key", title=title)
         return job
+
+    def _face_request(self, shot: dict, layer: dict, member: dict, f: int, deps: list) -> dict:
+        """Checks that a mouth or eyes drawing can be asked for at frame f, makes it wait for the head (or whole-figure)
+        drawing it will be laid on, and returns what the drawing will show (faces.record)."""
+        part, W, H = layer["part"], shot["width"], shot["height"]
+        v = rig.face_at(shot, member, part, f, W, H)
+        if v is None:
+            raise StudioError(f"{member['name']}'s face is not in front of the staging camera at frame {f}")
+        if not faces.visible(shot, v):
+            raise StudioError(f"{member['name']}'s face points away from the camera at frame {f}: there is no {part} to draw")
+        base = faces.base_layer(shot, layer)
+        if base is None:
+            raise StudioError(f"{member['name']}'s {part} is drawn on the head: split the head off first (part_layer head) or "
+                              "give them a whole-figure layer")
+        have = [d for d in self.drawings(shot["id"], base["id"]) if faces.live(d)]
+        if not have:
+            raise StudioError(f"draw {member['name']}'s {'head' if base.get('part') == 'head' else 'figure'} first: the {part} "
+                              "is drawn to match the drawing it is laid on")
+        frames = sorted(d["frame"] for d in have)
+        at = timing.exposure(frames, f, base.get("cycle"))   # the drawing of the base layer that shows at f (the first one before it starts)
+        shown = next(d for d in have if d["frame"] == (frames[0] if at is None else at))
+        if not shown.get("blob"):
+            deps.append({"drawing": shown["id"]})
+        return faces.record(shot, member, part, f, faces.step_of(layer), on=shown["frame"])
 
     def plan_inbetweens(self, shot_id: str, layer_id: str, start: int, end: int, step: int | None = None,
                         direction: str = "", by: str = "user", frames=None) -> dict:
@@ -2262,6 +2360,9 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
         member = self._cast(shot, layer["cast_id"]) if layer.get("cast_id") else None
         if not member:
             raise StudioError("in-betweens go on a cast member's cel layer")
+        if layer.get("part") in rig.FACE_PARTS:   # no in-betweens: the face snaps from one drawing to the next; plan the stretch
+            r = self._fill_face(shot, layer, member, direction, by, (int(start), int(end)))
+            return {"step": faces.step_of(layer), **r, "order": []}
         step = int(step or layer.get("step") or 2)
         start, end = int(start), int(end)
         ends = {f: self._drawing_at(shot_id, layer_id, f) for f in (start, end)}
@@ -2324,6 +2425,8 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
         member = self._cast(shot, layer["cast_id"]) if layer.get("cast_id") else None
         if not member:
             raise StudioError("fill_motion works on a cast member's cel layer")
+        if layer.get("part") in rig.FACE_PARTS:
+            return self._fill_face(shot, layer, member, direction, by)
         # Drawings that have pixels or are on their way (a cancelled or rejected plan does not count).
         planned = [d["frame"] for d in self.drawings(shot_id, layer_id)
                    if d.get("blob") or d.get("status") in ("waiting", "queued", "running", "review")]
@@ -2362,6 +2465,75 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
                 jobs += r["jobs"]
                 frames += r["frames"]
         return {"frames": sorted(frames), "jobs": jobs}
+
+    # Face layers: a mouth or eyes layer holds small drawings that are drawn once and shown again ----------------------
+    def _fill_face(self, shot: dict, layer: dict, member: dict, direction: str, by: str, span=None) -> dict:
+        """fill_motion on a mouth or eyes layer (docs/design.md "Face layers"): wherever what the part shows changes (a new
+        mouth shape, the eyes closing or opening, a new expression) or the head layer shows a drawing at an attitude the part
+        shown cannot follow (faces.needed, what qa.needed_frames answers for these layers), a drawing goes on the x-sheet.
+        Where a drawing of the same shape or eyes, drawn on the head drawing that is under the frame or on one within the
+        limit of it, already exists or is on its way, the frame shows that picture (no job: a ten second line costs a
+        handful of mouths); only the rest are drawn, as key drawings on the head drawing they sit on. Returns
+        {frames: where new drawings are drawn, jobs, reused: frames that show a picture drawn for another}. span: only
+        the frames from first to last (plan_inbetweens)."""
+        self._drop_dead_reuse(shot["id"], layer["id"])
+        jobs, drawn, reused, seen = [], [], [], {}
+        base = faces.base_layer(shot, layer)
+        head = faces.head_of(base, faces.base_frames(self.store, shot, base, pending=True))   # the head drawing under each frame
+        for _ in range(int(shot["duration"]) + 1):   # one frame at a time: a reused picture was drawn on another head drawing
+            need = faces.needed(self.store, shot, layer, member, limit=1, cache=seen, span=span)
+            if not need:
+                break
+            f = need[0]
+            src = faces.reusable(shot, member, layer, self.drawings(shot["id"], layer["id"]), f, cache=seen, head=head)
+            if src is not None:
+                self._reuse_drawing(shot, layer, member, f, src, head)
+                reused.append(f)
+            else:
+                jobs.append(self.request_key(shot["id"], layer["id"], f, direction, by)["id"])
+                drawn.append(f)
+        if jobs or reused:
+            self.bus.publish("plan.faces", f"Planned {len(jobs)} {layer['part']} drawings on “{layer['name']}” and "
+                             f"{len(reused)} more frames that show a drawing made for another", by, shot_id=shot["id"],
+                             layer_id=layer["id"], frames=sorted(drawn + reused))
+        return {"frames": drawn, "jobs": jobs, "reused": reused}
+
+    def _reuse_drawing(self, shot: dict, layer: dict, member: dict, f: int, src: dict, head=None) -> dict:
+        """Put a drawing on the x-sheet at frame f that shares the picture of `src` (a drawing of the same layer): it has the
+        pixels as soon as `src` has, is carried to the head drawing under f (`made_for` stays the frame it was drawn for, and
+        `face.on` the head drawing it was drawn on) and follows `src` if that is drawn again (_sync_reuse)."""
+        with self.lock:
+            d = self._drawing_at(shot["id"], layer["id"], int(f)) or self._new_drawing(shot, layer, f, "reuse")
+            d.update({"origin": "reuse", "level": 0, "reuse_of": src["id"], "blob": None, "status": src.get("status") or "waiting",
+                      "face": src.get("face") or faces.record(shot, member, layer["part"], src["frame"], faces.step_of(layer),
+                                                              on=head(src["frame"]) if head else None),
+                      "made_for": src.get("made_for", src["frame"])})
+            self.store.put("drawings", d)
+            self._sync_reuse(self.store.get("drawings", src["id"]))
+            return self._get("drawings", d["id"])
+
+    def _sync_reuse(self, root: dict):
+        """Drawings that share the picture of `root` (reuse_of) take its pixels, its place and its progress."""
+        for d in self.store.list("drawings", shot_id=root["shot_id"], layer_id=root["layer_id"]):
+            if d.get("reuse_of") != root["id"]:
+                continue
+            if root.get("blob") and d.get("blob") != root["blob"]:
+                if d.get("blob"):
+                    d.setdefault("history", []).append({"blob": d["blob"], "job": d.get("approved_job"), "placement": d.get("placement")})
+                d.update({"blob": root["blob"], "placement": root.get("placement"), "approved_job": root.get("approved_job"),
+                          "face": root.get("face") or d.get("face"), "made_for": root.get("made_for", root["frame"])})
+            d.update({"status": root.get("status") or d.get("status"), "job_id": root.get("approved_job") or root.get("job_id")})
+            self.store.put("drawings", d)
+
+    def _drop_dead_reuse(self, shot_id: str, layer_id: str):
+        """Take off the x-sheet the reused drawings whose source has no picture and is not on its way (it was cancelled,
+        rejected or cleared): they are planned again."""
+        docs = self.drawings(shot_id, layer_id)
+        alive = {d["id"] for d in docs if faces.live(d)}
+        for d in docs:
+            if d.get("reuse_of") and not d.get("blob") and d["reuse_of"] not in alive:
+                with self.lock:
+                    self.store.delete("drawings", d["id"])
 
     def request_background(self, shot_id: str, layer_id: str | None = None, environment_id: str | None = None,
                            direction: str = "", by: str = "user", extend=None, frame: int | None = None,
@@ -2547,11 +2719,15 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
                              request={"direction": direction, "front": bool(front), "mapped": bool(mapped)},
                              review_class="background", title=f"{shot['name']} · {obj['name']} cut-out")
 
-    def redraw(self, job_id: str, note: str, by: str = "user", deps=None, flag: str | None = None) -> dict:
-        """Queue a new attempt of a job with correction notes. deps: the dependencies of the new job where they are not those of the
-        old one (a redraw of an outdated in-between waits for the new version of a drawing it is drawn between). flag: why it was asked,
-        beyond the note ("outdated": what the drawing was made from changed, so it is not a second try; the throughput numbers tell them apart)."""
+    def redraw(self, job_id: str, note: str, by: str = "user", region=None, deps=None, flag: str | None = None) -> dict:
+        """Queue a new attempt of a job with correction notes. With a `region` ({x, y, w, h} or a polygon [[x, y], ...], in frame
+        pixels) only that part of the drawing is redrawn and the rest is kept exactly: an edit job ("Reviewing in the shot").
+        deps: the dependencies of the new job where they are not those of the old one (a redraw of an outdated in-between waits for the
+        new version of a drawing it is drawn between). flag: why it was asked, beyond the note ("outdated": what the drawing was made
+        from changed, so it is not a second try; the throughput numbers tell them apart)."""
         old = self._get("jobs", job_id)
+        if region is not None:
+            return self.request_edit(job_id, region, note, by)
         if old["type"] == "audio":
             return self._redo_take(old, note, by)
         request = dict(old.get("request") or {})
@@ -2580,7 +2756,7 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
             job["events"].append({"ts": now(), "status": "waiting", "by": "studio",
                                   "message": f"Waiting for previs approval. {self.previs_hold_text(job)}."})
         self.store.put("jobs", job)
-        if job.get("drawing_id"):
+        if job.get("drawing_id") and type != "edit":   # (an edit leaves its drawing as it is until it is approved)
             d = self.store.get("drawings", job["drawing_id"])
             if d:
                 d["job_id"] = job["id"]
@@ -2643,13 +2819,15 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
         if message:
             job.setdefault("events", []).append({"ts": now(), "status": status, "message": message, "by": by})
         self.store.put("jobs", job)
-        if job.get("drawing_id"):
+        if job.get("drawing_id") and job["type"] != "edit":
             d = self.store.get("drawings", job["drawing_id"])
             # A drawing that already has approved pixels keeps them while a redraw is pending or fails.
             keep = d and d.get("blob") and status not in ("approved", "review", "running")
             if d and d.get("job_id") == job["id"] and not keep:
                 d["status"] = status
                 self.store.put("drawings", d)
+                if d.get("face"):   # drawings that share this picture (a mouth drawn once) follow its progress
+                    self._sync_reuse(d)
         self.bus.publish(f"job.{status}", message or f"{job.get('title')}: {status}", by, job_id=job["id"],
                          shot_id=job.get("shot_id"), blob=(job.get("result") or {}).get("blob"), job_type=job["type"],
                          **({"cue_id": job.get("cue_id"), "audio_blob": ((job.get("result") or {}).get("audio") or {})
@@ -2692,7 +2870,13 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
                     placement = framing.legacy_window(shot["width"], shot["height"], frozen["size"])
                 d.update({"blob": blob, "approved_job": job_id, "status": "approved", "job_id": job_id,
                           "placement": placement, "made_from": frozen.get("made_from")})   # (outdated(): what it was drawn from)
+                if frozen.get("face"):   # a mouth or eyes drawing: what it shows and the head it was drawn at
+                    d.update({"face": frozen["face"], "made_for": job["frame"]})
                 self.store.put("drawings", d)
+                if d.get("face"):
+                    self._sync_reuse(d)
+            elif job["type"] == "edit":   # one part of a drawing changed: a new version of it (studio_edit.py)
+                self._approve_edit(job, blob, by)
             elif job["type"] == "background":
                 shot = self.shot(job["shot_id"])
                 layer = self._layer(shot, job["layer_id"])
@@ -2778,6 +2962,8 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
     def freeze(self, job: dict) -> dict:
         if job["type"] == "audio":
             return self.freeze_audio(job)
+        if job["type"] == "edit":
+            return self.freeze_edit(job)
         s = self.settings()
         size = tuple(s["gen_size"])
         images, dropped = [], []
@@ -2816,6 +3002,9 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
             cutout = asset["kind"] in model.CUTOUT_KINDS
             frozen = {"prompt": prompt, "images": images, "size": None, "cutout": cutout,
                       "key_color": asset.get("key_color", "#00ff00"), "fit": "contain"}
+        elif job["type"] == "key" and any(l["id"] == job.get("layer_id") and l.get("part") in rig.FACE_PARTS
+                                          for l in shot["layers"]):
+            frozen = self._freeze_face(job, shot, project, images, add)
         elif job["type"] in ("key", "inbetween"):
             from . import framing, guide, imaging  # imported lazily: rendering pulls in numpy and Pillow
 
@@ -2873,7 +3062,10 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
                 add((subject["views"][v].get("approved") or {}).get("blob"),
                     f"Model sheet of {subject['name']}, {v.replace('_', ' ')} view — exact design to follow")
                 used.append((v, (subject["views"][v].get("approved") or {}).get("blob")))
+            own = faces.parts_of(shot, member["id"]) & set(rig.FACE_PARTS) if layer.get("part") != "body" else set()
             for v, label in self._detail_sheets(subject, shot, member, f):   # only the details this frame needs
+                if (v == "expressions" and "eyes" in own) or (v == "mouths" and "mouth" in own):
+                    continue   # (the eyes and mouth cels carry those: this drawing keeps its face plain)
                 add(subject["views"][v]["approved"]["blob"], label)
                 used.append((v, subject["views"][v]["approved"]["blob"]))
             guide_img = guide.render_pose_guide(shot, f, size=size, cast_ids=[member["id"]], onion=onion, window=window,
@@ -2925,7 +3117,8 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
                 add((style["views"]["sample"].get("approved") or {}).get("blob"), "Art style reference (style only)")
             if layer.get("part"):  # split cel: the other part's drawing nearest in time, placed on this canvas
                 for other in shot["layers"]:
-                    if other is layer or other.get("cast_id") != layer.get("cast_id") or other.get("kind") != "cel":
+                    if other is layer or other.get("cast_id") != layer.get("cast_id") or other.get("kind") != "cel" \
+                            or other.get("part") in rig.FACE_PARTS:
                         continue
                     near = sorted((d for d in self.drawings(shot["id"], other["id"]) if d.get("blob")),
                                   key=lambda d: (abs(d["frame"] - f), d["frame"] > f))
@@ -2936,13 +3129,15 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
                             f"The character's {other.get('part') or 'whole'} drawing on its own layer (frame "
                             f"{near[0]['frame']}), already positioned on this canvas: join it exactly")
                         break
-            prompt = prompts.cel_drawing(subject, shot, f, images, mode=job["type"], expression=pose.get("expression", ""),
+            prompt = prompts.cel_drawing(subject, shot, f, images, mode=job["type"],
+                                         expression="" if "eyes" in own else pose.get("expression", ""),
                                          t=t, project=project, style=style, direction=job["request"].get("direction", ""),
                                          note=job["request"].get("note", ""), size=size, part=layer.get("part"),
                                          limbs=rig.describe_limbs(pose, member.get("body"), rig.camera_at(shot, f)),
                                          lighting=lights.describe(shot, member, f),
-                                         mouth="" if layer.get("part") == "body" else audio.mouth_phrase(shot, member["id"], f),
-                                         holding=[self._holding_words(o) for o in held])
+                                         mouth="" if layer.get("part") == "body" or "mouth" in own else audio.mouth_phrase(shot, member["id"], f),
+                                         holding=[self._holding_words(o) for o in held],
+                                         layered=sorted(own, key=rig.PART_ORDER.index))
             frozen = {"prompt": prompt, "images": images, "size": list(size), "cutout": True,
                       "key_color": subject.get("key_color", "#00ff00"), "fit": "contain", "guide": gblob,
                       "placement": window}
@@ -3070,6 +3265,82 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
             frozen["dropped"] = dropped
         return frozen
 
+    def _freeze_face(self, job: dict, shot: dict, project, images: list, add) -> dict:
+        """What a mouth or eyes drawing is given (docs/design.md "Face layers"): it draws only that part, on a close-up window
+        of the head fitted to the part's patch, matching the head (or whole-figure) drawing it is laid over. In this order: that
+        drawing as it is shown at this frame, placed on this canvas; the character's mouth shapes or expressions sheet; the model
+        sheet's front views; the pose guide close-up (the mannequin's mouth in the frame's lip-sync shape, or its eyes shut in a
+        blink); a labeled copy of it with the patch outlined; the part's nearest approved drawings placed where the head carries
+        them now; the style sample. It is not registered to the silhouette: the window is the registration."""
+        from . import compose, framing, guide
+
+        layer = self._layer(shot, job["layer_id"])
+        member = self._cast(shot, layer["cast_id"])
+        subject = self.asset(member["asset_id"])
+        style = self.store.get("assets", project.get("style_id")) if project and project.get("style_id") else None
+        part, f, step = layer["part"], job["frame"], faces.step_of(layer)
+        W, H = shot["width"], shot["height"]
+        window, size = self.cel_window(shot, member, f, part=part)
+        state = faces.state(shot, member, part, f, step)
+        name = "mouth" if part == "mouth" else "eyes and brows"
+
+        def laid(d, carry=None):   # a drawing of this character on another layer or frame, placed on this canvas
+            src = Image.open(self.store.blob_path(d["blob"]))
+            return framing.place_into(src, d.get("placement") or framing.cover_placement(W, H, src.width, src.height),
+                                      window, size, carry)
+        base = faces.base_layer(shot, layer)
+        have = sorted((d for d in self.drawings(shot["id"], base["id"]) if d.get("blob")), key=lambda d: d["frame"]) if base else []
+        under = None   # the frame of the base drawing this one is drawn on: the one that shows at f
+        if have:
+            at = timing.exposure([d["frame"] for d in have], f, base.get("cycle"))
+            shown = next(d for d in have if d["frame"] == (have[0]["frame"] if at is None else at))
+            under = shown["frame"]
+            carry = compose.carry_matrix(shot, member, shown["frame"], f) if base.get("carry") and shown["frame"] != f else None
+            add(self.store.put_blob_image(laid(shown, carry)),
+                f"The character's {'head' if base.get('part') == 'head' else 'whole'} drawing on its own layer (frame "
+                f"{shown['frame']}), already positioned on this canvas as it is shown at this frame: your {name} is a patch "
+                f"of it, laid over it. Copy everything around the {name} from it exactly (skin tone and shading, line weight, "
+                f"colors, any hair strands that cross the brows or cheeks) and change only the {name}")
+        face = faces.record(shot, member, part, f, step, on=under)
+        views = subject.get("views") or {}
+        if part == "mouth" and (views.get("mouths") or {}).get("approved"):
+            add(views["mouths"]["approved"]["blob"], f"MOUTH SHAPES of {subject['name']} (labeled): this frame's mouth is "
+                f"“{state['shape']}”: draw exactly that shape")
+        if (part == "eyes" or state["expression"]) and (views.get("expressions") or {}).get("approved"):
+            ex = f"This frame's expression: {state['expression']}" if state["expression"] else "Calm eyes and brows for this frame"
+            add(views["expressions"]["approved"]["blob"], f"EXPRESSION SHEET of {subject['name']}: how this face looks in "
+                f"each expression. {ex}")
+        for v in self._views_for_angle(subject, shot, member, f)[:2]:
+            add((views[v].get("approved") or {}).get("blob"), f"Model sheet of {subject['name']}, {v.replace('_', ' ')} view — "
+                "exact design to follow")
+        guide_img = guide.render_pose_guide(shot, f, size=size, cast_ids=[member["id"]], window=window, occlude=False,
+                                            shut=state["shape"] == "blink" if part == "eyes" else None)
+        gblob = self.store.put_blob_image(guide_img)
+        add(gblob, "POSE GUIDE for this exact frame, camera and canvas: a close-up of the head, with the mannequin's "
+                   + ("mouth in the shape to draw" if part == "mouth" else "eyes " + ("shut (a blink)" if state["shape"] == "blink" else "open")))
+        add(self.store.put_blob_image(guide.render_face_area(shot, f, member, part, size, window, guide_img)),
+            f"FACE AREA copy of the pose guide, for reading only (never draw its words or its dashed line): the dashed outline "
+            f"marks the patch of the {name} to draw, its place, size and tilt")
+        mine = [d for d in self.drawings(shot["id"], layer["id"]) if d.get("blob") and d["frame"] != f]
+        prev = max((d for d in mine if d["frame"] < f), key=lambda d: d["frame"], default=None)
+        nxt = min((d for d in mine if d["frame"] > f), key=lambda d: d["frame"], default=None)
+        for d, when in ((prev, "earlier"), (nxt, "later")):
+            C = compose.face_glue(shot, member, part, base, (d.get("face") or {}).get("on"), under,
+                                  d.get("made_for", d["frame"]), f) if d else None
+            if C is not None:
+                add(self.store.put_blob_image(laid(d, C)),
+                    f"Approved drawing of this character at frame {d['frame']} ({when} in this shot), the {name} as drawn for "
+                    f"another frame and placed where the head carries it now: the same design, line weight and color; this "
+                    f"frame's {name} changes as the pose guide and the words say")
+        if style:
+            add((style["views"]["sample"].get("approved") or {}).get("blob"), "Art style reference (style only)")
+        prompt = prompts.face_drawing(subject, shot, f, images, part=part, state=state, project=project, style=style,
+                                      direction=job["request"].get("direction", ""), note=job["request"].get("note", ""),
+                                      size=size)
+        return {"prompt": prompt, "images": images, "size": list(size), "cutout": True,
+                "key_color": subject.get("key_color", "#00ff00"), "fit": "contain", "guide": gblob, "placement": window,
+                "face": face}
+
     # What a job gives the model: the interface's "What the model sees" and the directors' view of it ----------------
     def job_inputs(self, job_id: str) -> dict:
         """The pictures and words a job gives the image model, with a plain-words account of each (sees.py).
@@ -3117,6 +3388,8 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
         elif preview:
             note = ("This drawing has not started. The studio picks the final pictures and words the moment it is ready to "
                     "start, so they may differ from these.")
+        elif frozen.get("note"):   # a fix the studio made itself, with no image model (studio_edit.py)
+            note = frozen["note"]
         else:
             note = ("The studio fixed these pictures and words when the drawing was queued: they are exactly what the image "
                     "model gets, and nothing else.")
@@ -3192,7 +3465,7 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
     def _job_about(self, job: dict) -> dict:
         """The job in a few plain words for a heading: {"verb": "draw", "what": "frame 12 of Mara", "shot": "Leap",
         "kind": "Key drawing"}."""
-        kind = {"key": "Key drawing", "inbetween": "In-between", "reference_view": "Reference view",
+        kind = {"key": "Key drawing", "inbetween": "In-between", "reference_view": "Reference view", "edit": "Edit of a drawing",
                 "background": "Background", "prop": "Set piece"}.get(job["type"], job["type"])
         verb, what, shot_name = "draw", job.get("title") or job["id"], None
         try:
@@ -3202,9 +3475,11 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
                 shot = self.shot(job["shot_id"])
                 shot_name = shot["name"]
                 layer = self._layer(shot, job["layer_id"]) if job.get("layer_id") else None
-                if job["type"] in ("key", "inbetween"):
+                if job["type"] in ("key", "inbetween", "edit"):
                     part = f" ({layer['part']} layer)" if layer.get("part") else ""
                     what = f"frame {job['frame']} of {self._cast(shot, layer['cast_id'])['name']}{part}"
+                    if job["type"] == "edit":
+                        verb, what = "edit", f"the marked part of {what}"
                 elif job["type"] == "background":
                     verb, what = "paint", f"the background “{layer['name']}”"
                 elif job["type"] == "prop":
@@ -3255,6 +3530,9 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
 
         shot = self.shot(shot_id)
         layer = self._layer(shot, layer_id)
+        if layer.get("part") in rig.FACE_PARTS:
+            raise StudioError(f"a {layer['part']} cel is not registered to a silhouette: the head's face frame places it, so there is "
+                              "nothing to conform again (draw it again to change it)")
         member = self._cast(shot, layer["cast_id"])
         done = []
         for d in self.drawings(shot_id, layer_id):
@@ -3356,6 +3634,11 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
         mannequin and, for an in-between, around its end drawings too, so all of them line up inside it."""
         from . import framing, guide
 
+        if part in rig.FACE_PARTS:   # a face part is drawn on a close-up of its patch of the head, wherever the head is
+            box = rig.face_bounds(shot, member, f, shot["width"], shot["height"], part)
+            if not box:
+                raise StudioError(f"{member['name']}'s face is not in front of the staging camera at frame {f}")
+            return framing.fit_window(box, margin=0.14)
         # End drawings are registered to the rig, so the mannequin's bounds at their frames already cover them;
         # their own (padded) windows would only make this canvas roomier and the character smaller on it.
         boxes = [rig.screen_bounds(shot, member, x, shot["width"], shot["height"], part) for x in [f, *onion]]
@@ -3443,7 +3726,8 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
         for l in shot["layers"]:
             ds = [d for d in drawings if d["layer_id"] == l["id"]]
             layers.append({"id": l["id"], "name": l["name"], "kind": l["kind"], "step": l.get("step"),
-                           "cast_id": l.get("cast_id"), "has_image": bool(l.get("blob")),
+                           "cast_id": l.get("cast_id"), **({"part": l["part"]} if l.get("part") else {}),
+                           "has_image": bool(l.get("blob")),
                            "keyed_props": sorted(k for k, v in l["transform"]["keys"].items() if v),
                            "drawings": {d["frame"]: d["status"] for d in ds},
                            **({"title": titles.describe(l)} if l.get("title") else {})})
@@ -3452,7 +3736,8 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
             "duration": shot["duration"], "seconds": round(shot["duration"] / shot["fps"], 2),
             "environment_id": shot.get("environment_id"),
             "cast": [{"id": c["id"], "name": c["name"], "asset_id": c["asset_id"], "layer_id": c["layer_id"],
-                      "pose_keys": [k["f"] for k in c["keys"]]} for c in shot["cast"]],
+                      "pose_keys": [k["f"] for k in c["keys"]], **({"blinks": c["blinks"]} if c.get("blinks") else {})}
+                     for c in shot["cast"]],
             "layers": layers,
             "camera3d_keys": [k["f"] for k in shot["camera3d"]["keys"]],
             "camera_keys": [k["f"] for k in shot["camera"]["keys"]],

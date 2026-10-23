@@ -324,6 +324,53 @@ export function project(cam, p, W, H, basis = cameraBasis(cam)) {
 
 export const focalPx = (cam, H) => (H / 2) / Math.tan(rad(cam.fov ?? 35) / 2);
 
+// Face parts (docs/design.md "Face layers"): the eyes (with the brows) and the mouth are small flat patches of the head drawing,
+// glued to the head drawing that shows (compositor-plate.js faceGlue); the 2D similarity from one face frame to another is the
+// step that takes a part to the face of a new head drawing. The same steps as animator/rig.py face_geometry / face_view / face_similarity; the constants come from /api/rig
+// (rig.face), so there is one copy of them.
+// AGENT-CONTRACT: change this and rig.py together (tests/test_face_layers.py runs both under node).
+export const isFacePart = (part) => part === 'eyes' || part === 'mouth';   // (rig.face.parts)
+export function faceGeometry(rig, world, body, part) {
+  const [c, r] = headLocal(rig, bodyShape(rig, body)), R = world.head.rot, hp = world.head.pos;
+  const [x0, y0, x1, y1] = rig.face.spec[part];
+  const ax = (x0 + x1) / 2, ay = (y0 + y1) / 2, az = Math.sqrt(Math.max(0.05, 1 - ax * ax - ay * ay));
+  const at = (x, y, z) => { const d = apply(R, [c[0] + r[0] * x, c[1] + r[1] * y, c[2] + r[2] * z]); return [hp[0] + d[0], hp[1] + d[1], hp[2] + d[2]]; };
+  return { anchor: at(ax, ay, az), corners: [at(x0, y0, az), at(x1, y0, az), at(x1, y1, az), at(x0, y1, az)],
+    up: [R[0][1], R[1][1], R[2][1]], facing: [R[0][2], R[1][2], R[2][2]], center: at(0, 0, 0) };
+}
+const turnAngle = (a) => { const t = 2 * Math.PI; return ((((a + Math.PI) % t) + t) % t) - Math.PI; };   // -pi <= a < pi
+
+// A face part as the camera sees it: {frame: [x, y, ppm, theta], yaw, pitch, seen, box} or null when its anchor is behind the camera.
+export function faceView(rig, cam, world, body, part, W, H) {
+  const g = faceGeometry(rig, world, body, part), F = rig.face;
+  const pa = project(cam, g.anchor, W, H);
+  if (!pa) return null;
+  const ppm = focalPx(cam, H) / Math.max(pa[2], 1e-4);
+  const pt = project(cam, g.anchor.map((v, i) => v + F.up * g.up[i]), W, H);
+  let theta = 0;
+  if (pt && Math.hypot(pt[0] - pa[0], pt[1] - pa[1]) > F.roll_min * F.up * ppm) theta = turnAngle(Math.atan2(pt[1] - pa[1], pt[0] - pa[0]) + Math.PI / 2);
+  const { right, up, fwd } = cameraBasis({ pos: cam.pos, target: g.center, roll: cam.roll || 0 });
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const x = dot(g.facing, right), y = dot(g.facing, up), z = dot(g.facing, fwd);
+  const pts = g.corners.map((c) => project(cam, c, W, H));
+  const box = pts.some((p) => !p) ? null : [Math.min(...pts.map((p) => p[0])), Math.min(...pts.map((p) => p[1])), Math.max(...pts.map((p) => p[0])), Math.max(...pts.map((p) => p[1]))];
+  return { frame: [pa[0], pa[1], ppm, theta], yaw: deg(Math.atan2(x, -z)), pitch: deg(Math.atan2(y, Math.hypot(x, z))), seen: -z, box };
+}
+export function faceAt(rig, shot, member, part, f, W, H) {
+  const world = solve(rig, evaluatePose(member.keys || [], f), member.body || {});
+  return faceView(rig, cameraAt(shot, f), world, member.body || {}, part, W, H);
+}
+// Whether two attitudes ({yaw, pitch} degrees) differ by more than a flat part can be carried over (rig.face_turned).
+export const faceTurned = (rig, a, b) => Math.abs((((a.yaw - b.yaw + 180) % 360) + 360) % 360 - 180) > rig.face.yaw || Math.abs(a.pitch - b.pitch) > rig.face.pitch;
+// The similarity (a canvas affine [a, b, c, d, e, f]) that takes a part drawn at face frame `a` onto face frame `b`
+// (rig.face_similarity): T(b.xy) . R(theta_b - theta_a) . S(ppm_b / ppm_a, within 1/4 and 4) . T(-a.xy).
+export function faceSimilarity(a, b) {
+  const [x0, y0, p0, t0] = a, [x1, y1, p1, t1] = b;
+  const k = Math.min(4, Math.max(0.25, p1 / p0)), th = turnAngle(t1 - t0);
+  const c = Math.cos(th) * k, s = Math.sin(th) * k;
+  return [c, s, -s, c, x1 - (c * x0 - s * y0), y1 - (s * x0 + c * y0)];
+}
+
 // Layout blocks that move --------------------------------------------------------------------------------------
 // The same steps as animator/rig.py (docs/design.md "Props that move"): a block with `keys` ({f, pos, rot [x, y, z] degrees, ease})
 // and/or `holds` ({cast_id, joint, from, to, offset, rot}: it follows that joint of that character from frame `from` to `to`) is
@@ -527,7 +574,8 @@ export function diamond(P, C, radius, rot = I3, girth = 1) {
 
 // Draw mannequins of the given cast ids (all when null) as seen from `cam` into a W x H area of a 2D canvas context.
 // opts: {camera, alpha=1, ghost=false (desaturated, for onion skins), highlight=castId (gold edges), mouths={castId: lip-sync
-// shape} (sound-math.js mouthsAt; a character not in it shows the resting mouth), outline=width of
+// shape} (sound-math.js mouthsAt; a character not in it shows the resting mouth), eyes={castId: 'blink'} (faces.js eyesAt: the
+// eyes of whoever is in it are shut, a short bar each), outline=width of
 // the facet edges in context units (only honored above two device pixels; the default is a one-pixel hairline),
 // interleave(sortedParts) -> [{at, draw(g)}] (extra drawables, e.g. layout blocks, painted after the first `at` parts
 // so they can hide a figure)}.
@@ -597,6 +645,9 @@ export function drawMannequins(g, rig, shot, f, castIds, W, H, opts = {}) {
         const toward = -dotv(b.facing, fwd);                                   // 1: the face looks at the lens
         const vx = pf[0] - sil.x, vy = pf[1] - sil.y;
         const phi = Math.hypot(vx, vy) > 0.5 ? Math.atan2(vy, vx) : 0;         // facing direction on the screen
+        const ax = apply(b.rot, [1, 0, 0]), pc0 = view(b.center), pc1 = view([b.center[0] + ax[0], b.center[1] + ax[1], b.center[2] + ax[2]]);
+        const hl = Math.hypot(pc1[0] - pc0[0], pc1[1] - pc0[1]), hang = hl > 1e-9 ? Math.atan2(pc1[1] - pc0[1], pc1[0] - pc0[0]) : 0;   // the face's horizontal on the screen
+        const shut = opts.eyes?.[cast.id] === 'blink';
         const eyes = [];
         for (const e of EYES) {
           const at = [e[0] * R[0], e[1] * R[1], e[2] * R[2]], pe = apply(b.rot, at);
@@ -617,7 +668,7 @@ export function drawMannequins(g, rig, shot, f, castIds, W, H, opts = {}) {
         };
         const mouth = !opts.ghost && toward > 0.02 ? { pts: (MOUTH_SHAPES[shape] || MOUTH_SHAPES.rest).map(onFace), teeth: shape === 'teeth' ? TEETH_SHAPE.map(onFace) : null } : null;
         parts.push({ depth: pc[2], b, cast, pc, r: rx, ry, box });
-        stream.push({ head: true, z: pc[2] - 0.5 * R[2], b, cast, pc, fig, sil, rb, pf, ps, pt, toward, phi, eyes, nb, faceLit, mouth });   // a little ahead of the neck it sits on
+        stream.push({ head: true, z: pc[2] - 0.5 * R[2], b, cast, pc, fig, sil, rb, pf, ps, pt, toward, phi, eyes, nb, faceLit, mouth, shut, hang });   // a little ahead of the neck it sits on
       }
     }
   }
@@ -666,7 +717,7 @@ export function drawMannequins(g, rig, shot, f, castIds, W, H, opts = {}) {
   };
 
   const paintHead = (it) => {
-    const { sil, rb, pf, ps, pt, toward, phi, eyes, nb, faceLit, mouth } = it;
+    const { sil, rb, pf, ps, pt, toward, phi, eyes, nb, faceLit, mouth, shut, hang } = it;
     const kc = kOf(it.pc[2], it.fig), c = SIDE.center;
     const squash = Math.max(Math.abs(toward), 0.12);                           // discs on the face foreshorten along its direction
     const nose = () => {   // a cone from the head's surface out to its tip
@@ -693,7 +744,10 @@ export function drawMannequins(g, rig, shot, f, castIds, W, H, opts = {}) {
       }
       for (const e of eyes) {
         const dx = e.p[0] - sil.x, dy = e.p[1] - sil.y, ang = Math.hypot(dx, dy) > 0.5 ? Math.atan2(dy, dx) : 0;
-        g.beginPath(); g.ellipse(e.p[0], e.p[1], EYE_R * rb * Math.max(e.cosv, 0.15), EYE_R * rb, ang, 0, TAU); g.fill();
+        g.beginPath();
+        if (shut) g.ellipse(e.p[0], e.p[1], EYE_R * rb * Math.max(e.cosv, 0.15), EYE_R * rb * 0.2, hang, 0, TAU);   // shut: a bar along the eye line
+        else g.ellipse(e.p[0], e.p[1], EYE_R * rb * Math.max(e.cosv, 0.15), EYE_R * rb, ang, 0, TAU);
+        g.fill();
       }
       g.restore();
     }

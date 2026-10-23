@@ -105,6 +105,8 @@ def resolve(store, shot: dict | None) -> dict | None:
     for m in sc.get("cast") or []:
         m = copy.deepcopy(m)
         m["keys"] = _shift_keys(m.get("keys"), -start)
+        if m.get("blinks"):
+            m["blinks"] = [b - start for b in m["blinks"]]   # (frames like the keys: scene frames in the scene, shot frames here)
         m["layer_id"] = layers.get(m["id"])
         out["cast"].append(m)
     out["objects"] = _shift_objects(copy.deepcopy(sc.get("objects") or []), -start)   # (keys and holds are in frames)
@@ -136,6 +138,8 @@ def split(store, view: dict) -> dict:
         if lid:
             cast_layers[m["id"]] = lid
         m["keys"] = _shift_keys(m.get("keys"), start)
+        if m.get("blinks"):
+            m["blinks"] = [b + start for b in m["blinks"]]
         cast.append(m)
     sc["cast"] = cast
     sc["objects"] = _shift_objects(copy.deepcopy(view.get("objects") or []), start)

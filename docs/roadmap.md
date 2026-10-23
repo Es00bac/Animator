@@ -15,6 +15,12 @@ everything the person does; what it does never makes the person's work irrelevan
   (library sheets excepted). Switching focus is explicit. *Built: the top bar's chip says "Drawing now: <shot>" or "All
   shots", its menu sets or lifts the focus and says in plain words what that does; the focus lifts itself when its shot is
   deleted or cut away, and the director is told (docs/design.md "Scenes and cameras").*
+- **Review in the shot.** A frame can only be judged where it sits, so a drawing awaiting review is shown in place in the Composite view (and in playback), exactly where
+  it will be once approved, with a review bar: approve, say what is wrong and what to do about it (edit only a part, redraw, move or resize, ask the director), compare with the
+  current drawing, step through the drawings waiting. *Built (docs/design.md "Reviewing in the shot")*: a brush or lasso marks one part of a drawing and only that part is redrawn (the
+  studio pastes the image model's answer back under a feathered mark, so nothing outside it changes), two fixes need no model (match the part's colours to the character sheet, take it
+  from another frame), a drawing is moved or resized by hand, the director's `job_redraw` takes a `region` and `render_frame` can show candidates, and a live line says what is happening
+  (with Follow along). Still to come: region edits of backgrounds and set pieces.
 - **Frame states on the timeline.** Each cel layer row shows per frame: approved drawing, held, in review, drawing now,
   queued, waiting, missing; click a frame to see its drawing, guide and job. *Built, with one more state: **out of date**, a
   drawing made from something that has since changed (its pose, the camera, a key it was drawn between, the model sheet), with the
@@ -98,7 +104,8 @@ workspace they came from.
 
 ## Phase 6 — Articulated cut-outs ("stamp" pieces)
 - A character can be drawn once as parts (head, torso, upper/lower arms, hands, legs) from its sheet; the rig poses the
-  parts directly for small motions, and only frames that need real drawing are generated. Split head layers (done)
+  parts directly for small motions, and only frames that need real drawing are generated. Split head layers and face layers
+  (done: eyes and mouth patches glued to the head drawing that shows and cut to its outline, a mouth shape drawn once; docs/design.md "Split cels and face layers")
   generalize to any part.
 
 ## Principles (the person, 2026-10-22)

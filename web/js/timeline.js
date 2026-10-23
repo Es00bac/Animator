@@ -20,6 +20,7 @@ import { soundHeader } from './timeline-sound.js';
 import { soundActions } from './sound-actions.js';
 import { onDecoded } from './sound.js';
 import { KIND_NAME, SECONDS } from './sound-math.js';
+import { PART_HINT, PART_NAME } from './faces.js';
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const load = (k, d) => { try { const v = localStorage.getItem(`animator.tl.${k}`); return v === null ? d : JSON.parse(v); } catch { return d; } };
@@ -223,9 +224,9 @@ export function mount(container, ctx) {
     }
     const l = row.layer, hidden = l.visible === false, cel = row.type === 'cel';
     const odd = cel ? Object.keys(row.fs?.outdated || {}).length : 0;   // its drawings that were made from something that has since changed
-    const sub = cel ? `${row.counts.approved} of ${row.counts.total} approved` : (KIND_LABEL[kindOf(l)] || l.kind);
+    const sub = cel ? `${l.part ? `${PART_NAME[l.part].toLowerCase()} · ` : ''}${row.counts.approved} of ${row.counts.total} approved` : (KIND_LABEL[kindOf(l)] || l.kind);
     return el('div', { class: `tl-head layer${S.isSelected(row) ? ' sel' : ''}${hidden ? ' off' : ''}`, style, role: 'button', tabindex: '0',
-      title: `${l.name} — ${KIND_LABEL[kindOf(l)] || l.kind}${odd ? `. ${odd} of its drawings ${odd === 1 ? 'is' : 'are'} out of date: made from something that has since changed (see the line above the timeline)` : ''}`,
+      title: `${l.name} — ${KIND_LABEL[kindOf(l)] || l.kind}${l.part ? `\n${PART_HINT[l.part]}` : ''}${odd ? `. ${odd} of its drawings ${odd === 1 ? 'is' : 'are'} out of date: made from something that has since changed (see the line above the timeline)` : ''}`,
       onclick: () => selectRow(row), onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); selectRow(row); } },
       oncontextmenu: (e) => { e.preventDefault(); selectRow(row); showMenu(layerItems(row), e.clientX, e.clientY, l.name); } },
     el('button', { type: 'button', class: 'tl-eye', title: hidden ? 'Show this layer' : 'Hide this layer', 'aria-pressed': String(!hidden), onclick: (e) => { e.stopPropagation(); act.setVisible(l, hidden); } }, icon(hidden ? 'eyeoff' : 'eye', 15)),
@@ -298,9 +299,10 @@ export function mount(container, ctx) {
     const f = ctx.state.frame;
     if (row.type === 'cel') {
       const span = act.fillSpan(row, f);
-      items.push({ label: row.byFrame.has(f) ? `Redraw key at frame ${f}` : `Draw key at frame ${f}`, hint: 'a new key drawing of this pose', run: () => act.drawKey(row, f) },
+      items.push({ label: row.byFrame.has(f) ? `Redraw key at frame ${f}` : `Draw key at frame ${f}`, hint: row.face ? `a new drawing of the ${row.layer.part} as this frame needs it` : 'a new key drawing of this pose', run: () => act.drawKey(row, f) },
         { label: `Review a sequence around frame ${f}`, hint: 'play the frames around it together and see what the numbers find in the drawings', run: () => ctx.showSequence({ layerId: row.layer.id, frame: f }) },
-        { label: span ? `Fill in-betweens, frames ${span.start} → ${span.end}` : 'Fill in-betweens', hint: span ? `${span.count} slot${span.count === 1 ? '' : 's'} on ${cadenceName(span.step)}, middle first` : 'put the playhead between two drawings', disabled: !span || span.count < 1, run: () => act.fillInbetweens(row, f) },
+        row.face ? { label: `Plan the ${row.layer.part}`, hint: 'a drawing wherever the voice, a blink, an expression or the head’s turn changes it; one already drawn is shown again', run: () => act.planFace(row) }
+          : { label: span ? `Fill in-betweens, frames ${span.start} → ${span.end}` : 'Fill in-betweens', hint: span ? `${span.count} slot${span.count === 1 ? '' : 's'} on ${cadenceName(span.step)}, middle first` : 'put the playhead between two drawings', disabled: !span || span.count < 1, run: () => act.fillInbetweens(row, f) },
         { sep: true },
         ...[1, 2, 3].map((n) => ({ label: `Draw on ${cadenceName(n)}${row.layer.step === n ? '  ✓' : ''}`, hint: n === 1 ? 'every frame' : `every ${n === 2 ? '2nd' : '3rd'} frame`, run: () => act.setCadence(row.layer, n) })));
       const odd = outdatedList(ctx.state.frames, { layerId: row.id }).filter((d) => !d.redrawing);   // drawings made from something that has since changed
@@ -329,7 +331,8 @@ export function mount(container, ctx) {
     selBox.replaceChildren(...[   // (a button that is not there is left out: replaceChildren would write null as a word)
       el('span', { class: 'tl-sel-name', title: 'The selected drawing layer' }, row.layer.name),
       mk('pencil', row.byFrame.has(f) ? `Redraw key at f${f}` : `Draw key at f${f}`, 'Ask the image worker for a key drawing of the pose at the playhead', () => act.drawKey(row, f)),
-      mk('fill', span ? `Fill in-betweens f${span.start} → f${span.end}` : 'Fill in-betweens', span ? `Plan ${span.count} in-betweens between the drawings before and after the playhead, middle first (${cadenceName(step)})` : 'Put the playhead between two drawings of this layer', () => act.fillInbetweens(row, f), !span || span.count < 1),
+      row.face ? mk('fill', `Plan the ${row.layer.part}`, `Ask for a ${row.layer.part} drawing wherever the voice, a blink, an expression or the head's turn changes it; a drawing already made for the same shape is shown again, so only the new shapes are drawn`, () => act.planFace(row))
+        : mk('fill', span ? `Fill in-betweens f${span.start} → f${span.end}` : 'Fill in-betweens', span ? `Plan ${span.count} in-betweens between the drawings before and after the playhead, middle first (${cadenceName(step)})` : 'Put the playhead between two drawings of this layer', () => act.fillInbetweens(row, f), !span || span.count < 1),
       mk('eye', 'What the model sees', jobId ? `Everything the image model is given for the drawing at frame ${f}: the pictures, in order, and the words, explained` : `Nothing was drawn for frame ${f}, so the image model was given nothing. Click a frame in the strip that has a drawing, or draw a key here first.`, () => ctx.showModelSees(jobId), !jobId),
       odd ? mk('redo', `Redraw outdated (${odd})`, `Ask for a new attempt of the ${odd} drawing${odd === 1 ? '' : 's'} of this layer that ${odd === 1 ? 'was' : 'were'} made from something that has since changed (the pose or the camera at ${odd === 1 ? 'its' : 'their'} frame, a neighbouring key that was redrawn, the model sheet). The old ones stay until a new one is approved.`, () => redrawOutdated(ctx, { layerId: row.id })) : null,
       el('div', { class: 'tl-seg', title: 'How often a new drawing is made' }, [1, 2, 3].map((n) => el('button', { type: 'button', class: step === n ? 'on' : '', title: `On ${cadenceName(n)}: ${cadenceHint(n)}`, onclick: () => act.setCadence(row.layer, n), onmousedown: (e) => e.preventDefault() }, cadenceName(n))))].filter(Boolean));
@@ -442,6 +445,7 @@ export function mount(container, ctx) {
       }
       const job = hit.strip && hit.strip.job_id;   // a cell of the frame strip: its frame, and the job behind it
       if (job && ctx.state.selection.jobId !== job) ctx.select('jobId', job);
+      if (job && hit.strip.state === 'review') ctx.emit('review-cell', { job_id: job, frame: hit.frame });   // an "In review" frame: the Composite view shows it in place (stage-review.js)
     }
     ctx.state.playing = false;
     scrub = { id: e.pointerId };
