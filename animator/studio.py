@@ -127,6 +127,12 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
     def project(self, id: str) -> dict:
         return self._get("projects", id)
 
+    def style_of(self, shot: dict | None, project: dict | None) -> dict | None:
+        """The style a drawing of the shot is made in: the shot's own (`style_id`: an opening drawn unlike its episode, one style
+        per part of it), else the project's; None without either."""
+        sid = (shot or {}).get("style_id") or (project or {}).get("style_id")
+        return self.store.get("assets", sid) if sid else None
+
     def set_why(self, why: str):
         """The reason the person gave for the request being handled on this thread (X-Animator-Why)."""
         self._why.value = why or ""
@@ -932,7 +938,7 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
 
     def update_shot(self, id: str, changes: dict, by: str = "user") -> dict:
         allowed = {"name", "action", "duration", "fps", "environment_id", "transition_in", "transition_out",
-                   "depth_sort", "lights", "plan", "look"}
+                   "depth_sort", "lights", "plan", "look", "style_id"}
         with self.lock:
             shot = self.shot(id)
             planned = None   # what the plan's change was, in words (docs/design.md "Shot plans")
@@ -945,6 +951,14 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
                                       "point on the timeline's Cuts row (scene_cuts) instead.")
                 if k == "look":   # sky, fog and bloom of the lit animatic (a shot of a scene: the scene's look)
                     self._set_look(shot, v)
+                    continue
+                if k == "style_id":   # the shot's own style, over the project's (style_of); empty: the project's again
+                    if v:
+                        if self.asset(v)["kind"] != "style":
+                            raise StudioError("style_id names a style of the library (an asset of kind style)")
+                        shot["style_id"] = v
+                    else:
+                        shot.pop("style_id", None)
                     continue
                 if k == "plan":
                     plan, planned = shotplan.merge(shot.get("plan"), v, by)   # (the person alone ticks a judged criterion)
@@ -3073,7 +3087,7 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
             layer = self._layer(shot, job["layer_id"])
             member = self._cast(shot, layer["cast_id"])
             subject = self.asset(member["asset_id"])
-            style = self.store.get("assets", project.get("style_id")) if project and project.get("style_id") else None
+            style = self.style_of(shot, project)
             f = job["frame"]
             W, H = shot["width"], shot["height"]
             t, onion, ends = None, [], []
@@ -3222,7 +3236,7 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
             shot = self.shot(job["shot_id"])
             env_id = job["request"].get("environment_id")
             env = self.asset(env_id) if env_id else None
-            style = self.store.get("assets", project.get("style_id")) if project and project.get("style_id") else None
+            style = self.style_of(shot, project)
             from . import framing
 
             W, H = shot["width"], shot["height"]
@@ -3310,7 +3324,7 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
             shot = self.shot(job["shot_id"])
             obj = self._find(shot["objects"], job["object_id"], "layout block")
             item = self.asset(obj["asset_id"])
-            style = self.store.get("assets", project.get("style_id")) if project and project.get("style_id") else None
+            style = self.style_of(shot, project)
             W, H = shot["width"], shot["height"]
             box = guide.block_bounds(shot, obj, job.get("frame") or 0, W, H)
             if not box:

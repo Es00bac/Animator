@@ -274,6 +274,35 @@ class WordsTest(InputsCase):
         self.assertTrue(set(found) <= set(sees.kind_names()))
         return got
 
+    def test_a_shots_own_style_is_the_one_its_drawings_are_made_in(self):
+        """An opening drawn unlike its episode: the shot's style_id wins over the project's, and only a library style is taken."""
+        s = self.s
+        shot_id = self.shot["id"]
+        episode = s.create_asset("style", "TV anime", "flat cel colours")
+        opening = s.create_asset("style", "Gold Relay", "black and gold engraving")
+        s.import_view(episode["id"], "sample", png((40, 160, 60)))
+        s.import_view(opening["id"], "sample", png((220, 180, 40)))
+        s.update_project(self.project["id"], {"style_id": episode["id"]})
+        for f in (0, 12):
+            self.approved_drawing(self.layer, f)
+
+        def style_blob(st):
+            return s.asset(st["id"])["views"]["sample"]["approved"]["blob"]
+
+        def given():
+            return {i["blob"] for i in s.job_inputs(s.request_key(shot_id, self.layer, 4)["id"])["images"]}
+
+        self.assertIn(style_blob(episode), given())
+        s.update_shot(shot_id, {"style_id": opening["id"]})
+        self.assertEqual(s.shot(shot_id)["style_id"], opening["id"])
+        self.assertIn(style_blob(opening), given())
+        self.assertNotIn(style_blob(episode), given())
+        with self.assertRaisesRegex(Exception, "style of the library"):
+            s.update_shot(shot_id, {"style_id": self.mara["id"]})
+        s.update_shot(shot_id, {"style_id": ""})
+        self.assertNotIn("style_id", s.shot(shot_id))
+        self.assertIn(style_blob(episode), given())
+
     def test_every_kind_of_job(self):
         s = self.s
         shot_id, member = self.shot["id"], self.cast

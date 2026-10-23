@@ -495,13 +495,13 @@ tool("shot_get", "Shot summary: cast with pose-key frames, layers with drawing s
      "blocks, open notes, previs_state, plan. full=true: whole document (large).",
      {"shot_id": SHOT_DOC, "full": BOOL()}, ["shot_id"],
      fn=lambda api, a: api.get(f"/api/shots/{a['shot_id']}" + ("" if a.get("full") else "/summary")), ro=True)
-tool("shot_update", "Change name, action, duration (frames), fps, environment_id, transition_in/out ({type, frames}; "
-     "default cut), plan.",
-     {"shot_id": SHOT, "name": STR(), "action": STR(), "duration": INT(), "fps": INT(), "environment_id": STR(),
+tool("shot_update", "Change name, action, duration (frames), fps, environment_id, transition_in/out ({type, frames}), "
+     "plan, style_id (over the project's style).",
+     {"shot_id": SHOT, "name": STR(), "action": STR(), "duration": INT(), "fps": INT(), "environment_id": STR(), "style_id": STR(),
       "transition_in": OBJ(), "transition_out": OBJ(),
       "lights": ARR("Light rig: {name, role key|fill|rim|practical|ambient, color, intensity, dir|pos, keys}", OBJ()),
       "look": OBJ("Lit look {sky [top, horizon], fog {color, near, far}, bloom 0..1}: merged by key, null removes"),
-      "depth_sort": BOOL("Re-stack cast and set by camera depth each frame"),
+      "depth_sort": BOOL("Re-stack by camera depth per frame"),
       "plan": OBJ("Shot plan, merged by field (see studio_guide). Only the person ticks judged criteria.")},
      http=("PATCH", "/api/shots/{shot_id}"), post=lambda r, a: _shot(r))
 
@@ -735,8 +735,8 @@ tool("review_sequence", "SEE and judge a run of drawn frames together, from thei
      {"shot_id": SHOT, "layer_id": STR("A cel layer (default every character layer)"), "start": FRAME, "end": FRAME,
       "overlay": BOOL("Mannequins over the drawings")}, ["shot_id", "start", "end"], fn=_review_sequence, ro=True)
 tool("paint_background", "Queue a background plate from the layout guide (staging camera at `frame`, blocks, scale figures) and "
-     "the environment. extend=[l,t,r,b] paints beyond the frame for 2D pans. If the staging camera turns, use mapped=true "
-     "(pinned in 3D) with cover=[first,last], on several layers (`name`) for big turns.",
+     "the environment. extend=[l,t,r,b] paints beyond the frame for 2D pans. A turning camera: mapped=true (pinned in 3D), "
+     "cover=[first,last], several layers (`name`) for big turns.",
      {"shot_id": SHOT, "layer_id": STR("Background layer; default the first"), "environment_id": STR("Default: the shot's"),
       "direction": DIRECTION, "extend": ARR("[left, top, right, bottom] fractions of the frame to paint beyond it", NUM()),
       "frame": FRAME, "mapped": BOOL("Pin the plate in the 3D world (camera-mapped)"),
@@ -744,7 +744,7 @@ tool("paint_background", "Queue a background plate from the layout guide (stagin
       "depth": NUM("Mapped plates: meters to the card (parallax); default infinitely far"),
       "name": STR("Paint onto a new background layer with this name"),
       "blocks": ARR("Block ids the guide shows (default all that stand still; [] none)", STR()),
-      "context": BOOL("Include the shot's action text (default true)"),
+      "context": BOOL("Give the shot's action text (default true)"),
       "view": OBJ("Mapped plates: {pos, target, fov} instead of the staging camera (a sky: target above pos)")},
      http=("POST", "/api/shots/{shot_id}/background"), post=lambda r, a: _job(r))
 
@@ -827,7 +827,7 @@ def _voices_list(api, a):
     return api.get("/api/voices/library" if library else "/api/voices", **a)
 
 
-tool("voices_list", "Voices to cast with: the account's, or with library=true ElevenLabs' public Voice Library of voice actors, "
+tool("voices_list", "Voices to cast: the account's, or (library=true) ElevenLabs' public Voice Library of actors, "
      "filtered by gender, age (young|middle_aged|old), accent, language (en), use_case (characters_animation, "
      "narrative_story...), category; a library voice has the public_owner_id voice_save needs. `search` matches name, "
      "description, labels.",

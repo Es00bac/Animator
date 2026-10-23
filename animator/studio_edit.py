@@ -195,7 +195,7 @@ class EditMixin:
         member = self._cast(shot, layer["cast_id"])
         subject = self.asset(member["asset_id"])
         project = self.store.get("projects", shot["project_id"])
-        style = self.store.get("assets", project.get("style_id")) if project and project.get("style_id") else None
+        style = self.style_of(shot, project)
         f = job["frame"]
         with Image.open(self.store.blob_path(b["blob"])) as im:
             base = im.convert("RGBA")
@@ -259,7 +259,7 @@ class EditMixin:
         layer = self._layer(shot, job["layer_id"])
         member = self._cast(shot, layer["cast_id"])
         subject = self.asset(member["asset_id"])
-        style = self.store.get("assets", project.get("style_id")) if project and project.get("style_id") else None
+        style = self.style_of(shot, project)
         part, f, step = layer["part"], job["frame"], faces.step_of(layer)
         ctx = strategies.of(project)   # (animator/context.py)
         W, H = shot["width"], shot["height"]
