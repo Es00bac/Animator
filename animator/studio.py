@@ -122,7 +122,7 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
 
     def shot(self, id: str) -> dict:
         """A shot as the studio works on it: a shot linked to a scene carries the scene's action in shot frames."""
-        return scenes.resolve(self.store, self._get("shots", id))
+        return scenes.resolve(self.store, self._get("shots", id), fresh=True)
 
     def project(self, id: str) -> dict:
         return self._get("projects", id)

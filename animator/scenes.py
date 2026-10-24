@@ -97,7 +97,7 @@ def cut_of(scene: dict, ln: dict) -> dict | None:
     return next((c for c in scene.get("cuts") or [] if c.get("camera_id") == ln.get("camera_id") and int(c.get("start", -1)) == start), None)
 
 
-def resolve(store, shot: dict | None) -> dict | None:
+def resolve(store, shot: dict | None, fresh: bool = False) -> dict | None:
     """The shot with its scene's action, in shot frames (for a linked shot a copy that shares nothing with `shot` or with any
     stored document; the shot itself otherwise). The scene is parsed afresh from the store here and nothing else holds it, so
     its parts go into the view as they are: copying a whole episode scene (a megabyte of pose keys) cost a second a read."""
@@ -108,7 +108,9 @@ def resolve(store, shot: dict | None) -> dict | None:
     if not sc:
         return shot
     start = int(ln.get("start") or 0)
-    out = copy.deepcopy(shot)
+    # fresh: the caller parsed `shot` from the store just now and keeps nothing of it, so the view may be it (a shot whose vector layers
+    # hold thousands of shapes is megabytes, and copying it took a second a read)
+    out = dict(shot) if fresh else copy.deepcopy(shot)
     layers = shot.get("cast_layers") or {}
     out["cast"] = []
     for m in sc.get("cast") or []:
@@ -187,7 +189,7 @@ def split(store, view: dict) -> dict:
     changed = json.dumps(sc, separators=(",", ":")) != before
     if changed:
         store.put("scenes", sc)
-    shot = {k: copy.deepcopy(v) for k, v in view.items() if k not in SCENE_FIELDS and k != "camera3d"}
+    shot = {k: v for k, v in view.items() if k not in SCENE_FIELDS and k != "camera3d"}   # (serialised at once: not copied)
     shot["cast_layers"] = cast_layers
     store.put("shots", shot)
     if changed:
