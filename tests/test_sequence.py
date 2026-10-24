@@ -723,6 +723,45 @@ class SequenceTest(unittest.TestCase):
         with self.assertRaisesRegex(sequence.SequenceError, "not a key drawing, in-between or edit"):
             sequence.context(run.store, run.shot, reference["id"])
 
+    def test_a_batch_waiting_for_review_is_judged_among_its_own_drawings(self):
+        run = self.run_of(duration=24, walk=True)
+        jobs = {}
+        for f in (0, 6, 12, 18):   # four keys drawn at once, none approved yet
+            run.store.put("drawings", {"id": new_id("drw"), "shot_id": run.shot_id, "layer_id": run.layer_id, "frame": f, "status": "review",
+                                       "origin": "key", "level": 0, "blob": None, "job_id": None, "history": [], "placement": None})
+            jobs[f] = run.candidate(f, *run.mannequin(f))
+        alone = sequence.context(run.store, run.shot, jobs[12]["id"], neighbours=False)
+        self.assertEqual({c["kind"]: c["status"] for c in alone["checks"]}["size"], "unchecked")   # (what it said before: too few drawings)
+        self.assertEqual((alone["neighbours"], alone["waiting"]), ("approved", []))
+        ctx = sequence.context(run.store, run.shot, jobs[12]["id"])
+        status = {c["kind"]: c for c in ctx["checks"]}
+        self.assertEqual(status["size"]["status"], "ok", status["size"]["text"])         # the others stand in their frames: a typical size
+        self.assertEqual(status["pose"]["status"], "ok", status["pose"]["text"])
+        self.assertEqual((ctx["before"], ctx["after"]), (6, 18))
+        self.assertEqual(ctx["neighbours"], "waiting")
+        self.assertEqual([(w["frame"], w["job_id"]) for w in ctx["waiting"]], [(f, jobs[f]["id"]) for f in (0, 6, 18)])   # marked as such
+        self.assertIn("frames 0, 6 and 18 around it are waiting for review too", ctx["summary"])
+        px = np.asarray(sequence.strip(run.store, run.shot, jobs[12]["id"]).convert("RGB"))
+        self.assertGreater(int((px == np.array(sequence.UNDER_REVIEW)).all(axis=2).sum()), 300)   # this one in blue...
+        self.assertGreater(int((px == np.array(sequence.WAITING)).all(axis=2).sum()), 300)         # ...the others waiting, in grey
+        bad = run.candidate(6, *run.mannequin(6, recolor=swap_rb))   # a neighbour with a fault is named, and how to answer it said
+        ctx = sequence.context(run.store, run.shot, jobs[12]["id"])
+        colour = {c["kind"]: c for c in ctx["checks"]}["colour"]
+        self.assertEqual(colour["status"], "flag", colour["text"])
+        self.assertIn("frame 6, also waiting for review: reject it with the note", colour["text"])
+        self.assertIn(bad["id"], [w["job_id"] for w in ctx["waiting"]])
+
+    def test_a_placement_fixed_in_review_is_judged_again(self):
+        run = self.run_of(duration=12)
+        run.draw_all(range(12))
+        image, window = run.mannequin(6)
+        job = run.candidate(6, image, [window[0] + 40, window[1], window[2], window[3]])
+        first = sequence.review(run.store, run.shot, run.layer_id, 0, 11, candidates=sequence.candidate_jobs(run.store, run.shot_id, [job["id"]]))
+        self.assertIn("silhouette", kinds(first))                                  # 40 px off its place: a pop
+        self.s.set_placement(window, job_id=job["id"], by="user")                 # the person drags it where it belongs
+        again = sequence.review(run.store, run.shot, run.layer_id, 0, 11, candidates=sequence.candidate_jobs(run.store, run.shot_id, [job["id"]]))
+        self.assertNotIn("silhouette", kinds(again), "the same frames, the new window: not the answer kept for the old one")
+
     def test_the_context_judges_the_drawing_among_its_neighbours_and_the_guide(self):
         run = self.run_of(duration=24, walk=True)
         run.draw_all(range(24))

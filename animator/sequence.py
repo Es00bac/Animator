@@ -1632,6 +1632,8 @@ _LOCK = threading.Lock()
 
 
 def _digest(store, shot, layers, start, end, candidates=()) -> str:
+    """What an answer depends on: the shot, its drawings (with their windows), front sheets, waiting redraws and the candidates (their
+    pictures and the windows they will have: a placement fixed while a drawing is in review is another answer)."""
     docs = [[d["id"], d.get("blob"), d.get("placement"), len(d.get("history") or []), d.get("approved_job"), d.get("job_id")]
             for l in layers for d in store.list("drawings", shot_id=shot["id"], layer_id=l["id"])]
     sheets = []
@@ -1641,7 +1643,7 @@ def _digest(store, shot, layers, start, end, candidates=()) -> str:
         sheets.append({k: (v.get("approved") or {}).get("blob") for k, v in ((a or {}).get("views") or {}).items()})
     waiting = sorted((j["id"], j["status"]) for j in store.list("jobs", shot_id=shot["id"])
                      if j.get("drawing_id") and j["status"] in ("waiting", "queued", "running", "review"))
-    raw = json.dumps([shot, docs, sheets, waiting, [l["id"] for l in layers], start, end, [(c["job_id"], c["blob"]) for c in candidates]],
+    raw = json.dumps([shot, docs, sheets, waiting, [l["id"] for l in layers], start, end, [(c["job_id"], c["blob"], c.get("placement")) for c in candidates]],
                      sort_keys=True, default=str)
     return hashlib.sha1(raw.encode()).hexdigest()
 
@@ -1779,6 +1781,7 @@ COLOURS = {"high": (214, 60, 52), "medium": (232, 140, 30), "low": (214, 168, 30
 TAGS = {"silhouette": "pop", "palette": "colour", "contact": "slip", "scale": "size", "design": "model", "pose": "pose",
         "hold": "hold", "missing": "empty"}
 UNDER_REVIEW = (66, 120, 255)   # the outline of the drawing under review
+WAITING = (128, 136, 156)       # ... and of the other drawings waiting for review next to it (`context`)
 _BACKDROP = "#e4e1da"
 
 
@@ -1858,13 +1861,14 @@ def _tag(draw, right: float, y: int, text: str, fill, font, height: int) -> floa
 
 
 def sheet(store, shot: dict, result: dict, overlay=False, backdrop: str = "shot", width: int = 1280,
-          cache: dict | None = None, columns: int | None = None, frames: list | None = None) -> Image.Image:
+          cache: dict | None = None, columns: int | None = None, frames: list | None = None, focus: str | None = None) -> Image.Image:
     """The contact sheet: the frames of the review side by side in order, each with its number (and the drawing it shows when
     that is another frame), flagged frames outlined in the colour of their worst flag and tagged with its kind. A drawing under
     review (result["candidates"], in place as if approved) is outlined in blue and tagged, thicker in its own frame.
     overlay: False, True (the mannequins faintly over the drawings) or "both" (a row of the frames as they are, then the same
     frames with the guide over them). columns: a fixed number of cells to a row (a strip). frames: these frames of the
-    review (in order) instead of all of them."""
+    review (in order) instead of all of them. focus: the job of the one drawing being judged (`context`): only it is in blue;
+    the other drawings waiting for review around it are outlined thin in grey and tagged "waiting"."""
     if backdrop not in BACKDROPS:
         raise SequenceError("backdrop is shot (the shot's background) or plain")
     layers = [next(l for l in shot["layers"] if l["id"] == x["id"]) for x in result["layers"]]
@@ -1905,17 +1909,24 @@ def sheet(store, shot: dict, result: dict, overlay=False, backdrop: str = "shot"
             img.paste(pic.resize((cw, ch), Image.LANCZOS), (cx, cy + label_h))
             box = (cx - 1, cy + label_h - 1, cx + cw, cy + label_h + ch)
             flag, is_under = worst.get(f), f in under
-            if is_under:
+            nearby = is_under and focus is not None and under[f] != focus   # (another drawing waiting for review, next to the one judged)
+            if nearby:
+                _outline(draw, box, WAITING, 2)
+            elif is_under:
                 _outline(draw, box, UNDER_REVIEW, 4 if f in own else 2)
             if flag:
-                _outline(draw, box, COLOURS[flag[1]], 3, inset=4 if is_under and f in own else 2 if is_under else 0)
+                _outline(draw, box, COLOURS[flag[1]], 3, inset=4 if is_under and not nearby and f in own else 2 if is_under else 0)
             d = shown_at.get(f)
             label = ("guide " if ov and len(variants) > 1 else "") + f"f{f}" + (
                 f" · d{d}" if d is not None and d != f else "" if d is not None else " · none")
             draw.text((cx + 2, cy + 1), label, font=font, fill=(235, 235, 235))
             room = cw - draw.textlength(label, font=font) - 10
             right = cx + cw
-            if is_under:
+            if nearby:
+                if room >= draw.textlength("waiting", font=small) + 8:
+                    right = _tag(draw, right, cy + 1, "waiting", WAITING, small, label_h - 2)
+                    room -= cx + cw - right
+            elif is_under:
                 text = "under review" if room >= draw.textlength("under review", font=small) + 8 else "review"
                 if room >= draw.textlength(text, font=small) + 8:
                     right = _tag(draw, right, cy + 1, text, UNDER_REVIEW, small, label_h - 2)
@@ -1941,11 +1952,15 @@ CHECKS = (("pop", "Pop", ("silhouette", "hold")), ("colour", "Colour", ("palette
           ("size", "Size", ("scale",)), ("pose", "Pose", ("pose",)))
 
 
-def _context_view(store, shot: dict, job_id: str, around: int = CONTEXT_AROUND):
+def _context_view(store, shot: dict, job_id: str, around: int = CONTEXT_AROUND, neighbours: bool = True):
     """(context, view): the context `context` returns, and the review result `sheet` draws the strip from."""
-    cands = candidate_jobs(store, shot["id"], [job_id])
-    cand = cands[0]
+    mine = candidate_jobs(store, shot["id"], [job_id])
+    cand = mine[0]
     layer = cel_layers(shot, cand["layer_id"])[0]
+    # the other drawings of the layer waiting for review stand in their frames too (a batch is judged among its own drawings), but never in
+    # this one's: it always shows itself there
+    others = [c for c in candidate_jobs(store, shot["id"]) if c["layer_id"] == cand["layer_id"] and c["frame"] != cand["frame"]] if neighbours else []
+    cands = others + mine
     duration, f = int(shot["duration"]), cand["frame"]
     if not 0 <= f < duration:
         raise SequenceError(f"this drawing is for frame {f}, but the shot has frames 0-{duration - 1}")
@@ -1993,7 +2008,10 @@ def _context_view(store, shot: dict, job_id: str, around: int = CONTEXT_AROUND):
         hit, gap = [fl for fl in flags if fl["kind"] in kinds], [fl for fl in gaps if fl["kind"] in kinds]
         if hit:
             top = max(hit, key=lambda x: x["score"])
-            odd = "" if top["action"]["frame"] == f else f" (The drawing to fix is the one of frame {top['action']['frame']}, not this one.)"
+            odd = "" if top["action"]["frame"] == f else (
+                f" (The drawing to fix is the one of frame {top['action']['frame']}, also waiting for review: reject it with the note; "
+                f"not this one.)" if top["action"]["under_review"] else
+                f" (The drawing to fix is the one of frame {top['action']['frame']}, not this one.)")
             checks.append({"kind": kind, "label": label, "status": "flag", "severity": top["severity"], "text": top["text"] + odd,
                            "flag": top["id"]})
             continue
@@ -2012,35 +2030,47 @@ def _context_view(store, shot: dict, job_id: str, around: int = CONTEXT_AROUND):
                        "text": (said or skip[kind]) if unchecked else ok[kind]})
     said = [c["label"].lower() for c in checks if c["status"] == "flag"]
     left = [c["label"].lower() for c in checks if c["status"] == "unchecked"]
+    # the neighbours that are themselves waiting for review (judged as if approved, like this one)
+    job_of = {c["frame"]: c["job_id"] for c in others}
+    waiting = [{"frame": d, "job_id": job_of[d]} for d in sorted({r["shown"] for r in lay["rows"] if r.get("candidate") and r["candidate"] != job_id})
+               if d in job_of]
+    also = (f" The drawing{'s' if len(waiting) > 1 else ''} of frame{'s' if len(waiting) > 1 else ''} "
+            f"{', '.join(str(w['frame']) for w in waiting[:-1])}{' and ' if len(waiting) > 1 else ''}{waiting[-1]['frame']} around it "
+            f"{'are' if len(waiting) > 1 else 'is'} waiting for review too, judged as if approved.") if waiting else ""
     if flags:
         summary = (f"{len(flags)} flag{'s' if len(flags) != 1 else ''} on the drawing for frame {f} among its neighbours "
-                   f"({', '.join(said)}): read them and look at the strip before approving it.")
+                   f"({', '.join(said)}): read them and look at the strip before approving it.{also}")
     else:
         summary = (f"Nothing flagged on the drawing for frame {f} among its neighbours" +
                    (f" ({', '.join(left)} could not be checked)" if left else "") +
-                   ("; frames held beside it want drawings of their own" if gaps else "") + ". Look at the strip anyway.")
+                   ("; frames held beside it want drawings of their own" if gaps else "") + f". Look at the strip anyway.{also}")
     ctx = {"job_id": job_id, "type": cand["type"], "title": cand["title"], "shot_id": shot["id"], "shot": shot["name"],
            "layer_id": layer["id"], "layer": layer["name"], "cast": lay["cast"], "frame": f, "start": start, "end": end,
            "frames": sorted(shown), "shown": [first, last], "checked_frames": [lo, hi], "before": before[-1] if before else None,
            "after": after[0] if after else None, "checks": checks, "flags": flags, "gaps": gaps, "fits": not flags,
-           "summary": summary, "limits": LIMITS, "overlap": ov, "overlap_median": med}
+           "summary": summary, "limits": LIMITS, "overlap": ov, "overlap_median": med,
+           "neighbours": "waiting" if neighbours else "approved", "waiting": waiting}
     boxes = [r["box"] for r in lay["rows"] if r["f"] in shown and r.get("box")]
     view = {**res, "start": start, "end": end, "flags": flags, "layers": [{**lay, "window": fit_window(shot, boxes)}]}
     return ctx, view
 
 
-def context(store, shot: dict, job_id: str, around: int = CONTEXT_AROUND) -> dict:
+def context(store, shot: dict, job_id: str, around: int = CONTEXT_AROUND, neighbours: bool = True) -> dict:
     """A key, in-between or edit waiting for review, as a frame of its shot: {job_id, layer, frame, frames (those of the strip),
-    shown (where it is shown), before / after (the drawings next to it), checks, flags, gaps, fits, summary, limits}. The drawing is
-    in place as if approved, among the drawings of its layer as they are exposed (`around` frames either side, to the next drawing if
-    that is soon after), and each check answers a question about it: does it pop, flicker (colours), slip (feet), drift (size)
-    against its neighbours, and does its pose follow the guide at its frame (status ok, flag or unchecked, with a sentence)."""
-    return _context_view(store, shot, job_id, around)[0]
+    shown (where it is shown), before / after (the drawings next to it), checks, flags, gaps, fits, summary, limits, neighbours,
+    waiting}. The drawing is in place as if approved, among the drawings of its layer as they are exposed (`around` frames either side, to
+    the next drawing if that is soon after), and each check answers a question about it: does it pop, flicker (colours), slip (feet),
+    drift (size) against its neighbours, and does its pose follow the guide at its frame (status ok, flag or unchecked, with a sentence).
+    neighbours (default): the other drawings of its layer waiting for review stand in their frames too, judged as if approved (a batch is
+    judged among its own drawings), and are listed in `waiting` [{frame, job_id}]; False: its neighbours are the approved drawings only."""
+    return _context_view(store, shot, job_id, around, neighbours)[0]
 
 
-def strip(store, shot: dict, job_id: str, width: int = 1600, around: int = CONTEXT_AROUND) -> Image.Image:
-    """The picture of `context`: the frames in a row as they are with the drawing under review outlined in blue, and the same
-    frames again with the guide's mannequins over them (flagged frames outlined as in the contact sheet)."""
-    ctx, view = _context_view(store, shot, job_id, around)
+def strip(store, shot: dict, job_id: str, width: int = 1600, around: int = CONTEXT_AROUND, neighbours: bool = True) -> Image.Image:
+    """The picture of `context`: the frames in a row as they are with the drawing under review outlined in blue (the other drawings
+    waiting for review around it thin in grey, tagged "waiting"), and the same frames again with the guide's mannequins over them
+    (flagged frames outlined as in the contact sheet)."""
+    ctx, view = _context_view(store, shot, job_id, around, neighbours)
     n = len(ctx["frames"])
-    return sheet(store, shot, view, overlay="both", width=width, columns=n if n <= 9 else math.ceil(n / 2), frames=ctx["frames"])
+    return sheet(store, shot, view, overlay="both", width=width, columns=n if n <= 9 else math.ceil(n / 2), frames=ctx["frames"],
+                 focus=job_id)

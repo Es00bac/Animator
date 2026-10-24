@@ -514,10 +514,15 @@ def _sequence_frame(s, a, q, b, by):
 
 
 def _context_args(s, a, q):
+    """(shot, job id, around, neighbours): neighbours=approved judges the drawing among approved drawings only (by default the other
+    drawings of its layer waiting for review stand in their frames too)."""
     job = s._get("jobs", a["id"])
     if not job.get("shot_id"):
         raise StudioError("this job is not a drawing in a shot")
-    return s.shot(job["shot_id"]), job["id"], min(6, max(1, _int(q, "around", 3)))
+    which = q.get("neighbours") or "waiting"
+    if which not in ("waiting", "approved"):
+        raise StudioError("neighbours is waiting (the drawings waiting for review count too, the default) or approved")
+    return s.shot(job["shot_id"]), job["id"], min(6, max(1, _int(q, "around", 3))), which == "waiting"
 
 
 @route("GET", "/api/jobs/{id}/context")
@@ -526,8 +531,8 @@ def _job_context(s, a, q, b, by):
     as if approved among its neighbours, and the checks of that window: pop, colour, feet, size and pose against the guide."""
     from . import sequence
 
-    shot, jid, around = _context_args(s, a, q)
-    return sequence.context(s.store, shot, jid, around)
+    shot, jid, around, neighbours = _context_args(s, a, q)
+    return sequence.context(s.store, shot, jid, around, neighbours)
 
 
 @route("GET", "/api/jobs/{id}/context.png")
@@ -535,8 +540,8 @@ def _job_context_strip(s, a, q, b, by):
     """The strip of that window: the frames with the drawing under review outlined, then the same with the guide over them."""
     from . import sequence
 
-    shot, jid, around = _context_args(s, a, q)
-    return _png(sequence.strip(s.store, shot, jid, min(2048, max(480, _int(q, "w", 1600))), around))
+    shot, jid, around, neighbours = _context_args(s, a, q)
+    return _png(sequence.strip(s.store, shot, jid, min(2048, max(480, _int(q, "w", 1600))), around, neighbours))
 
 
 @route("POST", "/api/shots/{id}/layers/{lid}/reregister")

@@ -1214,8 +1214,9 @@ checks found nothing, and the person (or the director, looking at the sheet) dec
   earlier|redraw|approved, label, blob, job_id, placement, note}]}}, unchecked}], flags, counts, summary, limits, thresholds, candidates,
   unchecked}`. A drawing's candidates are its earlier approved versions
   (`drawing.history`) and the redraws waiting for review (jobs in `review` for that drawing), with the window each was drawn for. Answers
-  are kept (six, under a digest of the shot, its drawings, front sheets and waiting redraws), so the interface's and the director's requests
-  share one run.
+  are kept (six, under a digest of the shot, its drawings with their windows, front sheets, waiting redraws and the candidates' pictures and
+  the windows they will have: a placement fixed while a drawing is in review is judged again), so the interface's and the director's
+  requests share one run.
 - **Pictures.** `sequence.cell` is one frame of the layers over the shot's backgrounds (or a plain ground), cut to the figure's window, with
   the mannequins over it when asked (`render_frame`'s rig overlay), or with a candidate in place of a drawing; `sequence.sheet` is the contact
   sheet: the frames side by side in order (at most 48), each numbered ("f12", and "d9" when it shows the drawing of frame 9, held), flagged
@@ -1236,8 +1237,12 @@ checks found nothing, and the person (or the director, looking at the sheet) dec
 - **Context** (`context(store, shot, job_id)`) is what the director reads before approving one: the drawing with three frames either side,
   as the layer exposes them (when the next drawing is further off, the last frame before it and its first frame too, so the cut is seen),
   placed in the composite. The checks look at up to three drawings either side of it, within 24 frames, so there is a typical drawing to
-  compare it with. The answer is `{job_id, frame, frames, shown, before, after, checks, flags, gaps, fits, summary, limits, overlap,
-  overlap_median}`; `checks` has an entry for each question, *pop*, *colour*, *slip*, *size* and *pose* (does the outline follow the guide
+  compare it with. The other drawings of its layer waiting for review count as its neighbours (a batch drawn at once is judged among its own
+  drawings, not as "fewer than three"): they stand in their frames as if approved, are listed in `waiting` ([{frame, job_id}], and in the
+  summary), and the strip outlines them thin in grey, tagged *waiting*; a fault of one of them is named as also waiting for review, to be
+  rejected with the note. `neighbours=False` (route: `neighbours=approved`) judges it among approved drawings only. The answer is `{job_id,
+  frame, frames, shown, before, after, checks, flags, gaps, fits, summary, limits, overlap, overlap_median, neighbours, waiting}`; `checks`
+  has an entry for each question, *pop*, *colour*, *slip*, *size* and *pose* (does the outline follow the guide
   at its frame), with a status and a sentence: `flag` (a fault; the drawing to fix is named when it is a neighbour's), `ok`, `unchecked`
   (it could not be checked: no other drawing next to it, no planted foot, fewer than three drawings around it) or `note` (not a fault of
   this drawing: a drawing held for long has wandered from the guide, which wants drawings between, `gaps`: flags whose answer is to draw,
@@ -1247,7 +1252,8 @@ checks found nothing, and the person (or the director, looking at the sheet) dec
 - **Routes** (all read-only): `GET /api/shots/{id}/sequence?layer&start&end` (the answer), `GET .../sequence.png?layer&start&end&overlay=1&backdrop=plain&w`
   (the sheet), `GET .../sequence/frame.png?layer&f&w&win=x,y,w,h&overlay=1&backdrop=plain&use=<blob>&at=<drawing frame>` (one frame; `use` only
   takes the drawing's own pictures: an earlier version, or a redraw waiting); each takes `candidates=<job id>,<job id>` (or `all`).
-  `GET /api/jobs/{id}/context?around` (1-6 frames either side, default 3) and `.../context.png?w` are the context and its strip. The MCP tool
+  `GET /api/jobs/{id}/context?around&neighbours` (1-6 frames either side, default 3; `neighbours=approved` leaves the drawings waiting for
+  review out) and `.../context.png?w&neighbours` are the context and its strip. The MCP tool
   `review_sequence` (at most 48 frames) returns the sheet as image content and the flags in words, each with the `job_redraw`, `job_reject`
   (a candidate) or `draw_key` that answers it; `job_get` of a key, in-between or edit in review returns the job as before, then the strip as image
   content and the checks in words (any other job is only the job).

@@ -356,9 +356,10 @@ def _context_words(c) -> str:
     """What job_get says next to the strip of a drawing in review: where it stands among its neighbours and what the checks found."""
     nb = "".join([f", after the drawing of frame {c['before']}" if c["before"] is not None else "",
                   f", before the drawing of frame {c['after']}" if c["after"] is not None else ""])
+    waiting = "; grey 'waiting' = a drawing next to it also waiting for review (judged as if approved)" if c.get("waiting") else ""
     lines = [f"In its shot: {'the edit of ' if c['type'] == 'edit' else ''}the drawing of frame {c['frame']} of {c['cast']} (layer {c['layer_id']}), placed as if approved, shown at "
              f"frames {c['shown'][0]}-{c['shown'][1]}{nb}. Strip of frames {c['frames'][0]}-{c['frames'][-1]}: top row as drawn, bottom row "
-             f"with the pose guide over it; blue outline = this drawing; dN = the drawing of frame N, held. {c['summary']}"]
+             f"with the pose guide over it; blue outline = this drawing{waiting}; dN = the drawing of frame N, held. {c['summary']}"]
     for k in c["checks"]:
         mark = {"flag": f"[{k.get('severity')}] ", "note": "[note] ", "ok": "ok, ", "unchecked": "not checked, "}[k["status"]]
         lines.append(f"- {k['label']}: {mark}{k['text']}")
