@@ -77,9 +77,11 @@ SCALE_OFF = 0.08          # a drawing's height over its guide's differs from the
 SCALE_TREND = 0.10        # ... or changes this much across the run
 SCALE_OFF_CUT = 0.12      # (for a figure that is cut off: its size is the area in view, which a change of pose moves by a few per cent)
 SCALE_TREND_CUT = 0.15
-PLANT_HEIGHT = 0.01       # every corner of the sole is this close to the floor (m): the foot is flat on it ...
+PLANT_HEIGHT = 0.01       # every corner of the sole is this close to the floor under it (m): the foot is flat on it ...
 PLANT_STILL = 0.015       # ... and its centre moves less than this (m) between frames
 PLANT_FRAMES = 3          # for at least this many frames
+FLOOR_TOL = 0.05          # a layout block's top this far above the sole is still what the foot stands on (a foot sunk into it)
+LEVEL_AROUND = 12         # frames either side whose lowest sole is the floor where no block is under the foot
 CONTEXT_AROUND = 3        # frames either side of a drawing under review that `context` shows and judges
 CANDIDATE_TYPES = ("key", "inbetween", "edit")   # the jobs whose result is a drawing (an edit: of a part, a colour match, a part taken from another frame)
 SEVERITY = ((2.6, "high"), (1.6, "medium"), (1.0, "low"))   # a score (measured / threshold) from here up
@@ -336,6 +338,36 @@ def _sole_mask(soles, size) -> np.ndarray:
     for pts in soles:
         d.polygon([(p[0], p[1]) for p in (pts[0], pts[1], pts[3], pts[2])], fill=255)
     return np.asarray(img) > 127
+
+
+def block_top(obj: dict, x: float, z: float):
+    """The height of a layout block's top over the floor point (x, z), or None when that point is not over it: the block as the guide
+    draws it, `pos` the middle of its base, `size` [w, h, d], turned about the vertical (a cylinder or sphere: an ellipse)."""
+    a = math.radians(obj.get("rot_y") or 0.0)
+    wx, wz = x - obj["pos"][0], z - obj["pos"][2]
+    lx, lz = math.cos(a) * wx - math.sin(a) * wz, math.sin(a) * wx + math.cos(a) * wz
+    hw, hd = max(1e-3, obj["size"][0] / 2), max(1e-3, obj["size"][2] / 2)
+    inside = math.hypot(lx / hw, lz / hd) <= 1 if obj.get("shape") in ("cylinder", "sphere") else abs(lx) <= hw and abs(lz) <= hd
+    if not inside:
+        return None
+    up = rig._apply(rig.block_matrix(obj), [0.0, float(obj["size"][1]), 0.0])   # (a block that moves may be tilted)
+    return float(obj["pos"][1]) + up[1]
+
+
+def floor_under(shot: dict, f: float, corners, level: float) -> float:
+    """The height of the floor under a foot at frame f (its sole's four corners, world): the top of the highest layout block under the
+    middle of the sole that the sole is on or above (within FLOOR_TOL: a roof, a stage, a step), or `level`, where the character's soles
+    come down to around f (a floor with no block for it), whichever is higher. A block held by someone is no floor."""
+    x, z = sum(p[0] for p in corners) / 4, sum(p[2] for p in corners) / 4
+    sole = min(p[1] for p in corners)
+    best = level
+    for o in rig.objects_at(shot, f):
+        if o.get("held") or not o.get("size") or not o.get("pos"):
+            continue
+        top = block_top(o, x, z)
+        if top is not None and best < top <= sole + FLOOR_TOL:
+            best = top
+    return best
 
 
 def _runs(flags, min_len: int):
@@ -1182,17 +1214,32 @@ class _Review:
                       draw_frame=runs[i]["d"], also=[runs[t[0]]["d"] for t in gb], numbers={"off": round(e, 3)})
 
     # -- 5. the feet ------------------------------------------------------------------------------------------------
+    def levels(self, sole):
+        """{frame: the level the character's soles come down to around it}: the lowest corner of either sole over the frames within
+        LEVEL_AROUND of it (the floor a character stands on with no block under it: a rooftop painted in the plate, the street)."""
+        duration = int(self.shot.get("duration") or 0)
+        frames = [r["f"] for r in self.rows]
+        span = range(max(0, min(frames) - LEVEL_AROUND), min(max(duration - 1, max(frames)), max(frames) + LEVEL_AROUND) + 1)
+        keys, body = self.member.get("keys") or [], self.member.get("body")
+        low = {}
+        for g in span:
+            w = rig.solve(rig.evaluate(keys, g), body)
+            low[g] = min(p[1] for sd in ("l", "r") for p in rig.sole_corners(w, sd, sole))
+        return {f: min(low[g] for g in range(max(span.start, f - LEVEL_AROUND), min(span.stop - 1, f + LEVEL_AROUND) + 1)) for f in frames}
+
     def contact(self):
         if self.layer.get("part") == "head":
             return
         sole = rig.foot_sole(self.member.get("body"))
+        level = self.levels(sole)
         feet = {}
         for side in ("l", "r"):
             feet[side] = []
             for r in self.rows:
                 world = rig.sole_corners(r["rig"].world, side, sole)
                 got = r["rig"].sole(side, sole)
-                feet[side].append({"high": max(p[1] for p in world), "c": (sum(p[0] for p in world) / 4, sum(p[2] for p in world) / 4),
+                floor = floor_under(self.shot, r["f"], world, level[r["f"]])   # (a rooftop at 300 m is a floor like any)
+                feet[side].append({"high": max(p[1] for p in world) - floor, "c": (sum(p[0] for p in world) / 4, sum(p[2] for p in world) / 4),
                                    "pts": got[1] if got else None})
         found = []
         self._unseen = set()
@@ -1210,7 +1257,7 @@ class _Review:
         self._slips(found)
         if not self.checked["plants"]:
             low = min(x["high"] for side in feet.values() for x in side)
-            self.skip_all("feet", f"no foot of {self.who} is planted flat on the floor in these frames (the lowest sole is "
+            self.skip_all("feet", f"no foot of {self.who} is planted flat on the floor under it in these frames (the lowest sole is "
                                   f"{low * 100:.0f} cm above it), so there is no foot to slide")
         elif self._unseen:
             self.skip_all("feet", f"the planted {' and '.join(sorted(self._unseen))} foot of {self.who} is out of the picture or "

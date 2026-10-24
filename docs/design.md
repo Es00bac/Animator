@@ -1163,9 +1163,12 @@ checks found nothing, and the person (or the director, looking at the sheet) dec
   A drawing colour covering 6 % or more with no sheet colour within 26 delta E is off-model (more tolerant than flicker: the sheet and the
   scene are lit differently); a sheet colour covering 25 % or more that is gone from the drawing is said too. Without an approved front sheet
   the check is skipped.
-- **Contact slips.** A foot is *planted* where all four corners of `rig.sole_corners` are within 1 cm of the floor (the sole is flat on it)
-  and its centre moves less than 1.5 cm a frame, for three frames or more (a heel strike and a toe-off are not counted: the rig itself rolls
-  then). For each planted frame the lowest drawn pixels in a window around the foot (the mean x of the lowest rows, and the bottom edge) are
+- **Contact slips.** A foot is *planted* where all four corners of `rig.sole_corners` are within 1 cm of the floor under it (the sole is flat
+  on it) and its centre moves less than 1.5 cm a frame, for three frames or more (a heel strike and a toe-off are not counted: the rig itself
+  rolls then). The floor under a foot (`sequence.floor_under`) is the top of the highest layout block under the middle of its sole that the
+  sole is on or above (within 5 cm: a roof, a stage, a step; a block someone holds is no floor), or the level the character's soles come
+  down to within 12 frames either side of it (a floor with no block for it: a rooftop painted only in the plate, the street), whichever is
+  higher; so a character on a roof 300 m up is planted on the roof, and one who steps up onto a block is planted on its top. For each planted frame the lowest drawn pixels in a window around the foot (the mean x of the lowest rows, and the bottom edge) are
   compared with the sole polygon's, projected through the same camera, in the same window, and the *difference* is followed from the first
   drawing made for that planting (a drawing held and carried from another frame is not evidence of where the foot was), so camera motion is
   the rig's projection and a drawn shoe's own shape cancels. The slip is the largest drift in frame pixels, flagged from 3 % of the figure's

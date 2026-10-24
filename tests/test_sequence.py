@@ -241,6 +241,36 @@ class SequenceTest(unittest.TestCase):
         run.draw_all(range(12), shift=lambda f: (0, 0))
         self.assertEqual(run.review()["flags"], [])
 
+    def test_a_foot_on_a_rooftop_is_planted_on_the_roof(self):
+        """The floor under a foot is what it stands on: a block's top, or where the soles come down to (a roof painted in the plate)."""
+        run = self.run_of(duration=12)
+        self.s.set_pose_key(run.shot_id, run.cast["id"], 0, root={"pos": [0.0, 300.0, 0.0], "yaw": 0})
+        self.s.set_camera3d_key(run.shot_id, 0, pos=[0.0, 301.3, 4.0], target=[0.0, 300.9, 0.0], fov=40.0)
+        run.draw_all(range(12), shift=lambda f: (4 * f, 0))
+        result = run.review()
+        self.assertEqual(kinds(result)[:1], ["contact"], result["summary"])   # 300 m up, a sliding foot is still a slide
+        self.assertEqual(result["flags"][0]["numbers"]["planted"], [0, 11])
+        self.assertFalse([u for u in result["unchecked"] if u["check"] == "feet"])
+        roof = self.s.add_object(run.shot_id, "Roof", "box", pos=[0.0, 0.0, 0.0], size=[12.0, 300.0, 12.0])
+        self.assertEqual(sequence.block_top(roof, 0.5, -0.3), 300.0)
+        self.assertIsNone(sequence.block_top(roof, 7.0, 0.0))
+        self.assertEqual(kinds(run.review())[:1], ["contact"])                # and with the roof's block under it
+
+    def test_a_step_up_is_planted_on_the_block_under_the_foot(self):
+        run = self.run_of(duration=24)
+        s = self.s
+        s.set_pose_key(run.shot_id, run.cast["id"], 11, root={"pos": [0.0, 0.0, 0.0], "yaw": 0}, ease="hold")
+        s.set_pose_key(run.shot_id, run.cast["id"], 12, root={"pos": [0.0, 0.4, 0.0], "yaw": 0})   # up onto a step
+        run.draw_all(range(24), shift=lambda f: (4 * max(0, f - 12), 0))   # the drawn feet slide once up there
+        self.assertFalse([f for f in run.review(12, 23)["flags"] if f["kind"] == "contact"],
+                         "without a block the step's top is no floor: the soles came down to the ground just before")
+        s.add_object(run.shot_id, "Step", "box", pos=[0.0, 0.0, 0.0], size=[2.0, 0.4, 2.0])
+        slips = [f for f in run.review(12, 23)["flags"] if f["kind"] == "contact"]
+        self.assertTrue(slips, "on the step's top the feet are planted, and slide")
+        self.assertEqual(slips[0]["numbers"]["planted"], [12, 23])
+        sole = [[-0.1, 0.0, 0.0], [0.1, 0.0, 0.0], [-0.1, 0.0, 0.2], [0.1, 0.0, 0.2]]   # (standing on the ground beside... inside the step:
+        self.assertEqual(sequence.floor_under(run.shot, 5, sole, 0.0), 0.0)          # a top above the sole is not under it)
+
     # -- size and design -----------------------------------------------------------------------------------------------------
     def test_a_figure_that_grows_a_little_each_drawing_drifts(self):
         run = self.run_of()
