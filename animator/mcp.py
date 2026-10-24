@@ -180,12 +180,15 @@ LAYER_FIELDS = {
                   "glow{cx,cy,r,color,falloff}", OBJ()),
     "blob": STR("Still/background layers: blob id of a stored image"),
     "matte": OBJ("Image layers: {layer_id, objects, grow, invert}: that background only where those blocks are "
-                 "(a counter in front of the cast); invert: everywhere else."),
+                 "(a counter before the cast); invert: elsewhere."),
     "crop": BOOL("Cel: draw only what the frame shows (extreme close-ups)"),
     "carry": BOOL("Cel: a held drawing follows the rig until the next drawing"),
     "motion_blur": NUM("Mapped plates: shutter (0.5 filmic) smearing fast turns", minimum=0, maximum=2),
+    "blur": NUM("Depth of field, px (keys: layer_key)"),
+    "glow": OBJ("Bloom {threshold 0..1, radius px, strength, tint}; null: none"),
 }
 LAYER_BARE = {k: {a: b for a, b in v.items() if a != "description"} for k, v in LAYER_FIELDS.items()}  # no repeated prose
+KEYED = [*model.LAYER_PROPS, "blur"]   # what layer_key keys (Studio.set_layer_key)
 OBJ_FIELDS = {"name": STR(), "shape": STR(enum=["box", "cylinder", "sphere"]), "pos": VEC("Base center, meters"),
               "size": VEC("[width, height, depth], meters"), "rot_y": NUM("Degrees about the vertical axis"),
               "color": STR("#rrggbb"), "emissive": NUM("0..1: glows unlit", minimum=0, maximum=1),
@@ -253,7 +256,7 @@ def _title_call(api, method, path, a):
 
 
 def _layer_keys(r, a):
-    return {"layer_id": r["id"], "prop": a["prop"], "keys": r["transform"]["keys"].get(a["prop"])}
+    return {"layer_id": r["id"], "prop": a["prop"], "keys": r.get("blur") if a["prop"] == "blur" else r["transform"]["keys"].get(a["prop"])}
 
 
 # AGENT-CONTRACT: the body schema animator/rig.py body_shape and studio._check_body accept (docs/design.md "Character
@@ -417,13 +420,13 @@ def _export(api, a):
 
 
 # Tools: studio ------------------------------------------------------------------------------------------------------
-tool("studio_overview", "Start here, and whenever you lose track: settings, projects (shot ids, script version), library and "
+tool("studio_overview", "Start here (and when lost): settings, projects (shot ids, script version), library and "
      "job counts, open notes, agents, `throughput` (drawings approved, first-try rate, accepted seconds).",
      fn=lambda api, a: {**api.get("/api/state"), "you": api.agent}, ro=True)
 tool("studio_guide", "The director's guide: workflow, cheap-motion rules, consistency, resources, review manners. "
      "Read it once if not briefed.", fn=lambda api, a: GUIDE.read_text("utf-8"), ro=True)
-tool("say", "Tell the person in a sentence what you are doing or just did ('Posing Bob's reach at frame "
-     "12'). They watch the activity feed, not your terminal: narrate each step, before you queue drawings, and "
+tool("say", "Tell the person in a sentence what you are doing or did ('Posing Bob's reach at frame "
+     "12'): they watch the activity feed, not your terminal. Narrate each step, before queueing drawings and "
      "when you need a decision.", {"message": STR(), "shot_id": SHOT, "frame": FRAME}, ["message"],
      http=("POST", "/api/agents/say"), post=lambda r, a: "ok")
 tool("set_status", "Show your state on your chip: working, thinking, waiting (for the person) or idle, plus a short task. "
@@ -435,16 +438,16 @@ tool("settings_get", "Studio settings: review_policy (human | agent | auto per c
      http=("GET", "/api/settings"))
 
 # Tools: library -----------------------------------------------------------------------------------------------------
-tool("library_list", "List library assets: kind, name, description, tags, parents and each view's approved version "
-     "(null = not approved); ready=true when every view is approved. Look here before creating anything.", {"kind": STR(enum=model.KINDS), "q": STR("Search name/description/tags")},
+tool("library_list", "Library assets: kind, name, description, tags, parents, each view's approved version "
+     "(null = none); ready=true when all are. Look here before creating anything.", {"kind": STR(enum=model.KINDS), "q": STR("Search name/description/tags")},
      http=("GET", "/api/assets"), post=lambda r, a: [_asset(x) for x in r])
-tool("library_get", "One asset in full: description, body, parents, every view with its approved image (blob: look at it with "
-     "view_image) and history.", {"asset_id": ASSET_DOC}, http=("GET", "/api/assets/{asset_id}"))
+tool("library_get", "One asset in full: description, body, parents, every view with its approved image (blob: "
+     "view_image it) and history.", {"asset_id": ASSET_DOC}, http=("GET", "/api/assets/{asset_id}"))
 tool("library_create", "Add a library item. character = the BASE body in plain gray underwear unless base='dressed'; outfit = "
      "garments on a ghost mannequin; accessory/prop/furniture = the object alone; architecture/environment = places, empty; "
      "style = an art sample. `description` is the brief in every prompt. 'Bob in uniform A' is create_composite. "
      "request_sheet=true queues views.",
-     {"kind": STR(enum=[k for k in model.KINDS if k != "composite"]), "name": STR(), "description": STR("The design brief"),
+     {"kind": STR(enum=[k for k in model.KINDS if k != "composite"]), "name": STR(), "description": STR(),
       "body": OBJ("Stylized or non-human mannequin {height_m, head_scale, build, ears, preset chibi|penguin|duck, proportions, "
                   "girth}: multipliers of the human (1); rig_info lists the keys"), "tags": ARR(items=STR()),
       "style_id": STR("Style asset whose sample is a style reference"), "request_sheet": BOOL(),
@@ -485,9 +488,8 @@ tool("project_update", "Change a project's settings or reorder `shots` (same ids
      {"project_id": STR(), **{k: {a: b for a, b in v.items() if a != "description"} for k, v in PROJECT.items()},
       "shots": ARR(items=STR())},
      http=("PATCH", "/api/projects/{project_id}"))
-tool("shot_create", "One continuous setup. Give `duration` in frames or `seconds`. It starts with a background layer, the "
-     "default staging camera and no cast. `action` says in words what happens; it "
-     "feeds the drawing prompts.",
+tool("shot_create", "One continuous setup: `duration` frames or `seconds`; starts with a background layer, the "
+     "default staging camera, no cast. `action` (what happens, in words) feeds the drawing prompts.",
      {"project_id": STR(), "name": STR(), "action": STR(), "duration": INT("Frames"), "seconds": NUM(),
       "environment_id": STR("Environment asset"), "source": SRC}, ["name"],
      http=("POST", "/api/projects/{project_id}/shots"), post=lambda r, a: _shot(r))
@@ -577,8 +579,7 @@ tool("camera_key_delete", "Delete a camera key (a camera keeps at least one). wh
      {"shot_id": SHOT, "frame": FRAME, "which": STR(enum=["2d", "3d"])}, ["shot_id", "frame"],
      fn=lambda api, a: api.request("DELETE", f"/api/shots/{a['shot_id']}/{'camera3d' if a.get('which') == '3d' else 'camera'}"
                                    f"/keys/{a['frame']}"))
-tool("object_add", "Place a layout block (box, cylinder, sphere) for floors, walls, furniture, landmarks; meters, +Y up, pos = "
-     "base center, size [w, h, d].",
+tool("object_add", "Place a layout block (box, cylinder, sphere) for floors, walls, furniture, landmarks (+Y up).",
      {"shot_id": SHOT, **OBJ_FIELDS}, ["name"], http=("POST", "/api/shots/{shot_id}/objects"))
 tool("object_update", "Move, resize or recolor (color, emissive, opacity) a layout block (moving ones: object_key).",
      {"shot_id": SHOT, "object_id": STR(), **OBJ_BARE},
@@ -593,9 +594,9 @@ tool("object_delete", "Remove a layout block.", {"shot_id": SHOT, "object_id": S
      http=("DELETE", "/api/shots/{shot_id}/objects/{object_id}"))
 
 # Tools: layers ------------------------------------------------------------------------------------------------------
-tool("layer_add", "Add a layer (bottom to top; `index` inserts). kinds: background (a plate; paint_background fills it), "
-     "vector (speed lines, flashes, bars), image (a still from a blob), guide. Cel layers come from cast_add. Cheap motion: "
-     "layer_key, parallax, `cycle` loops, `effects` shake/flash.",
+tool("layer_add", "Add a layer (bottom to top; `index` inserts): background (a plate: paint_background), "
+     "vector (speed lines, flashes, bars), image (a blob still), guide; cel layers come from cast_add. Cheap motion: "
+     "layer_key, parallax, `cycle`, `effects` shake/flash.",
      {"shot_id": SHOT, "kind": STR(enum=model.LAYER_KINDS), "index": INT(), **LAYER_FIELDS}, ["kind"],
      http=("POST", "/api/shots/{shot_id}/layers"))
 tool("layer_update", "Change layer fields (same as layer_add) or reorder with `index`.",
@@ -609,12 +610,12 @@ tool("layer_reregister", "Conform every approved drawing on a cast member's cel 
 tool("layer_delete", "Delete a non-cel layer (remove the cast member to drop a cel layer).", {"shot_id": SHOT, "layer_id": LAYER},
      http=("DELETE", "/api/shots/{shot_id}/layers/{layer_id}"))
 tool("layer_key", "Key a layer transform property at a frame (x/y pixels, scale factor, rotation/skew degrees, opacity "
-     "0..1). Slides, zooms, squash-and-stretch and fades need no new drawings; ease 'hold' keeps the value until the next key.",
-     {"shot_id": SHOT, "layer_id": LAYER_DOC, "prop": STR(enum=model.LAYER_PROPS), "frame": FRAME, "value": NUM(), "ease": EASE},
+     "0..1, blur px). Slides, zooms, squash-and-stretch, fades, rack focus need no new drawings; ease 'hold' keeps the value until the next key.",
+     {"shot_id": SHOT, "layer_id": LAYER_DOC, "prop": STR(enum=KEYED), "frame": FRAME, "value": NUM(), "ease": EASE},
      ["prop", "frame", "value"],
      http=("PUT", "/api/shots/{shot_id}/layers/{layer_id}/keys"), ren={"frame": "f", "value": "v"}, post=_layer_keys)
 tool("layer_key_delete", "Delete a layer property key.",
-     {"shot_id": SHOT, "layer_id": LAYER, "prop": STR(enum=model.LAYER_PROPS), "frame": FRAME},
+     {"shot_id": SHOT, "layer_id": LAYER, "prop": STR(enum=KEYED), "frame": FRAME},
      http=("DELETE", "/api/shots/{shot_id}/layers/{layer_id}/keys/{prop}/{frame}"), post=_layer_keys)
 
 # Tools: titles and credits ------------------------------------------------------------------------------------------
@@ -736,11 +737,10 @@ tool("review_sequence", "SEE and judge a run of drawn frames together, from thei
      {"shot_id": SHOT, "layer_id": STR("A cel layer (default every character layer)"), "start": FRAME, "end": FRAME,
       "overlay": BOOL("Mannequins over the drawings")}, ["shot_id", "start", "end"], fn=_review_sequence, ro=True)
 tool("paint_background", "Queue a background plate from the layout guide (staging camera at `frame`, blocks, scale figures) and "
-     "the environment. extend=[l,t,r,b] paints beyond the frame for 2D pans. A turning camera: mapped=true (pinned in 3D), "
-     "cover=[first,last], several layers (`name`) for big turns.",
+     "the environment. A turning camera: mapped=true (pinned in 3D) with cover, several layers (`name`) for big turns.",
      {"shot_id": SHOT, "layer_id": STR("Background layer; default the first"), "environment_id": STR("Default: the shot's"),
-      "direction": DIRECTION, "extend": ARR("[left, top, right, bottom] fractions of the frame to paint beyond it", NUM()),
-      "frame": FRAME, "mapped": BOOL("Pin the plate in the 3D world (camera-mapped)"),
+      "direction": DIRECTION, "extend": ARR("[left, top, right, bottom] fractions of the frame to paint beyond it (2D pans)", NUM()),
+      "frame": FRAME, "mapped": BOOL(),
       "cover": VEC("[first, last] frames a mapped plate must cover", 2),
       "depth": NUM("Mapped plates: meters to the card (parallax); default infinitely far"),
       "name": STR("Paint onto a new background layer with this name"),
@@ -944,7 +944,7 @@ tool("view_image", "SEE any stored image by blob id (library_get views, jobs_lis
 tool("export_shot", "Render a shot to mp4 or a PNG zip (project_id: every shot joined in one mp4), approved sound "
      "mixed in. mode final = approved pixels, animatic = mannequin stand-ins. Waits up to wait_s (20, max 90); "
      "call again with export_id if it still runs.",
-     {"shot_id": SHOT, "project_id": STR("Export all shots of this project as one mp4"),
+     {"shot_id": SHOT, "project_id": STR(),
       "format": STR(enum=["mp4", "png"]), "mode": STR(enum=["final", "animatic"]), "wait_s": NUM(),
       "rig": NUM("Mannequin opacity 0..1 over the characters"),
       "export_id": STR("Check an earlier export")}, fn=_export)

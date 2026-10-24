@@ -133,6 +133,7 @@ function look(kit, layer) {
     const [mb, mbn] = sliderNum({ key: 'l-blur', value: layer.motion_blur ?? 0, min: 0, max: 1, step: 0.05, onCommit: (v) => patch({ motion_blur: Math.max(0, Math.min(1, v)) }), title: 'Motion blur' });
     out.push(row('Motion blur', 'Smears the plate while the camera sweeps across it — the shutter as a fraction of a frame (0 = none, 1 = a whole frame)', mb, mbn));
   }
+  out.push(...softness(kit, layer));
   if (layer.kind === 'cel' || layer.kind === 'vector') {
     const step = layer.step || 2;
     out.push(row('Cadence', 'How often drawings change. “On twos” = a new drawing every 2 frames.',
@@ -154,6 +155,41 @@ function look(kit, layer) {
     numInput({ key: 'l-ax', value: ax, step: 0.05, min: 0, max: 1, onCommit: (v) => setAnchor([v, layer.anchor?.[1] ?? 0.5]), title: 'Anchor X' }),
     numInput({ key: 'l-ay', value: ay, step: 0.05, min: 0, max: 1, onCommit: (v) => setAnchor([layer.anchor?.[0] ?? 0.5, v]), title: 'Anchor Y' }),
     btn('Center', () => setAnchor([0.5, 0.5]), 'sp-mini'), btn('Feet', () => setAnchor([0.5, 1]), 'sp-mini')));
+  return out;
+}
+
+// Blur (depth of field) and glow (docs/design.md "Effects"). A blur keyed over time (a rack focus) is changed at the playhead, as a key.
+const GLOW = { threshold: 0.6, radius: 24, strength: 1 };
+function softness(kit, layer) {
+  const patch = (c, msg) => kit.patchLayer(layer, c, msg);
+  const f = kit.frame(), out = [];
+  if (isFace(layer)) return [note('Blur: a mouth or eyes layer is as soft as the head it is on (set it on that layer).')];
+  const keyed = Array.isArray(layer.blur);
+  const at = keyed ? track(layer.blur, f, 0) : Number(layer.blur) || 0;
+  const keyUrl = `/api/shots/${kit.shot().id}/layers/${layer.id}/keys`;
+  const setBlur = (v) => {
+    v = Math.max(0, Math.min(200, v));
+    if (keyed) kit.run(() => kit.api.put(keyUrl, { prop: 'blur', f, v, ease: layer.blur.find((k) => k.f === f)?.ease || kit.ease }), `Blur keyed at frame ${f}`);
+    else patch({ blur: v || null }, v ? `Blur ${fmt(v)} px` : 'No blur');
+  };
+  const [br, brn] = sliderNum({ key: 'l-soft', value: at, min: 0, max: 40, step: 0.5, onCommit: setBlur, title: 'Blur' });
+  out.push(row('Blur', 'Soft focus, in frame pixels: depth of field for a far plate or a near layer (0 = sharp)', br, brn,
+    btn(keyed ? `Keyed (${layer.blur.length})` : 'Key', () => kit.run(() => kit.api.put(keyUrl, { prop: 'blur', f, v: at, ease: kit.ease }), `Blur keyed at frame ${f}`), 'sp-mini',
+      keyed ? 'The blur changes over time: a change here keys it at the playhead' : 'Key the blur at the playhead, to change it over time (a rack focus)')));
+  const g = layer.glow;
+  const on = el('input', { type: 'checkbox', checked: !!g, 'aria-label': 'Glow', dataset: { k: 'l-glow' }, onchange: (e) => patch({ glow: e.target.checked ? {} : null }, e.target.checked ? 'Glow on' : 'Glow off') });
+  out.push(row('Glow', 'Soft light around the bright parts of this layer, added over it: lamps, moons, rims, magic', el('label', { class: 'sp-check' }, on, ' Bright parts glow')));
+  if (!g) return out;
+  const val = (k) => (Array.isArray(g[k]) ? track(g[k], f, GLOW[k]) : g[k] ?? GLOW[k]);
+  const knob = (k, label, hint, min, max, step) => {
+    const [r, n] = sliderNum({ key: `l-glow-${k}`, value: val(k), min, max, step, onCommit: (v) => patch({ glow: { [k]: v } }, `Glow ${label.toLowerCase()} ${fmt(v)}`), title: label });
+    return row(label, hint + (Array.isArray(g[k]) ? ' (keyed: a change here replaces the keys)' : ''), r, n);
+  };
+  out.push(knob('strength', 'Glow strength', 'How much light it adds (1 = as bright as what glows)', 0, 4, 0.05),
+    knob('radius', 'Glow size', 'How far the light spreads, in frame pixels', 1, 120, 1),
+    knob('threshold', 'Glow from', 'How bright a part must be to glow: 0 = everything, 0.9 = only near-white', 0, 0.99, 0.01));
+  const tint = el('input', { type: 'color', value: g.tint || '#ffffff', title: 'Glow colour', 'aria-label': 'Glow colour', dataset: { k: 'l-glow-tint' }, onchange: (e) => patch({ glow: { tint: e.target.value } }, 'Glow colour set') });
+  out.push(row('Glow colour', 'The light’s own colour; or the colours of what glows', tint, g.tint ? btn('Own colours', () => patch({ glow: { tint: null } }, 'Glow in its own colours'), 'sp-mini', 'The light takes the colours of what glows') : el('small', {}, 'its own colours')));
   return out;
 }
 

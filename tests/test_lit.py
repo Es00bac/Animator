@@ -932,6 +932,9 @@ def plan_cases(store):
     make("faded", lambda s, bg, cels: cels[0].update(opacity=0.5))
     make("keyed opacity", lambda s, bg, cels: cels[0]["transform"]["keys"].update(opacity=[{"f": 0, "v": 0.5, "ease": "linear"}]))
     make("effect", lambda s, bg, cels: cels[0].update(effects=[{"type": "shake", "amplitude": 3, "frequency": 2}]))
+    make("blurred", lambda s, bg, cels: cels[0].update(blur=4.0))                       # (a character's own blur, glow or smear: not
+    make("glowing", lambda s, bg, cels: cels[1].update(glow={"threshold": 0.5, "radius": 12.0, "strength": 1.0, "tint": None}))   # in the
+    make("smeared", lambda s, bg, cels: cels[1].update(motion_blur=0.5))               # one picture of the scene)
     make("blended", lambda s, bg, cels: cels[1].update(blend="multiply"))
     make("far parallax", lambda s, bg, cels: cels[1].update(parallax=0.5))
     make("same parallax", lambda s, bg, cels: ([c.update(parallax=0.5) for c in cels], bg.update(parallax=0.5)))
@@ -945,7 +948,8 @@ def plan_cases(store):
     make("both drawn", drawn={0: [0], 1: [0]})
     make("cycled", lambda s, bg, cels: cels[1].update(cycle={"start": 0, "end": 4}), drawn={1: [0, 3]})
     expect = {"all standing": (["c0", "c1"], True), "moved": (["c0", "c1"], False), "faded": (["c0", "c1"], False), "keyed opacity": (["c0", "c1"], False),
-              "effect": (["c0", "c1"], False), "blended": (["c0", "c1"], False), "far parallax": (["c0", "c1"], False), "same parallax": (["c0", "c1"], True),
+              "effect": (["c0", "c1"], False), "blurred": (["c0", "c1"], False), "glowing": (["c0", "c1"], False), "smeared": (["c0", "c1"], False),
+              "blended": (["c0", "c1"], False), "far parallax": (["c0", "c1"], False), "same parallax": (["c0", "c1"], True),
               "painted background": (["c0", "c1"], False), "no background": (["c0", "c1"], False), "hidden layer": (["c1"], True), "a mouth cel": (["c1"], True),
               "drawn": (["c1"], False), "held": (["c1"], False), "stale": (["c0", "c1"], True), "both drawn": ([], False), "cycled": (["c0"], False)}
     return [(n, s, d, *expect[n]) for n, s, d in out]

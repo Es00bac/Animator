@@ -27,6 +27,11 @@
 //
 // opts.lit (animatic only, with opts.rig) draws the layout and the mannequin stand-ins lit instead of grey (docs/design.md "Lit look"): compositor-lit.js
 // says which picture holds what (compose.lit_plan), lit-view.js makes the pictures (WebGL2, or the software twin without it). The rig overlay stays grey.
+//
+// A layer's blur and glow (docs/design.md "Effects") are worked out on its pixels where it landed, by compositor-fx.js (compose.py's fx.py, ported
+// bit for bit): the layer is painted on a canvas of its own, read back, blurred and its glow's light added over it with 'lighter'. While playing,
+// or on a canvas bigger than FX_PIXELS, that is done on a smaller copy and stretched back (a blur has little detail to lose). A layer that holds
+// still (the same picture through the same matrix) keeps its answer from the last frame.
 import { track, keyed, exposure, drawMannequins, cameraAt, objectsAt, rigDef, isFacePart } from './rig3d.js';
 import { mouthsAt } from './sound-math.js';
 import { eyesAt, baseLayer } from './faces.js';
@@ -39,6 +44,7 @@ import { blockMask, matteBlocks, coverPlacement, maskCanvas, maskRect } from './
 import { recordPlacement, refit } from './compositor-hit.js';
 import { litPlan } from './compositor-lit.js';
 import { createLitPictures } from './lit-view.js';
+import * as FX from './compositor-fx.js';
 
 const TAU = Math.PI * 2;
 const rad = (d) => (d * Math.PI) / 180;
@@ -165,6 +171,7 @@ export function cycledFrame(f, cycle) {
 }
 
 const DRAFT_PIXELS = 600000;   // size of a camera-mapped plate while playing, at most
+const FX_PIXELS = 2400000, FX_DRAFT = 250000;   // the canvas a blur or glow is worked out on, at most (while playing: FX_DRAFT)
 const sizeOf = (src) => [src.naturalWidth || src.width || 0, src.naturalHeight || src.height || 0];
 const ONION_TINT = { prev: '#ff3b30', next: '#34c759' };
 
@@ -172,6 +179,17 @@ const ONION_TINT = { prev: '#ff3b30', next: '#34c759' };
 function staging(shot) {
   const memo = new Map();
   return (t) => { let c = memo.get(t); if (!c) memo.set(t, (c = cameraAt(shot, t))); return c; };
+}
+
+// The layer whose blur and motion blur a layer takes (compose.effect_layer): a mouth or eyes cel those of the drawing it is cut from.
+export function effectLayer(shot, layer) {
+  if (layer.cast_id && isFacePart(layer.part)) { const base = baseLayer(shot, layer); if (base) return base; }
+  return layer;
+}
+// A layer's blur (frame pixels) and glow at frame f, or null when it has neither.
+export function layerFx(shot, layer, f) {
+  const blur = FX.blurAt(effectLayer(shot, layer), f), glow = FX.glowAt(layer, f);
+  return blur > 0 || glow ? { blur, glow } : null;
 }
 
 // ---- The compositor -------------------------------------------------------------------------------------
@@ -205,6 +223,13 @@ export function createCompositor(options = {}) {
     if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
     return c;
   }
+  // A canvas whose pixels are read back (blur and glow): its context is asked for as one that is read often, so it stays on the CPU.
+  function readCanvas(slot, w, h) {
+    const c = canvasOf(slot, w, h);
+    if (!c._read) c._read = c.getContext('2d', { willReadFrequently: true });
+    return c;
+  }
+  const fxKept = new Map();   // layer id -> {key, blur: ImageData placement, light} of the last frame (a layer that holds still)
 
   // Paint into an offscreen canvas of the frame (same pixel density as the display), using matrix M.
   function group(env, slot, M, paint) {
@@ -237,17 +262,18 @@ export function createCompositor(options = {}) {
 
   // ---- Where a layer's pixels come from -------------------------------------------------------------------
   // `nat` = logical [w, h] when the pixels are stored at a lower resolution (the stand-in canvas).
+  // (`still`: what the picture is, for a picture that is the same whatever the frame: a layer's blur and glow are kept by it.)
   const fromImage = (env, layer, img, tag, frame = null, nat = null) => {
     const [w, h] = nat || sizeOf(img);
     if (!w || !h) return null;
-    return { ready: true, tag, frame, w, h, fit: fitScale(layer.fit, env.W, env.H, w, h), paint: (c) => c.drawImage(img, 0, 0, w, h) };
+    return { ready: true, tag, frame, w, h, fit: fitScale(layer.fit, env.W, env.H, w, h), still: img.src ? `${img.src}|${w}x${h}` : null, paint: (c) => c.drawImage(img, 0, 0, w, h) };
   };
   // A piece generated for a window of the shot frame (a character cut-out, a background plate): the layer acts as
   // a full-frame picture with the piece drawn at its window rect [x, y, w, h] (frame pixels).
   const placed = (env, img, rect, tag, frame = null) => {
     const [w, h] = sizeOf(img);
     if (!w || !h) return null;
-    return { ready: true, tag, frame, w: env.W, h: env.H, fit: 1, box: rect, paint: (c) => c.drawImage(img, rect[0], rect[1], rect[2], rect[3]) };
+    return { ready: true, tag, frame, w: env.W, h: env.H, fit: 1, box: rect, still: img.src ? `${img.src}|${rect.join(',')}` : null, paint: (c) => c.drawImage(img, rect[0], rect[1], rect[2], rect[3]) };
   };
   // Full-frame helper pictures (layout guide, mannequin stand-ins) drawn straight in frame coordinates.
   const frameDrawn = (env, tag, paint) => ({ ready: true, tag, w: env.W, h: env.H, fit: 1, paint });
@@ -535,11 +561,11 @@ export function createCompositor(options = {}) {
     }
   }
 
-  // Paint a layer's picture through M (picture pixels -> composition pixels) at `alpha`, with the layer's blend and flashes.
-  function paintSource(env, layer, src, M, alpha, op, flashes) {
+  // Paint a layer's picture through M (picture pixels -> composition pixels) at `alpha`, with the layer's blend, flashes and effects (layerFx).
+  function paintSource(env, layer, src, M, alpha, op, flashes, fx = null) {
     const { g } = env;
     const clip = src.clipBase ? clipOf(env, src.clipBase) : null;   // a face part is cut to the outline of the drawing it is laid on
-    if (!flashes.length && !clip && !(src.vector && (alpha < 1 || op !== 'source-over'))) {
+    if (!fx && !flashes.length && !clip && !(src.vector && (alpha < 1 || op !== 'source-over'))) {
       g.save();
       g.globalAlpha = alpha; g.globalCompositeOperation = op;
       g.transform(M[0], M[1], M[2], M[3], M[4], M[5]);
@@ -553,8 +579,68 @@ export function createCompositor(options = {}) {
       grp.og.drawImage(clip.off, 0, 0);
       grp.og.globalCompositeOperation = 'source-over';
     }
+    const light = fx ? effects(env, layer, grp, src, M, fx, !clip) : null;   // blur in place; the glow's light to add
     for (const fl of flashes) tint(grp, fl.color, fl.a);
     blit(env, grp, alpha, op);
+    if (light) blit(env, light, alpha, 'lighter');
+  }
+
+  // Blur and glow (compositor-fx.js applyFx, compose._effects) on a layer painted on its canvas `grp`: the blur in place, and the glow's light
+  // returned as a canvas to add (or null). Worked out on a copy at most FX_PIXELS big (FX_DRAFT while playing), stretched back when smaller.
+  function effects(env, layer, grp, src, M, fx, keep) {
+    const { px, py } = grp, kx = px / env.W, ky = py / env.H;
+    const q = Math.min(1, Math.sqrt((env.opts.playing ? FX_DRAFT : FX_PIXELS) / (px * py)));
+    const cw = Math.max(1, Math.round(px * q)), ch = Math.max(1, Math.round(py * q)), sx = (cw / env.W), sy = (ch / env.H);
+    const blur = fx.blur * sx, glow = fx.glow ? { ...fx.glow, radius: fx.glow.radius * sx } : null;
+    // where the picture is on the working canvas: the corners of its box through M (compose._warp's box)
+    const [bx, by, bw, bh] = src.box || [0, 0, src.w, src.h];
+    const pts = [[bx, by], [bx + bw, by], [bx + bw, by + bh], [bx, by + bh]].map(([x, y]) => apply(M, x, y));
+    const x0 = Math.max(0, Math.floor(Math.min(...pts.map((p) => p[0])) * sx)), x1 = Math.min(cw, Math.ceil(Math.max(...pts.map((p) => p[0])) * sx));
+    const y0 = Math.max(0, Math.floor(Math.min(...pts.map((p) => p[1])) * sy)), y1 = Math.min(ch, Math.ceil(Math.max(...pts.map((p) => p[1])) * sy));
+    if (!(x1 > x0 && y1 > y0)) return null;
+    const work = readCanvas('fx', cw, ch), wg = work._read;
+    const key = keep && src.still ? `${src.still}|${M.map((v) => v.toFixed(6)).join(',')}|${cw}x${ch}|${blur.toFixed(4)}|${glow ? `${glow.threshold}|${glow.radius.toFixed(4)}|${glow.tint}` : ''}` : null;
+    let got = key && fxKept.get(layer.id)?.key === key ? fxKept.get(layer.id) : null;
+    if (!got) {
+      wg.setTransform(1, 0, 0, 1, 0, 0); wg.globalAlpha = 1; wg.globalCompositeOperation = 'copy';
+      wg.imageSmoothingEnabled = true; wg.imageSmoothingQuality = env.smoothing;
+      wg.drawImage(grp.off, 0, 0, px, py, 0, 0, cw, ch);
+      wg.globalCompositeOperation = 'source-over';
+      const id = wg.getImageData(x0, y0, x1 - x0, y1 - y0), d = id.data, pre = new Uint8Array(d.length);
+      for (let i = 0; i < d.length; i += 4) {   // the canvas hands out straight alpha; the effects work premultiplied
+        const a = d[i + 3];
+        if (!a) continue;
+        pre[i] = (d[i] * a + 127) / 255; pre[i + 1] = (d[i + 1] * a + 127) / 255; pre[i + 2] = (d[i + 2] * a + 127) / 255; pre[i + 3] = a;
+      }
+      const r = FX.applyFx(x0, y0, pre, x1 - x0, y1 - y0, cw, ch, blur, glow);
+      got = { key, blurred: blur >= FX.BLUR_MIN ? { x: r.x, y: r.y, data: straight(r.px, r.w, r.h) } : null,
+        light: r.light ? { x: r.light.x, y: r.light.y, w: r.light.w, h: r.light.h, rgb: r.light.rgb } : null };
+      if (key) fxKept.set(layer.id, got); else fxKept.delete(layer.id);
+    }
+    if (got.blurred) {   // the layer's canvas now holds the blurred picture
+      wg.clearRect(0, 0, cw, ch);
+      wg.putImageData(got.blurred.data, got.blurred.x, got.blurred.y);
+      grp.og.setTransform(1, 0, 0, 1, 0, 0);
+      grp.og.globalAlpha = 1; grp.og.globalCompositeOperation = 'copy';
+      grp.og.drawImage(work, 0, 0, cw, ch, 0, 0, px, py);
+      grp.og.globalCompositeOperation = 'source-over';
+    }
+    if (!got.light) return null;
+    const lc = readCanvas('fxlight', cw, ch), lg = lc._read;
+    lg.clearRect(0, 0, cw, ch);
+    const L = got.light;
+    lg.putImageData(new ImageData(FX.lightPixels({ ...L, strength: fx.glow.strength }), L.w, L.h), L.x, L.y);
+    return { off: lc, og: lg, px: cw, py: ch };
+  }
+  // Premultiplied bytes (w x h) as ImageData, which has straight alpha.
+  function straight(px, w, h) {
+    const out = new ImageData(w, h), d = out.data;
+    for (let i = 0; i < px.length; i += 4) {
+      const a = px[i + 3];
+      if (!a) continue;
+      d[i] = (px[i] * 255) / a; d[i + 1] = (px[i + 1] * 255) / a; d[i + 2] = (px[i + 2] * 255) / a; d[i + 3] = a;
+    }
+    return out;
   }
 
   // Camera-mapped plates that follow each other in the stack with the same placement, normal blend and no flash are drawn
@@ -610,9 +696,10 @@ export function createCompositor(options = {}) {
     if (src.tag === 'standin') env.standCast.add(layer.kind === 'guide' ? '*' : layer.cast_id);   // the rig overlay can skip it
     const op = BLEND[layer.blend] || 'source-over';
     const flashes = flashOverlays(layer, f);
-    if (src.plate && op === 'source-over' && !flashes.length) { gatherPlate(env, layer, src, M, alpha); return; }
+    const fx = layerFx(env.shot, layer, f);
+    if (src.plate && op === 'source-over' && !flashes.length && !fx) { gatherPlate(env, layer, src, M, alpha); return; }
     flushPlates(env);
-    paintSource(env, layer, src, M, alpha, op, flashes);
+    paintSource(env, layer, src, M, alpha, op, flashes, fx);
     if (src.parts) refit(entry, src.parts);   // a stand-in is as big as the figures it drew
   }
 

@@ -1845,7 +1845,7 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
 
     LAYER_FIELDS = {"name", "visible", "opacity", "blend", "parallax", "step", "fit", "anchor", "effects",
                     "cycle", "blob", "shapes", "transform", "register", "register_k", "placement", "carry",
-                    "projection", "motion_blur", "matte", "crop", "part"}
+                    "projection", "motion_blur", "matte", "crop", "part", "blur", "glow"}
 
     def _apply_layer_props(self, layer: dict, props: dict):
         for k, v in props.items():
@@ -1858,8 +1858,15 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
                 raise StudioError(f"blend must be one of {', '.join(model.BLENDS)}")
             if k == "blob" and v and not self.store.has_blob(v):
                 raise StudioError("unknown image blob")
-            if k == "motion_blur" and not 0 <= float(v or 0) <= 2:
-                raise StudioError("motion_blur is the shutter as a fraction of a frame, 0 to 2")
+            if k == "motion_blur" and (isinstance(v, bool) or not isinstance(v or 0, (int, float)) or not 0 <= float(v or 0) <= 2):
+                raise StudioError("motion_blur is how long the shutter is open, in frames: 0 (none) to 2; 0.5 is a film camera's")
+            if k in ("blur", "glow"):   # (fx.py checks them, and merges a glow into the one the layer has)
+                from . import fx
+                try:
+                    layer[k] = fx.clean_blur(v) if k == "blur" else fx.clean_glow(v, layer.get("glow"))
+                except ValueError as e:
+                    raise StudioError(str(e)) from None
+                continue
             if k == "matte" and v and not (isinstance(v, dict) and v.get("layer_id") and isinstance(v.get("objects"), list)):
                 raise StudioError("matte is {layer_id: a background layer, objects: [layout block ids], grow: meters, "
                                   "invert: bool}")
@@ -1957,26 +1964,41 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
             self._save_shot(shot, by, f"Deleted layer “{layer['name']}”")
         return {"removed": layer_id}
 
+    KEYED_FIELDS = ("blur",)   # layer fields keyed like the transform's properties (their keys live in the field: fx.py)
+
     def set_layer_key(self, shot_id: str, layer_id: str, prop: str, f: int, v: float, ease: str = "ease_in_out",
                       by="user") -> dict:
-        if prop not in model.LAYER_PROPS:
-            raise StudioError(f"animatable layer properties: {', '.join(model.LAYER_PROPS)}")
+        if prop not in model.LAYER_PROPS and prop not in self.KEYED_FIELDS:
+            raise StudioError(f"animatable layer properties: {', '.join(model.LAYER_PROPS + list(self.KEYED_FIELDS))}")
         if ease not in model.EASES:
             raise StudioError(f"ease must be one of {', '.join(model.EASES)}")
         with self.lock:
             shot = self.shot(shot_id)
             layer = self._layer(shot, layer_id)
-            keys = layer["transform"]["keys"].setdefault(prop, [])
-            layer["transform"]["keys"][prop] = timing.upsert_key(keys, {"f": int(f), "v": float(v), "ease": ease})
-            self._save_shot(shot, by, f"Keyed {prop} = {v:g} on “{layer['name']}” at frame {f}", layer_id=layer_id)
+            if prop == "blur":   # a constant blur becomes the key at frame 0, so the frames before this key keep it
+                from . import fx
+                old = layer.get("blur")
+                keys = list(old) if isinstance(old, list) else ([{"f": 0, "v": float(old), "ease": ease}] if old and int(f) != 0 else [])
+                try:
+                    layer["blur"] = fx.clean_blur(timing.upsert_key(keys, {"f": int(f), "v": v, "ease": ease}))
+                except ValueError as e:
+                    raise StudioError(str(e)) from None
+            else:
+                keys = layer["transform"]["keys"].setdefault(prop, [])
+                layer["transform"]["keys"][prop] = timing.upsert_key(keys, {"f": int(f), "v": float(v), "ease": ease})
+            self._save_shot(shot, by, f"Keyed {prop} = {float(v):g} on “{layer['name']}” at frame {f}", layer_id=layer_id)
         return layer
 
     def delete_layer_key(self, shot_id: str, layer_id: str, prop: str, f: int, by="user") -> dict:
         with self.lock:
             shot = self.shot(shot_id)
             layer = self._layer(shot, layer_id)
-            keys = [k for k in layer["transform"]["keys"].get(prop, []) if k["f"] != int(f)]
-            layer["transform"]["keys"][prop] = keys
+            if prop in self.KEYED_FIELDS:
+                old = layer.get(prop)
+                layer[prop] = ([k for k in old if k["f"] != int(f)] or None) if isinstance(old, list) else old
+            else:
+                keys = [k for k in layer["transform"]["keys"].get(prop, []) if k["f"] != int(f)]
+                layer["transform"]["keys"][prop] = keys
             self._save_shot(shot, by, f"Removed {prop} key at frame {f} on “{layer['name']}”", layer_id=layer_id)
         return layer
 

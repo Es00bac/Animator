@@ -35,7 +35,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageColor, ImageDraw, ImageFont
 
-from . import faces, framing, guide, lit, rig, timing, vector
+from . import faces, framing, fx, guide, lit, rig, timing, vector
 from .model import CAMERA2D_PROPS, LAYER_PROPS
 
 FACE_PARTS = rig.FACE_PARTS   # (render_frame has a parameter that hides the module `rig`)
@@ -85,7 +85,9 @@ def _blob_image(store, digest: str):
         try:
             with Image.open(store.blob_path(digest)) as im:
                 im.load()
-                return _premultiplied(im)
+                out = _premultiplied(im)
+                out.info["animator.blob"] = digest   # (the picture says what it is: fx results of a still picture are kept by it)
+                return out
         except (OSError, ValueError):
             return None
     return _IMAGES.get(("blob", str(store.root), digest), load)
@@ -500,8 +502,9 @@ def lit_plan(store, shot, f, cache=None, candidates=False, look=None):
     carriers = [l for l in layers if l.get("kind") == "background" and not l.get("blob")]
 
     def plain(l, parallax):   # a layer the lit picture can stand in for: where it is, as strong as it is, like the layer that carries it
-        p = _props(l, f)
+        p = _props(l, f)   # (and nothing done to its pixels alone: no shake, flash, blur, glow or smear)
         return all(abs(p[k] - PROP_DEFAULT[k]) < 1e-9 for k in PROP_DEFAULT) and not l.get("effects") \
+            and not (l.get("blur") or l.get("glow") or l.get("motion_blur")) \
             and (l.get("blend") or "normal") == "normal" and float(l.get("opacity", 1.0)) == 1.0 and l.get("parallax", 1.0) == parallax
     unified = bool(carriers) and not painted and len(stand) == len(cels) and all(plain(l, carriers[0].get("parallax", 1.0)) for l in stand)
     return {"standing": {l["cast_id"] for l in stand}, "unified": unified}
@@ -729,6 +732,34 @@ def _flashes(layer, f):
                     color = (255, 255, 255)
                 out.append((color, 1 - (f - f0) / n))
     return out
+
+
+def effect_layer(shot, layer):
+    """The layer whose blur and motion blur a layer takes: a mouth or eyes cel those of the drawing it is cut from (its base layer, the
+    head's else the whole figure's), so a face is never sharper than the head it is on; any other layer its own."""
+    if layer.get("part") in FACE_PARTS and layer.get("cast_id"):
+        base = faces.base_layer(shot, layer)
+        if base is not None:
+            return base
+    return layer
+
+
+def _effects(shot, layer, f, x, y, px, ow, oh, img=None, m=None):
+    """A layer's blur and glow at frame f (fx.py) on its picture where it landed (premultiplied px, top-left at x, y of an ow x oh
+    output): ((x, y, px), light, strength). img and m: the still picture the layer shows and the matrix it went through, when the answer
+    may be kept for the next frame (the same picture through the same matrix: a layer that holds still)."""
+    k = ow / float(shot.get("width", 1920))   # (blur and radius are frame pixels)
+    blur = fx.blur_at(effect_layer(shot, layer), f) * k
+    glow = fx.glow_at(layer, f)
+    if glow:
+        glow = {**glow, "radius": glow["radius"] * k}
+    if blur < fx.BLUR_MIN and not glow:
+        return (x, y, px), None, 0.0
+    blob = img.info.get("animator.blob") if img is not None else None
+    key = ("fx", blob, tuple(np.round(m.ravel(), 6)), ow, oh, round(blur, 4),
+           (round(glow["threshold"], 6), round(glow["radius"], 4), glow["tint"]) if glow else None) if blob and m is not None else None
+    (x, y, px), light = fx.apply(x, y, px, ow, oh, blur, glow, key)
+    return (x, y, px), light, (glow["strength"] if glow else 0.0)
 
 
 def _fade(shot, f):
@@ -989,13 +1020,18 @@ def render_frame(store, shot: dict, f: float, mode: str = "animatic", size=None,
             base = _place(store, shot, clip, f, mode, ow, oh, cam, cache, None, None, candidates, None, plan)
             if base is not None:
                 pixels = _clipped(pixels, x, y, base[0])
+        light = None
+        if given is None:   # blur and glow (fx.py), on the picture where it landed
+            (x, y, pixels), light, strength = _effects(shot, layer, f, x, y, pixels, ow, oh, None if clip is not None else img, m)
+        h, w = pixels.shape[:2]
         if trace is not None and given is None:  # where each layer landed: the corners of its picture and its pixels
             corners = [m @ np.array([cx, cy, 1.0]) for cx, cy in ((0, 0), (img.width, 0), (img.width, img.height),
                                                                     (0, img.height))]
             trace.append({"layer": layer, "quad": [(c[0] / c[2], c[1] / c[2]) for c in corners],
-                          "box": (x, y, x + im.width, y + im.height), "opacity": opacity, "clip": (clip or {}).get("id")})
-        _blend(out[y:y + im.height, x:x + im.width], pixels, opacity, layer.get("blend") or "normal",
-               _flashes(layer, f))
+                          "box": (x, y, x + w, y + h), "opacity": opacity, "clip": (clip or {}).get("id")})
+        _blend(out[y:y + h, x:x + w], pixels, opacity, layer.get("blend") or "normal", _flashes(layer, f))
+        if light is not None:   # the glow: light added over the layer
+            fx.add_light(out, light, strength, opacity)
     k = _fade(shot, f)
     if k < 1:
         out *= k

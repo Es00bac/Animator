@@ -27,10 +27,12 @@ export function litPlan(shot, f, { frames, stale }) {
   });
   const painted = layers.some((l) => l.kind === 'background' && l.blob);
   const carriers = layers.filter((l) => l.kind === 'background' && !l.blob);
-  // a layer the lit picture can stand in for: where it is, as strong as it is, like the layer that carries it
+  // a layer the lit picture can stand in for: where it is, as strong as it is, like the layer that carries it (and nothing done to its pixels
+  // alone: no shake, flash, blur, glow or smear)
   const plain = (l, parallax) => {
     const p = layerProps(l, f);
     return Object.keys(DEFAULTS).every((k) => Math.abs(p[k] - DEFAULTS[k]) < 1e-9) && !(l.effects || []).length
+      && !(l.blur || l.glow || l.motion_blur)
       && (l.blend || 'normal') === 'normal' && Number(l.opacity ?? 1) === 1 && (l.parallax ?? 1) === parallax;
   };
   const unified = carriers.length > 0 && !painted && standing.length === cels.length && standing.every((l) => plain(l, carriers[0].parallax ?? 1));

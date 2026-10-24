@@ -574,6 +574,43 @@ The composite's gizmo has no Python twin: it reads the layer math above and writ
 - `flash {f, frames, color}`: overlays `color` over the layer's pixels with opacity
   `1 − (f − f0)/frames` for f0 ≤ f < f0+frames.
 
+Two layer fields work on a layer's pixels where they landed in the output (after placement, a face part's cut and motion blur; before
+flash, opacity and blend): `animator/fx.py`, and in the browser `web/js/compositor-fx.js`, a port of every step, so the two agree to the
+byte on the same pixels (`tests/test_layer_fx.py` runs the functions and a whole frame of `compositor.js` under node against Python).
+- **blur** `σ` (frame pixels: a number, or keys `[{f, v, ease}]`, which `layer_key` with prop `blur` edits; 0 to 200): a Gaussian of
+  standard deviation `s = σ·ow/W` output pixels. The frame's edge pixels repeat outward, so a plate that ends at the frame edge does not
+  darken there and a figure the frame cuts stays cut, while a picture inside the frame softens into transparency. It is worked out on
+  cells of `d × d` output pixels, `d = clamp(⌊s/2⌋, 1, 6)`:
+  ```
+  region  the picture's box grown by R = ⌈3s⌉ + 4d + 2, its corners on multiples of d counted from the output's top-left corner, cut at the
+          top and left edges and at ⌈ow/d⌉·d, ⌈oh/d⌉·d (the pixels past the right and bottom edges repeat the last column and row)
+  cells   the mean of each d × d cell (Pillow's Image.reduce: (Σ + ⌊d²/2⌋)·⌊2³²/(256·d²)⌋ >> 24)
+  blur    Pillow's GaussianBlur(s/d) of the cells: an extended box of radius r = l + a (Pillow's _gaussian_blur_radius, in float32:
+          v = (s/d)²/3, L = √(12v + 1), l = ⌊(L − 1)/2⌋, a = (2l + 1)(l(l + 1) − 3v) / (6(v − (l + 1)²))), three passes along the rows,
+          then three along the columns; a pass weighs the 2⌊r⌋ + 1 pixels of the box ww = ⌊2²⁴/(2r + 1)⌋ each and the two beyond it
+          fw = ⌊(2²⁴ − (2⌊r⌋ + 1)·ww)/2⌋, edge pixels repeated, and rounds to bytes ((Σ + 2²³) >> 24)
+  back    Pillow's bilinear resize of the cells to the region (pixel centres, weights in 22-bit fixed point; the rows, then the columns,
+          each rounded to bytes)
+  ```
+  Inside a picture that is within a few levels of a full-resolution Gaussian (a thin bright line, the hardest case, within 8 of 255) for
+  up to 36 times less work.
+- **glow** `{threshold t, radius ρ, strength g, tint}` (defaults 0.6, 24 frame pixels, 1, none; each number may be keys; a glow given is
+  merged by field into the one the layer has, `null` removes it): light added over the layer. Its bright parts: for a premultiplied pixel
+  `(R, G, B, A)`, `Y = 13933·R + 46871·G + 4732·B` (Rec. 709 in 16-bit fixed point) and the straight luminance `L = Y / (65536·A)`; where
+  `L > t` the pixel is `⌊w·(R, G, B) + ½⌋`, `w = min(1, (L − t)/(1 − t))`, or with a tint `⌊w·Y/65536·tint + ½⌋`; elsewhere nothing. They are
+  blurred as above by `ρ·ow/W` output pixels, and after the layer is blended `out += min(255, g·light) · opacity` (the layer's opacity
+  times its keyed opacity), clipped at white, whatever the layer's blend: a white disc glows and a grey one below the threshold does not,
+  an anti-aliased edge glows as faintly as it covers, and the bright parts themselves grow brighter. The browser adds it with `lighter`.
+- A **mouth or eyes cel** takes the blur and the motion blur of the drawing it is cut from (`compose.effect_layer`, `compositor.js`
+  `effectLayer`: its base layer), so a face is never sharper than its head; its glow is its own.
+- **What is kept, and speed.** A picture that holds still (the same blob through the same matrix: a static camera) is blurred once: the
+  answer is kept (`fx._FX`, up to 192 MB, by the picture, its matrix, the effect and the output size), and the browser keeps each layer's
+  last answer. At 1920×1080 a full-frame blur takes about 65 ms (s ≥ 5) to 140 ms (s < 4, cells of one pixel) and a moon's glow 7 ms; Pillow
+  lets go of the interpreter while it blurs, so an export's render threads blur side by side. The browser reads the layer back from a
+  canvas of its own and works on a copy of at most 2.4 megapixels (250 000 while playing), stretched back: a blur has little detail to lose.
+- The lit animatic's one picture of the scene cannot blur, glow or smear one character: a cel layer with any of them is drawn as a layer
+  of its own (`lit_plan`'s `plain`, `compositor-lit.js`).
+
 ### Exposure
 A cel layer shows the latest drawing with approved pixels at or before frame f (an x-sheet hold).
 `cycle {start, end, until, from}` re-exposes frames `[start, end)` repeatedly from `end` until `until`, and
