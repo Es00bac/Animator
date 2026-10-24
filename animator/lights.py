@@ -68,10 +68,13 @@ def evaluate(shot: dict, member: dict, f: float) -> list:
     out = []
     for raw in lights:
         L = _at(raw, f)
-        d = None
+        d, far = None, False
         if L.get("role") != "ambient":
             if L.get("pos") is not None and chest is not None:
                 d = [L["pos"][i] - chest[i] for i in range(3)]
+                # a light with a place lights what is within its reach (the lit look's: its radius, else 3 m x sqrt(intensity))
+                reach = float(L.get("radius") or 3.0 * math.sqrt(max(float(L.get("intensity", 1.0)), 0.05)))
+                far = math.sqrt(sum(c * c for c in d)) > reach
             elif L.get("dir") is not None:
                 d = list(L["dir"])
             if d:
@@ -79,7 +82,7 @@ def evaluate(shot: dict, member: dict, f: float) -> list:
                 d = [c / n for c in d]
         out.append({"name": L.get("name") or L.get("role", "light"), "role": L.get("role", "key"),
                     "color": L.get("color", "#ffffff"), "rgb": [c / 255 for c in _rgb(L.get("color"))],
-                    "intensity": float(L.get("intensity", 1.0)), "dir": d})
+                    "intensity": float(L.get("intensity", 1.0)), "dir": d, "far": far})
     return out
 
 
@@ -104,10 +107,11 @@ def _where(d, cam) -> str:
     return "from " + (", ".join(parts) if parts else "the side")
 
 
-def describe(shot: dict, member: dict, f: float) -> str:
+def describe(shot: dict, member: dict, f: float, cel: bool = True) -> str:
     """One paragraph for the drawing prompt: each light's color, strength and where it comes from on screen (the lights on at
-    f: a scene keyed for many cuts has dozens, a few of them on at once)."""
-    ls = [L for L in evaluate(shot, member, f) if L["intensity"] > 0]
+    f that reach the character: a scene keyed for many cuts has dozens, a few of them on at once, and a neon sign across the
+    city lights nobody here). cel=False leaves out the cel-shading sentence (a shot drawn in a style of its own)."""
+    ls = [L for L in evaluate(shot, member, f) if L["intensity"] > 0 and not L["far"]]
     if not ls:
         return ""
     cam = rig.camera_at(shot, f)
@@ -122,8 +126,8 @@ def describe(shot: dict, member: dict, f: float) -> str:
         bits.append(f"{ROLE_WORD.get(L['role'], 'light')} ({L['name']}): {strength} {color_name(L['color'])} "
                     f"{_where(L['dir'], cam)}")
     return ("LIGHTING (keep it exactly the same on every frame of this shot; the attached light study shows it on the "
-            "mannequin): " + "; ".join(bits) + ". Cel shading: one hard-edged shadow tone where the key light does not "
-            "reach, colored rim highlights on the edges facing the rim light.")
+            "mannequin): " + "; ".join(bits) + "." + (" Cel shading: one hard-edged shadow tone where the key light does not "
+            "reach, colored rim highlights on the edges facing the rim light." if cel else ""))
 
 
 def describe_set(shot: dict, f: float) -> str:

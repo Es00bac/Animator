@@ -34,5 +34,17 @@ class OwnStyleTest(unittest.TestCase):
             self.assertNotIn("shadows are", text)
 
 
+    def test_a_light_out_of_reach_lights_nobody_and_an_own_style_drops_the_cel_sentence(self):
+        member = {"id": "c1", "keys": [{"f": 0, "root": {"pos": [0, 0, 0], "yaw": 0}, "joints": {}}], "body": {}}
+        rig_ = [{"name": "Moon", "role": "key", "color": "#ffe8a0", "intensity": 1.0, "dir": [0.3, 0.8, 0.5]},
+                {"name": "Vial glow", "role": "practical", "color": "#7cf05a", "intensity": 1.0, "pos": [0.3, 1.2, 0.2]},
+                {"name": "Neon across the city", "role": "practical", "color": "#ff40c0", "intensity": 1.5, "pos": [40, 20, -300]}]
+        s = shot(lights=rig_, camera3d={"keys": [{"f": 0, "pos": [0, 1.5, 6], "target": [0, 1, 0], "fov": 40}]})
+        text = lights.describe(s, member, 0)
+        self.assertIn("Vial glow", text)
+        self.assertNotIn("Neon across the city", text)
+        self.assertIn("Cel shading", text)
+        self.assertNotIn("Cel shading", lights.describe(s, member, 0, cel=False))
+
 if __name__ == "__main__":
     unittest.main()

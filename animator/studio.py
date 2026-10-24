@@ -3251,7 +3251,7 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
                                          t=t, project=project, style=style, direction=job["request"].get("direction", ""),
                                          note=job["request"].get("note", ""), size=size, part=layer.get("part"),
                                          limbs=rig.describe_limbs(pose, member.get("body"), rig.camera_at(shot, f)),
-                                         lighting=lights.describe(shot, member, f),
+                                         lighting=lights.describe(shot, member, f, cel=not prompts.own_style(shot, style)),
                                          mouth="" if layer.get("part") == "body" or "mouth" in own else audio.mouth_phrase(shot, member["id"], f),
                                          holding=[self._holding_words(o) for o in held],
                                          layered=sorted(own, key=rig.PART_ORDER.index))

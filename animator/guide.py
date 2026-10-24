@@ -439,9 +439,11 @@ def _render(shot, f, size, figures, floor, blocks, transparent=False, cam=None, 
     ew = max(1.0, 1.3 * w / 1536)
     objs = (rig.objects_at(shot, f) if objects is None else objects) if blocks else []
     if transparent:  # the figures alone: nothing to paste them on (blocks, if asked, only hide them)
-        solids = _block_order([_Block(o) for o in objs], cam) if blocks else []
+        # (only the blocks that can be on the picture: one wholly behind the lens has no screen box and was tested against
+        # every pixel of the figures, two minutes a drawing for the 1,667 blocks of an episode's opening)
+        solids = _block_order(_in_view([_Block(o) for o in objs], cam, w, h), cam) if blocks else []
         shown = _block_order([_Block(o) for o in show], cam) if show else []
-        for b in solids + shown:
+        for b in shown:
             b.prepare(cam)
         region = _figure_box(figures, cam, ew + 3, 0, 0, w, h)
         drawn = _render_figures(figures, cam, ss, ew, region, solids or shown)
