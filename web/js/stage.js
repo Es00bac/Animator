@@ -218,7 +218,7 @@ export async function mount(container, ctx) {
     g.clearRect(0, 0, canvas.width, canvas.height);
     g.setTransform(dpr * V.scale, 0, 0, dpr * V.scale, dpr * frame.x, dpr * frame.y);
     const cel = selectedCel(shot);
-    const rep = comp.render(g, applyDraft(gizmo.preview(shot, f), ctx.state.draft), f, {
+    const rep = comp.render(g, rv.plates(applyDraft(gizmo.preview(shot, f), ctx.state.draft)), f, {   // (plates waiting for review on their layers)
       W: frame.W, H: frame.H, mode: S.mode, drawings: rv.drawings(ctx.state.drawings), rig, playing: ctx.state.playing,
       genSize: ctx.state.overview?.settings?.gen_size || GEN_SIZE,
       onion: S.onion && cel ? { layerId: cel.id, opacity: 0.25 } : null,

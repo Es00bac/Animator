@@ -161,6 +161,79 @@ class CandidatesInPlaceTest(ReviewCase):
         self.assertEqual([c["frame"] for c in s.candidates(self.shot["id"])], [12], "an approved drawing is no candidate")
 
 
+class PlatesInPlaceTest(ReviewCase):
+    """A background plate waiting for review stands on its layer as approving it would put it, outlined and marked, only when asked."""
+
+    def bg(self):
+        return next(l["id"] for l in self.s.shot(self.shot["id"])["layers"] if l["kind"] == "background")
+
+    def plate(self, img, placement=None, projection=None, frame=0):
+        s = self.s
+        job = s._new_job("background", "claude", status="review", shot_id=self.shot["id"], layer_id=self.bg(), frame=frame, review_class="background",
+                         title="Leap · Background", result={"blob": s.store.put_blob_image(img)},
+                         frozen={"placement": list(placement or [-96, -54, 2112, 1188]), "projection": projection, "images": [], "prompt": ""})
+        job["events"] = [{"ts": 100.0, "status": "review", "by": "codex-1", "message": ""}]
+        s.store.put("jobs", job)
+        return job
+
+    @staticmethod
+    def amber(px):
+        return (px[..., 0] > 240) & (px[..., 1] > 170) & (px[..., 1] < 210) & (px[..., 2] < 80)
+
+    def test_a_plate_stands_on_its_layer_only_when_asked_and_is_approved_as_shown(self):
+        s = self.s
+        s.update_layer(self.shot["id"], self.bg(), {"blob": s.store.put_blob_image(Image.new("RGB", (1920, 1080), (30, 40, 200)))})
+        job = self.plate(Image.new("RGB", (768, 432), (200, 40, 40)))
+        plain, shown = self.frame_px(0), self.frame_px(0, candidates=True)
+        self.assertGreater(plain[200, 100, 2], 150, "without the flag: the approved plate")
+        self.assertGreater(shown[200, 100, 0], 150, "with it: the plate waiting for review, where approving it would put it")
+        self.assertGreater(int(self.amber(shown).sum()), 200, "outlined")
+        self.assertGreater(int(self.amber(shown[:30]).sum()), 60, "and marked, inside the frame (the plate reaches past its top)")
+        self.assertEqual(int(self.amber(plain).sum()), 0)
+        self.assertGreater(self.frame_px(30, candidates=True)[200, 100, 0], 150, "on every frame")
+        cands = [c for c in s.candidates(self.shot["id"]) if c["type"] == "background"]
+        self.assertEqual(len(cands), 1)
+        c = cands[0]
+        self.assertEqual((c["job_id"], c["layer_id"], c["drawing_id"], c["placement"], c["who"]), (job["id"], self.bg(), None, [-96, -54, 2112, 1188], "Background"))
+        self.assertEqual((c["base"]["label"], c["base"]["blob"]), ("the current background", s.shot(self.shot["id"])["layers"][0]["blob"]))
+        out = Path(self.tmp.name) / "plates.zip"   # exports never hold it
+        compose.export(s.store, s.shot(self.shot["id"]), out, fmt="png", mode="final")
+        import zipfile
+        with zipfile.ZipFile(out) as z:
+            first = np.asarray(Image.open(io.BytesIO(z.read("frame_0000.png"))).convert("RGB").resize((480, 270))).astype(int)
+        self.assertLess(abs(first - plain).mean(), 3.0)
+        s.approve(job["id"], "user")
+        after = self.frame_px(0)
+        self.assertLess(abs(after - shown).astype(float)[~self.amber(shown)].mean(), 1.5, "approved: what was shown, without the marks")
+        self.assertEqual(int(self.amber(after).sum()), 0)
+        self.assertEqual([c for c in s.candidates(self.shot["id"]) if c["type"] == "background"], [])
+
+    def test_a_camera_mapped_plate_is_reprojected_and_a_holdout_of_it_shows_it(self):
+        from animator import rig
+        s = self.s
+        shot = s.shot(self.shot["id"])
+        cam = {**rig.camera_at(shot, 0), "roll": 0.0}
+        img = Image.new("RGB", (768, 432), (200, 40, 40))
+        img.paste(Image.new("RGB", (384, 432), (40, 200, 40)), (384, 0))   # left half red, right half green
+        self.plate(img, [-480, -270, 2880, 1620], {"camera": cam, "depth": None, "feather": 0, "cover": [0, 47]})
+        s.set_camera3d_key(self.shot["id"], 40, pos=[cam["pos"][0] + 0.0, cam["pos"][1], cam["pos"][2]],
+                           target=[cam["target"][0] + 1.5, cam["target"][1], cam["target"][2]], ease="linear")   # it turns to the right
+        at0, at40 = self.frame_px(0, candidates=True), self.frame_px(40, candidates=True)
+        self.assertGreater(at0[150, 200, 0], 150)
+        self.assertGreater(at0[150, 280, 1], 150, "the plate's middle at the frame's middle, as it was painted")
+        self.assertGreater(at40[150, 200, 1], 150, "re-projected: the camera turned right, so the green half fills more of the frame")
+        self.assertEqual(int(self.amber(self.frame_px(0)).sum()), 0)
+        block = s.add_object(self.shot["id"], "Counter", "box", pos=[0.0, 0.0, 0.0], size=[1.2, 1.0, 0.6])
+        hold = s.add_layer(self.shot["id"], "image", "Counter in front", matte={"layer_id": self.bg(), "objects": [block["id"]], "grow": 0})
+        trace = []
+        compose.render_frame(s.store, s.shot(self.shot["id"]), 0, "final", size=(480, 270), trace=trace, candidates=True)
+        got = next(t for t in trace if t["layer"]["id"] == hold["id"])
+        self.assertTrue(got["box"][2] > got["box"][0], "the holdout cut from that layer shows the plate waiting for review")
+        plain = []
+        compose.render_frame(s.store, s.shot(self.shot["id"]), 0, "final", size=(480, 270), trace=plain)
+        self.assertNotIn(hold["id"], [t["layer"]["id"] for t in plain], "(without the flag the layer has no picture to cut from)")
+
+
 class MaskCompositingTest(unittest.TestCase):
     def test_nothing_outside_the_feather_changes_by_a_single_byte(self):
         rng = np.random.default_rng(7)

@@ -65,9 +65,11 @@ export function happening({ shot, jobs = [], cands = [], overview = null, said =
   }
   if (held) parts.push({ id: 'previs', text: `${plural(held, 'drawing waits', 'drawings wait')} for you to approve the animatic`, go: { tab: ['left', 'shot'] } });
   if (cands.length) {
-    const f = cands.map((c) => c.frame);
+    const f = cands.map((c) => c.frame), plates = cands.filter((c) => c.type === 'background').length;
     const human = cands.every((c) => (overview?.settings?.review_policy?.[c.review_class || 'key'] || 'human') === 'human');
-    parts.push({ id: 'review', text: `${plural(cands.length, 'drawing waits', 'drawings wait')} ${human ? 'for you' : 'for approval'} at ${framesText(f)}`, go: { frame: cands[0].frame } });
+    const what = !plates ? plural(cands.length, 'drawing waits', 'drawings wait') : plates === cands.length ? plural(plates, 'background plate waits', 'background plates wait')
+      : plural(cands.length, 'picture waits', 'pictures wait');
+    parts.push({ id: 'review', text: `${what} ${human ? 'for you' : 'for approval'} at ${framesText(f)}`, go: { frame: cands[0].frame } });
   }
   const failed = mine.filter((j) => j.status === 'failed' && now - (j.updated || 0) < 900);
   if (failed.length) parts.push({ id: 'failed', text: `${plural(failed.length, 'drawing', 'drawings')} failed at ${framesText(failed.map((j) => j.frame))}`, go: { frame: failed[0].frame } });

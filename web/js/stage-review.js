@@ -111,8 +111,10 @@ export function createReview(ctx, host) {
     paintToolbar();
     host.redraw();
   }
-  // The drawings the compositor draws: the approved ones, with the candidates standing in their frames.
+  // The drawings the compositor draws: the approved ones, with the candidates standing in their frames; and the shot, with the background plates
+  // waiting for review on their layers.
   const drawings = (list) => RM.withCandidates(list, R.cands, { show: R.show, before: R.before, moved: R.moved });
+  const plates = (shot) => RM.withPlates(shot, R.cands, { show: R.show, before: R.before });
 
   // ---- After each render: which candidate the picture shows, its outline and chip, the bar -----------------------------------------
   function update(rep, shot, f) {
@@ -144,14 +146,14 @@ export function createReview(ctx, host) {
     const g = host.geo(), kids = [], chipEls = [];
     const flash = Date.now() < R.flashUntil;
     for (const { cand: c, held } of R.show ? R.shown : []) {
-      const before = R.before === c.job_id;
-      let e = rep.layers.find((l) => l.id === c.layer_id && l.place && !l.blank && (l.candidate === c.job_id || (before && l.frame === c.frame)));
+      const before = R.before === c.job_id, plate = RM.isPlate(c);
+      let e = rep.layers.find((l) => l.id === c.layer_id && l.place && !l.blank && (plate || l.candidate === c.job_id || (before && l.frame === c.frame)));
       // "Before" a drawing that replaces nothing: where it would be, dashed (the layer's own matrix puts a window of the frame on the picture)
-      const ghost = !e && before && !c.base && rep.layers.find((l) => l.id === c.layer_id && l.place && l.place.fit === 1 && !l.blank);
+      const ghost = !e && before && !c.base && !plate && rep.layers.find((l) => l.id === c.layer_id && l.place && l.place.fit === 1 && !l.blank);
       if (!e && !ghost) continue;
       e = e || ghost;
-      const blob = before ? (c.base?.blob || c.blob) : c.blob;
-      const cf = (blob && contentOf(blob)) || [0, 0, 1, 1], box = ghost ? c.placement : e.place.box;
+      const blob = before ? (c.base?.blob || c.blob) : c.blob;   // (a plate fills its box; a camera-mapped one, the frame it is seen in)
+      const cf = (!plate && blob && contentOf(blob)) || [0, 0, 1, 1], box = ghost ? c.placement : e.place.box;
       const pts = [[cf[0], cf[1]], [cf[2], cf[1]], [cf[2], cf[3]], [cf[0], cf[3]]].map(([u, v]) => applyM(e.M, box[0] + u * box[2], box[1] + v * box[3])).map(([x, y]) => [g.x + x * g.s, g.y + y * g.s]);
       const p = pts.map((q) => `${f1(q[0])},${f1(q[1])}`).join(' ');
       const cur = R.cur?.cand.job_id === c.job_id;
@@ -187,23 +189,23 @@ export function createReview(ctx, host) {
       return;
     }
     bar.className = `stg-rvbar${tool ? ' busy' : ''}`;
-    const pol = policyOf(ctx, c.review_class);
+    const pol = policyOf(ctx, c.review_class), plate = RM.isPlate(c), it = plate ? 'plate' : 'drawing';
     const said = c.type === 'edit' && c.note ? c.note : (c.feedback || []).slice(-1)[0]?.text;
     const bt = (label, title, fn, cls = '') => el('button', { type: 'button', class: `stg-btn ${cls}`, title, disabled: !!tool, onclick: fn }, label);
     bar.replaceChildren(
       el('div', { class: 'stg-rv-top' },
-        el('span', { class: 'p-pill stg-rv-pill', title: 'This drawing is not approved yet. It is shown here where it will sit once you approve it.' }, el('i', { class: 'status-dot st-review' }), 'In review'),
-        el('span', { class: 'stg-rv-what' }, el('b', {}, RM.headline(c)), el('span', { class: 'muted' }, ` · ${R.cur.held ? `held from frame ${c.frame} · ` : ''}${c.type === 'edit' ? 'only the marked part changed · ' : ''}attempt ${c.attempt || 1} · asked by ${c.by || 'someone'} · ${POLICY[pol] || pol}`),
+        el('span', { class: 'p-pill stg-rv-pill', title: plate ? 'This background plate is not approved yet. It is shown on its layer as it will be once you approve it.' : 'This drawing is not approved yet. It is shown here where it will sit once you approve it.' }, el('i', { class: 'status-dot st-review' }), 'In review'),
+        el('span', { class: 'stg-rv-what' }, el('b', {}, RM.headline(c)), el('span', { class: 'muted' }, ` · ${R.cur.held ? `held from frame ${c.frame} · ` : ''}${c.type === 'edit' ? 'only the marked part changed · ' : ''}${plate && c.projection ? 'pinned in 3D, seen through the camera · ' : ''}attempt ${c.attempt || 1} · asked by ${c.by || 'someone'} · ${POLICY[pol] || pol}`),
           said ? el('span', { class: 'stg-rv-said', title: c.type === 'edit' ? 'What you asked for' : 'What you said was wrong' }, `${c.type === 'edit' ? 'You asked' : 'You said'}: “${said}”`) : null),
         el('span', { class: 'spacer' }), stepper),
       el('div', { class: 'stg-rv-acts' },
-        bt('Approve (A)', 'Use this drawing as the approved one. The review policy decides who may approve it, as in the Review tab.', () => approve(c), 'primary'),
-        bt('Needs changes… (N)', 'Say what is wrong, then choose: edit only a part, redraw it, move or resize it, or ask the director.', () => needsChanges(c)),
-        bt('Redraw', 'Reject this drawing and ask for a new attempt; you say what to change.', () => needsChanges(c, 'redraw')),
-        bt('Reject', 'Throw this drawing away without asking for another. Whatever was approved here before stays exactly as it is.', () => reject(c), 'danger'),
-        bt('Edit a part (E)', 'Mark the part that is wrong; only that part is redrawn, everything else stays exactly as it is.', () => editPart(c)),
-        bt('Move or resize', 'The drawing is right but sits in the wrong place or at the wrong size in the shot: drag it where it belongs.', () => movePart(c)),
-        bt(R.before === c.job_id ? 'Showing: before' : 'Compare (C)', `Flip this spot between the new drawing and ${c.base ? (c.type === 'edit' ? 'the picture it was made from' : 'the current drawing') : 'what the layer showed here before'}, in place.`, () => compare(c), R.before === c.job_id ? 'on' : ''),
+        bt('Approve (A)', `Use this ${it} as the approved one. The review policy decides who may approve it, as in the Review tab.`, () => approve(c), 'primary'),
+        bt('Needs changes… (N)', plate ? 'Say what is wrong, then choose: paint it again, or ask the director.' : 'Say what is wrong, then choose: edit only a part, redraw it, move or resize it, or ask the director.', () => needsChanges(c)),
+        bt('Redraw', `Reject this ${it} and ask for a new attempt; you say what to change.`, () => needsChanges(c, 'redraw')),
+        bt('Reject', `Throw this ${it} away without asking for another. Whatever was approved here before stays exactly as it is.`, () => reject(c), 'danger'),
+        plate ? null : bt('Edit a part (E)', 'Mark the part that is wrong; only that part is redrawn, everything else stays exactly as it is.', () => editPart(c)),
+        plate ? null : bt('Move or resize', 'The drawing is right but sits in the wrong place or at the wrong size in the shot: drag it where it belongs.', () => movePart(c)),
+        bt(R.before === c.job_id ? 'Showing: before' : 'Compare (C)', `Flip ${plate ? 'the layer' : 'this spot'} between the new ${it} and ${c.base ? (c.type === 'edit' ? 'the picture it was made from' : plate ? 'the current background' : 'the current drawing') : 'what the layer showed here before'}, in place.`, () => compare(c), R.before === c.job_id ? 'on' : ''),
         seesButton(ctx, { id: c.job_id }, { label: 'What the model sees', cls: 'stg-btn' })));
   }
   function jump(c) {
@@ -226,11 +228,13 @@ export function createReview(ctx, host) {
 
   // "Needs changes": the person's words, then what should happen. The words are kept on the job whatever is chosen.
   async function needsChanges(c, preset = 'edit') {
-    const words = el('textarea', { rows: 3, 'data-fk': 'needs-words', placeholder: 'What is wrong? e.g. “her hand is too big and the sleeve lost its cuff”' }, '');
+    const plate = RM.isPlate(c), it = plate ? 'plate' : 'drawing';   // (a plate is painted again whole: no part edits, no moving)
+    if (plate && (preset === 'edit' || preset === 'place')) preset = 'redraw';
+    const words = el('textarea', { rows: 3, 'data-fk': 'needs-words', placeholder: plate ? 'What is wrong? e.g. “the street should run downhill, and the shop signs are too bright”' : 'What is wrong? e.g. “her hand is too big and the sleeve lost its cuff”' }, '');
     let choice = preset;
-    const radios = RM.NEEDS.map(([k, label, hint]) => el('label', { class: 'stg-need' }, el('input', { type: 'radio', name: 'need', value: k, checked: k === preset, onchange: () => { choice = k; } }), el('span', {}, el('b', {}, label), el('small', {}, hint))));
-    const body = el('div', { class: 'form' }, el('p', { class: 'p-hint' }, `${RM.headline(c)}. Say what is wrong in your own words, then choose what should happen. Your words stay with this drawing.`), words, el('div', { class: 'stg-needs' }, radios));
-    const v = await ask(ctx, 'This drawing needs changes', body, () => { if (!words.value.trim()) { ctx.toast('Say what is wrong first.', 'warn'); words.focus(); return undefined; } return { text: words.value.trim(), action: choice }; }, 'Go on', true);
+    const radios = RM.NEEDS.filter(([k]) => !plate || k === 'redraw' || k === 'director').map(([k, label, hint]) => el('label', { class: 'stg-need' }, el('input', { type: 'radio', name: 'need', value: k, checked: k === preset, onchange: () => { choice = k; } }), el('span', {}, el('b', {}, plate && k === 'redraw' ? 'Paint it again' : label), el('small', {}, plate && k === 'redraw' ? 'Reject this plate and ask for a new one, with your words as the correction.' : hint))));
+    const body = el('div', { class: 'form' }, el('p', { class: 'p-hint' }, `${RM.headline(c)}. Say what is wrong in your own words, then choose what should happen. Your words stay with this ${it}.`), words, el('div', { class: 'stg-needs' }, radios));
+    const v = await ask(ctx, `This ${it} needs changes`, body, () => { if (!words.value.trim()) { ctx.toast('Say what is wrong first.', 'warn'); words.focus(); return undefined; } return { text: words.value.trim(), action: choice }; }, 'Go on', true);
     if (!v) return;
     try {
       await api.post(`/api/jobs/${c.job_id}/feedback`, { text: v.text, action: v.action });   // kept on the job, whatever is chosen
@@ -257,7 +261,8 @@ export function createReview(ctx, host) {
   // The drawing a tool works on: a candidate (the one given, else the one on screen), or the approved drawing of the selected character.
   // {kind: 'candidate' | 'drawing', job_id (the job to ask the studio about), drawing_id, layer_id, frame, blob, placement, who, shot_id}
   function targetOf(c = null) {
-    const x = c || R.cur?.cand;
+    const x = c || (RM.isPlate(R.cur?.cand) ? null : R.cur?.cand);   // (a plate is not a drawing to mark a part of or move)
+    if (RM.isPlate(x)) return null;
     if (x) return { kind: 'candidate', job_id: x.job_id, drawing_id: x.drawing_id, layer_id: x.layer_id, frame: x.frame, blob: x.blob, placement: x.placement, who: x.who, shot_id: ctx.state.shot?.id };
     const shot = ctx.state.shot, rep = R.rep;
     if (!shot || !rep) return null;
@@ -313,7 +318,7 @@ export function createReview(ctx, host) {
     if (k === '[' || k === ']') { if (!R.cands.length) return; step(k === ']' ? 1 : -1); }
     else if (!c) return;
     else if (k === 'a') approve(c);
-    else if (k === 'e') editPart(c);
+    else if (k === 'e') { if (RM.isPlate(c)) ctx.toast('A background plate is painted again whole: press N to say what is wrong with it.', 'info', 3500); else editPart(c); }
     else if (k === 'n') needsChanges(c);
     else if (k === 'c') compare(c);
     else return;
@@ -348,5 +353,5 @@ export function createReview(ctx, host) {
   paintToolbar();
   paintBar();
 
-  return { layer, bar, buttons: [candBtn, fixBtn], drawings, update, see, refresh, state: R, active: () => region.active() || place.active(), region, place, targetOf };
+  return { layer, bar, buttons: [candBtn, fixBtn], drawings, plates, update, see, refresh, state: R, active: () => region.active() || place.active(), region, place, targetOf };
 }

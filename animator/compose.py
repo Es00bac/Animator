@@ -433,6 +433,34 @@ def _candidates(store, shot, layer_id: str, cache):
     return out
 
 
+def plate_candidates(store, shot, cache=None) -> dict:
+    """{layer id: {job_id, blob, placement, projection}} of the background plates waiting for review in a shot (a background job in
+    `review` with a picture; the newest of a layer wins): what render_frame(candidates=True) shows on those layers, as approving them
+    would (Studio.approve gives the layer the job's picture, window and projection)."""
+    key = ("plates", shot.get("id"))
+    if cache is not None and key in cache:
+        return cache[key]
+    ids = {l["id"] for l in shot.get("layers") or []}
+    out = {}
+    for j in sorted(store.list("jobs", shot_id=shot.get("id"), status="review"), key=lambda j: j.get("created", 0)):
+        blob = (j.get("result") or {}).get("blob")
+        if j.get("type") == "background" and j.get("layer_id") in ids and blob and store.has_blob(blob):
+            fz = j.get("frozen") or {}
+            out[j["layer_id"]] = {"job_id": j["id"], "blob": blob, "placement": fz.get("placement"), "projection": fz.get("projection")}
+    if cache is not None:
+        cache[key] = out
+    return out
+
+
+def with_plates(shot: dict, plates: dict) -> dict:
+    """The shot as it would be with those plates approved: each of their layers shows its plate (picture, window and projection) and
+    says which job it is (`candidate`)."""
+    if not plates:
+        return shot
+    return {**shot, "layers": [{**l, "blob": p["blob"], "placement": p["placement"], "projection": p["projection"], "candidate": p["job_id"]}
+                               if (p := plates.get(l["id"])) else l for l in shot.get("layers") or []]}
+
+
 def _face_notes(store, shot_id: str, layer_id: str, cache):
     """{frame: face} for the drawings of a face layer that have pixels: what each says it shows and the base drawing it is cut from."""
     key = ("face_notes", shot_id, layer_id)
@@ -1070,10 +1098,11 @@ def render_frame(store, shot: dict, f: float, mode: str = "animatic", size=None,
     cache: optional dict reused across the frames of one render (the export passes one); decoded images
     are cached process-wide regardless. rig: opacity (0..1) of the animated mannequins drawn over every visible
     cel layer at this exact frame, following that layer's transform and camera move, so the rig moves on every
-    frame even while drawings are held. candidates: show the drawings awaiting review in place of what their layers would show
-    (at their frames, with their windows, holds and carry), each outlined and marked "IN REVIEW"; a preview aid for judging a
-    drawing in context. Exports never pass it, so a finished render never holds an unapproved drawing. look: "lit" or "plain" for
-    the animatic's stand-ins (None: the studio's setting animatic_look, whose default lights a shot that has a look or lights).
+    frame even while drawings are held. candidates: show the drawings and background plates awaiting review in place of what their
+    layers would show (drawings at their frames, with their windows, holds and carry; a plate with its window, or re-projected when it is
+    camera-mapped, on its layer), each outlined and marked "IN REVIEW"; a preview aid for judging a picture in context. Exports never
+    pass it, so a finished render never holds an unapproved picture. look: "lit" or "plain" for the animatic's stand-ins (None: the
+    studio's setting animatic_look, whose default lights a shot that has a look or lights).
     """
     if mode not in ("animatic", "final"):
         raise ValueError("mode must be 'animatic' or 'final'")
@@ -1081,6 +1110,8 @@ def render_frame(store, shot: dict, f: float, mode: str = "animatic", size=None,
     ow, oh = (int(size[0]), int(size[1])) if size else (W, H)
     if not (8 <= ow <= 8192 and 8 <= oh <= 8192):
         raise ValueError("frame size must be between 8 and 8192 pixels each way")
+    if candidates:   # plates waiting for review stand on their layers as approving them would put them (and holdouts of them show them)
+        shot = with_plates(shot, plate_candidates(store, shot, cache))
     cam = timing.keyed((shot.get("camera") or {}).get("keys") or [], f, CAMERA2D_PROPS, CAMERA_DEFAULT)
     out = np.zeros((oh, ow, 3), np.float32)
     layers = [(layer, None) for layer in plate_order(shot.get("layers") or [], f, shot)]
@@ -1115,7 +1146,7 @@ def render_frame(store, shot: dict, f: float, mode: str = "animatic", size=None,
         if placed is None:
             continue
         (x, y, im), m, img, clip = placed
-        if candidates and layer["id"] in marks and given is None:
+        if candidates and (layer["id"] in marks or layer.get("candidate")) and given is None:
             outlines.append((m, img))
         pixels = np.asarray(im)
         if clip is not None:   # a face part: cut to the outline of the base drawing it is laid on
@@ -1162,17 +1193,20 @@ def _mark_candidates(frame: Image.Image, outlines: list):
         font = ImageFont.load_default(size=max(11, round(frame.width / 90)))
     except (OSError, TypeError):
         font = ImageFont.load_default()
+    W, H = frame.size
     for m, img in outlines:
         box = img.getchannel(3).getbbox()
         if not box:
             continue
         pts = [tuple(m @ np.array([cx, cy, 1.0]))[:2] for cx, cy in ((box[0], box[1]), (box[2], box[1]), (box[2], box[3]), (box[0], box[3]))]
+        pts = [(min(max(px_, w / 2), W - 1 - w / 2), min(max(py_, w / 2), H - 1 - w / 2)) for px_, py_ in pts]   # (a plate past the frame: its edge)
         d.line(pts + [pts[0]], fill=(255, 190, 40), width=w)
-        x, y = min(p[0] for p in pts), min(p[1] for p in pts)
         tw = d.textlength("IN REVIEW", font=font)
         th = font.size if hasattr(font, "size") else 11
-        d.rectangle([x, y - th - 4, x + tw + 8, y], fill=(255, 190, 40))
-        d.text((x + 4, y - th - 2), "IN REVIEW", fill=(30, 30, 30), font=font)
+        x, y = min(max(0, min(p[0] for p in pts)), W - tw - 8), min(p[1] for p in pts)
+        y = y - th - 4 if y - th - 4 >= 0 else y + w   # above the outline, or inside it at the top of the frame
+        d.rectangle([x, y, x + tw + 8, y + th + 4], fill=(255, 190, 40))
+        d.text((x + 4, y + 2), "IN REVIEW", fill=(30, 30, 30), font=font)
 
 
 # Export -------------------------------------------------------------------------------------------

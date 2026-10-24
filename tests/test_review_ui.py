@@ -89,6 +89,24 @@ assert.equal(RM.around(RM.latest(two), -1, 12, 'b'), null, 'the older one of the
 assert.equal(RM.around(RM.latest(two), 1, 12, 'b').job_id, 'c');
 assert.deepEqual(RM.latest([cand('x', 'L1', 5), cand('y', 'L2', 5)]).map((c) => c.job_id), ['x', 'y'], 'another layer at the same frame is its own drawing');
 
+// ---- a background plate waiting for review stands on its layer (withPlates), as approving it would put it ----------------------------------------
+const plate = { job_id: 'p1', type: 'background', drawing_id: null, layer_id: 'bg', frame: 0, blob: 'cp1', placement: [-10, -5, 120, 70], projection: null, base: null, who: 'Background' };
+const withP = [...cands, plate];
+assert.deepEqual(RM.withCandidates(drawings, withP).filter((x) => x.layer_id === 'bg'), [], 'a plate is not a drawing');
+const ps = RM.withPlates(shot, withP);
+assert.deepEqual([ps.layers[0].blob, ps.layers[0].placement.join(), ps.layers[0].projection, ps.layers[0].candidate], ['cp1', '-10,-5,120,70', null, 'p1']);
+assert.equal(ps.layers[1], shot.layers[1], 'the other layers are the very same');
+assert.equal(RM.withPlates(shot, withP), ps, 'the same answer for the same inputs (it runs on every frame of playback)');
+assert.equal(RM.withPlates(shot, withP, { show: false }), shot);
+assert.equal(RM.withPlates(shot, withP, { before: 'p1' }), shot, 'before: the layer as it is now');
+assert.equal(RM.withPlates(shot, cands), shot, 'no plate: the shot itself');
+const mapped = RM.withPlates(shot, [{ ...plate, projection: { camera: { pos: [0, 1, 5], target: [0, 1, 0], fov: 40 } } }]);
+assert.equal(mapped.layers[0].projection.camera.fov, 40, 'a camera-mapped plate brings its projection');
+assert.deepEqual(RM.shownAt(shot, drawings, withP, 12).map((s) => [s.cand.job_id, s.held]), [['j12', false], ['p1', false]], 'drawings first, then the plate');
+assert.deepEqual(RM.shownAt(shot, drawings, [plate], 40).map((s) => s.cand.job_id), ['p1'], 'on every frame');
+assert.deepEqual(RM.latest([plate, { ...plate, job_id: 'p2', frame: 30 }]).map((c) => c.job_id), ['p2'], 'a layer shows one plate');
+assert.equal(RM.headline(plate), 'Background · Background plate · frame 0');
+
 // ---- words ---------------------------------------------------------------------------------------------------------------------------------------
 assert.equal(RM.headline(cands[0]), 'Hana · In-between · frame 12');
 assert.equal(RM.headline(cands[1]), 'Hana · Key drawing · frame 36');
@@ -157,6 +175,9 @@ assert.equal(text({ jobs: [job('c', 'inbetween', 'queued', 40)] }), '1 drawing i
 const cands = [{ frame: 30, review_class: 'key' }, { frame: 31, review_class: 'key' }];
 assert.equal(text({ jobs: [], cands }), '2 drawings wait for you at f30 and f31');
 assert.equal(text({ jobs: [], cands: [{ frame: 30, review_class: 'inbetween' }] }), '1 drawing waits for approval at f30', 'a class the person left to the director is not "for you"');
+const plateWaits = { frame: 0, review_class: 'background', type: 'background' };
+assert.equal(text({ jobs: [], cands: [plateWaits] }), '1 background plate waits for you at f0');
+assert.equal(text({ jobs: [], cands: [cands[0], plateWaits] }), '2 pictures wait for you at f0 and f30');
 const said = { text: "Posing Bob's reach at frame 12.", agent: 'claude', ts: NOW - 20, shot_id: 's1' };
 assert.equal(text({ jobs: running.slice(0, 1), cands: [cands[0]], said }),
   'Drawing Hana f34 (1 of 5 painters busy) · 1 drawing waits for you at f30 · claude: posing Bob\'s reach at frame 12');

@@ -935,7 +935,7 @@ tool("render_guide", "SEE the pose guide for a frame (mannequin with a color per
      ["shot_id"],
      fn=_render_guide, ro=True)
 tool("render_frame", "SEE the composite at a frame (animatic = fast preview, final = approved pixels only): judge timing, "
-     "layering, parallax, camera moves. candidates=true shows drawings awaiting review in place.",
+     "layering, parallax, camera moves. candidates=true shows drawings and plates awaiting review in place.",
      {"shot_id": SHOT, "frame": FRAME, "mode": STR(enum=["animatic", "final"]), "width": WIDTH, "candidates": BOOL()}, ["shot_id"],
      fn=_render_frame, ro=True)
 tool("view_image", "SEE any stored image by blob id (library_get views, jobs_list and review_queue results, drawings, "

@@ -1548,6 +1548,13 @@ exactly those of `approve`.
   alike (the *In review (n)* toggle in the toolbar, on by default, turns them off; with it off the picture is approved drawings only). `shownAt` says which candidate a frame
   shows (a held one too: *held from frame 30*). The outline is drawn from the report (`entry.M`, the window's box and the fractions of it the picture fills: a drawing is
   outlined where it draws, not where its canvas ends) in an SVG layer over the picture with an *In review* chip, and a chip is a button that picks that candidate.
+- **Background plates** waiting for review (a `background` job in `review` with a picture; the newest of a layer) are candidates too: `Studio.candidates` lists them with
+  `type: "background"`, no drawing, the job's frozen `placement` and `projection`, `who` = the layer's name and `base` = the layer's picture now. `render_frame(candidates=True)`
+  (`compose.plate_candidates`, `with_plates`) and the browser (`review-model.js withPlates`, handed to the compositor as the shot it draws) put each on its layer exactly as
+  `approve` would (its picture, window and projection), so a camera-mapped plate is re-projected through the staging camera at every frame, a holdout cut from that layer shows
+  it, and the layout stand-in gives way as for any painted background; it is outlined (the picture's box through its matrix, cut to the frame, with the label inside the frame
+  when the box reaches past its top) and marked IN REVIEW, and the browser's entry for the layer carries the job (`candidate`). The review bar offers Approve, Needs changes
+  (paint it again or ask the director), Redraw, Reject, Compare (the layer's picture now) and What the model sees; part edits and moving are for drawings.
 - **Mouth and eyes drawings** ("Face layers") wait in review like any drawing and are shown in place the same way, on the head drawing they are cut from: the candidate carries `face`
   and `made_for` (its job's, or the approved drawing's it is an edit of), so the compositor shows it on that head drawing only (`face.on`), where that drawing is, and cuts it to that
   drawing's outline (`_candidates`, `withCandidates`). An approved edit of one reaches the frames that show the same picture (`_sync_reuse`). "What the model sees" shows the crop, the

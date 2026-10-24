@@ -24,6 +24,7 @@ export function withCandidates(drawings, cands, { show = true, before = null, mo
   const over = new Map();   // (layer, frame) -> the drawing standing there instead (or null: nothing)
   if (show) {
     for (const c of cands || []) {   // (frame order, so the newest of two for one frame comes last and wins)
+      if (isPlate(c)) continue;   // (a plate stands on its layer: withPlates)
       if (before === c.job_id) { over.set(key(c.layer_id, c.frame), c.base?.blob ? { ...c, blob: c.base.blob, placement: c.base.placement, candidate: null, id: c.drawing_id } : null); continue; }
       over.set(key(c.layer_id, c.frame), { id: c.drawing_id, layer_id: c.layer_id, frame: c.frame, blob: c.blob, placement: c.placement, candidate: c.job_id, origin: c.origin, status: 'review',
         ...(c.face ? { face: c.face, made_for: c.made_for ?? c.frame } : {}) });   // (a mouth or eyes drawing is glued to its head drawing by what it was made for)
@@ -44,21 +45,45 @@ export function withCandidates(drawings, cands, { show = true, before = null, mo
   return out;
 }
 
-// The candidates the picture shows at frame f: for each drawing layer the drawing exposed there, if it is a candidate.
-// [{cand, layer, held}]; held: it is shown for a later frame than its own (an exposure hold or a cycle).
+// The candidates the picture shows at frame f: for each drawing layer the drawing exposed there, if it is a candidate; then each background plate
+// waiting for review (its layer shows it at every frame). [{cand, layer, held}]; held: it is shown for a later frame than its own (an exposure
+// hold or a cycle).
 export function shownAt(shot, drawings, cands, f, show = true) {
   if (!show || !shot || !cands?.length) return [];
-  const out = [];
+  const out = [], plates = [];
   for (const layer of shot.layers || []) {
-    if (layer.kind !== 'cel' || layer.visible === false) continue;
+    if (layer.visible === false) continue;
     const mine = cands.filter((c) => c.layer_id === layer.id);
     if (!mine.length) continue;
+    if (layer.kind === 'background') { const c = mine.filter(isPlate).pop(); if (c) plates.push({ cand: c, layer, held: false }); continue; }
+    if (layer.kind !== 'cel') continue;
     const frames = [...new Set([...(drawings || []).filter((d) => d.layer_id === layer.id && d.blob).map((d) => d.frame), ...mine.map((c) => c.frame)])].sort((a, b) => a - b);
     const ef = exposure(frames, f, layer.cycle);
     if (ef == null) continue;
     const c = [...mine].reverse().find((x) => x.frame === ef);   // (the newest for that frame)
     if (c) out.push({ cand: c, layer, held: ef !== f });
   }
+  return [...out, ...plates];
+}
+
+// ---- Background plates waiting for review (compose.with_plates) --------------------------------------------------------------------------------
+export const isPlate = (c) => c?.type === 'background';
+const plateMemo = new WeakMap();
+// The shot the compositor draws: each background layer with a plate waiting for review shows it (its picture, window and projection, as approving
+// it would put them) and says which job it is (`candidate`). show false: the shot itself; before: the job of a plate shown "as before" (the A of
+// A/B): its layer shows what it shows now. Memoized, so playback pays nothing.
+export function withPlates(shot, cands, { show = true, before = null } = {}) {
+  const plates = show && shot ? (cands || []).filter((c) => isPlate(c) && c.job_id !== before) : [];
+  if (!plates.length) return shot;
+  let byCands = plateMemo.get(shot);
+  if (!byCands) plateMemo.set(shot, (byCands = new WeakMap()));
+  const sig = plates.map((c) => c.job_id).join(',');
+  const hit = byCands.get(cands);
+  if (hit && hit.sig === sig) return hit.out;
+  const on = new Map();
+  for (const c of plates) on.set(c.layer_id, c);   // (in frame order: of two for a layer the newest is last and wins)
+  const out = { ...shot, layers: (shot.layers || []).map((l) => { const c = on.get(l.id); return c ? { ...l, blob: c.blob, placement: c.placement ?? null, projection: c.projection ?? null, candidate: c.job_id } : l; }) };
+  byCands.set(cands, { sig, out });
   return out;
 }
 
@@ -66,8 +91,8 @@ export function shownAt(shot, drawings, cands, f, show = true) {
 // stands in the picture, and only it is stepped to. (The list is in frame order, the newest of a frame last.)
 export function latest(cands) {
   const out = [];
-  for (const c of cands || []) {
-    const i = out.findIndex((x) => x.layer_id === c.layer_id && x.frame === c.frame);
+  for (const c of cands || []) {   // (a layer shows one plate, whatever frame it was painted at)
+    const i = out.findIndex((x) => x.layer_id === c.layer_id && (x.frame === c.frame || (isPlate(c) && isPlate(x))));
     if (i >= 0) out.splice(i, 1);
     out.push(c);
   }
@@ -84,7 +109,7 @@ export function around(cands, dir, frame, currentId = null) {
 }
 
 // ---- Words --------------------------------------------------------------------------------------------------------------------------
-export const KIND = { key: 'Key drawing', inbetween: 'In-between' };
+export const KIND = { key: 'Key drawing', inbetween: 'In-between', background: 'Background plate' };
 export function kindWord(c) {
   if (c.type === 'edit') return { model: 'Edit of a part', colors: 'Colours matched to the sheet', take: `Part taken from frame ${c.from_frame ?? '…'}` }[c.mode] || 'Edit of a part';
   return KIND[c.type] || 'Drawing';

@@ -45,10 +45,12 @@ class EditMixin:
         return compose.job_placement(job, shot.get("width", 1920), shot.get("height", 1080))
 
     def candidates(self, shot_id: str) -> list:
-        """The drawings of a shot waiting for review: [{job_id, type, mode, drawing_id, layer_id, frame, origin, blob, placement,
-        title, who, attempt, review_class, since, base, note, feedback, from_frame, face, made_for}], in frame order. `base` is the picture this
-        one would replace ({blob, placement, label}: the approved drawing, or what an edit was made from) or None. `face`, `made_for`: what a
-        mouth or eyes drawing shows and the frame it is for, which the compositor glues it by. The interface shows each one in place."""
+        """The drawings and background plates of a shot waiting for review: [{job_id, type, mode, drawing_id, layer_id, frame, origin, blob,
+        placement, title, who, attempt, review_class, since, base, note, feedback, from_frame, face, made_for}], in frame order. `base` is the
+        picture this one would replace ({blob, placement, label}: the approved drawing, or what an edit was made from) or None. `face`,
+        `made_for`: what a mouth or eyes drawing shows and the frame it is for, which the compositor glues it by. A plate (type background)
+        has no drawing: its layer, its `projection` (a camera-mapped plate) and `who` the layer's name; its `base` is the layer's picture
+        now. The interface shows each one in place."""
         from . import compose
 
         shot = self.shot(shot_id)
@@ -56,6 +58,18 @@ class EditMixin:
         out = []
         for j in self.store.list("jobs", shot_id=shot_id, status="review"):
             blob = (j.get("result") or {}).get("blob")
+            if j["type"] == "background" and blob and j.get("layer_id") in order:   # a plate: shown on its layer, as approving it would
+                layer = shot["layers"][order[j["layer_id"]]]
+                fz, ev = j.get("frozen") or {}, next((e for e in reversed(j.get("events") or []) if e.get("status") == "review"), None)
+                out.append({"job_id": j["id"], "type": "background", "mode": None, "from_frame": None, "drawing_id": None, "layer_id": j["layer_id"],
+                            "frame": j.get("frame"), "origin": None, "blob": blob, "placement": fz.get("placement"), "projection": fz.get("projection"),
+                            "title": j.get("title"), "who": layer["name"], "attempt": j.get("attempt", 1), "review_class": j.get("review_class"),
+                            "since": (ev or {}).get("ts") or j.get("updated"),
+                            "base": {"blob": layer["blob"], "placement": layer.get("placement"), "projection": layer.get("projection"),
+                                     "label": "the current background"} if layer.get("blob") else None,
+                            "note": (j.get("request") or {}).get("note") or "", "feedback": j.get("feedback") or [], "by": j.get("requested_by"),
+                            "face": None, "made_for": None})
+                continue
             if j["type"] not in EDITABLE or not j.get("drawing_id") or not blob or j.get("layer_id") not in order:
                 continue
             d = self.store.get("drawings", j["drawing_id"])

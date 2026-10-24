@@ -226,7 +226,8 @@ only.
 
 Reviewing in the shot (docs/design.md "Reviewing in the shot"): the person judges a drawing where it sits, so every drawing waiting for review is shown in place in
 their Composite view; do the same: `render_frame` with `candidates` true shows the drawings awaiting review in place (outlined, marked IN REVIEW; finished renders and exports never
-hold one) so you can judge fit, scale and holds before you approve or reject. To change one part of a drawing, `job_redraw` with a `region` ({x, y, w, h} or a polygon [[x, y], ...], in
+hold one) so you can judge fit, scale and holds before you approve or reject. Background plates awaiting review are shown the same way, on their layers as approving them
+would put them (a camera-mapped plate re-projected through the staging camera, and in the holdouts cut from it), so judge a plate in the shot before you approve it. To change one part of a drawing, `job_redraw` with a `region` ({x, y, w, h} or a polygon [[x, y], ...], in
 frame pixels as `render_frame` shows them) redraws only that part: the studio gives the image model a crop and pastes its answer back under the mark, so everything outside it stays
 byte for byte; the `note` is the sentence (what the part should look like) and the result is a new job in review (type `edit`) that replaces the drawing only when it is approved, under the
 review policy of the drawing's class. What the person said was wrong with a drawing is kept on its job (`job_get`: `feedback`) and as a note; read it before you redraw.

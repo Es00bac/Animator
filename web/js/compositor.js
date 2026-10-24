@@ -751,7 +751,8 @@ export function createCompositor(options = {}) {
     const alpha = clamp01((layer.opacity ?? 1) * v.opacity);
     if (env.opts.onion && env.opts.onion.layerId === layer.id && layer.kind === 'cel' && alpha > 0) { flushPlates(env); drawOnion(env, layer, v, shake); }
     const src = resolve(env, layer);
-    const entry = { id: layer.id, name: layer.name, kind: layer.kind, source: src ? src.tag : 'none', frame: src?.frame ?? null, carried: !!src?.carry, candidate: src?.candidate ?? null, lit: !!src?.lit };
+    // (candidate: the job of a drawing waiting for review the layer shows, or of a plate standing on it: review-model.js withPlates)
+    const entry = { id: layer.id, name: layer.name, kind: layer.kind, source: src ? src.tag : 'none', frame: src?.frame ?? null, carried: !!src?.carry, candidate: src?.candidate ?? (src && layer.candidate) ?? null, lit: !!src?.lit };
     report.layers.push(entry);
     if (!src) return;
     if (src.pending) report.pending++;
