@@ -87,6 +87,30 @@ class SceneTest(unittest.TestCase):
         self.assertGreater(self.s.store.rev("scenes", sc["id"]), rev)
         self.assertEqual(rig.evaluate(self.s.scene(sc["id"])["cast"][0]["keys"], 6)["joints"]["neck"][0], 20.0)
 
+    def test_many_pose_keys_in_one_write_are_the_keys_one_call_each_would_make(self):
+        """A staging tool puts a whole performance at once: the same keys as a call per key, with one scene write."""
+        sc = self.s.scene_from_shot(self.shot["id"])
+        sid, cid = self.shot["id"], self.cast["id"]
+        batch = [{"f": 5, "joints": {"neck": [10, 0, 0]}}, {"f": 9, "root": {"yaw": 30}, "ease": "linear"},
+                 {"f": 5, "joints": {"l_elbow": [40, 0, 0]}}, {"f": 12, "joints": {"spine": [5, 0, 0]}, "replace": True}]
+        keep = [dict(k) for k in self.s.shot(sid)["cast"][0]["keys"]]
+        for k in batch:
+            self.s.set_pose_key(sid, cid, k["f"], k.get("joints"), k.get("root"), None, k.get("ease"), bool(k.get("replace")))
+        one_by_one = self.s.shot(sid)["cast"][0]["keys"]
+        self.s.set_pose_keys(sid, cid, [{"f": k["f"], "root": k["root"], "joints": k["joints"], "replace": True,
+                                         "ease": k.get("ease")} for k in keep], clear=[0, 47])
+        rev = self.s.store.rev("scenes", sc["id"])
+        out = self.s.set_pose_keys(sid, cid, batch)
+        self.assertEqual(self.s.store.rev("scenes", sc["id"]), rev + 1)               # one write
+        self.assertEqual(out["keys"], 4)
+        self.assertEqual(self.s.shot(sid)["cast"][0]["keys"], one_by_one)
+        out = self.s.set_pose_keys(sid, cid, [{"f": 20, "joints": {"neck": [0, 0, 0]}}], clear=[10, 30])
+        self.assertGreater(out["removed"], 0)
+        self.assertEqual([k["f"] for k in self.s.shot(sid)["cast"][0]["keys"] if 10 <= k["f"] <= 30], [20])
+        for bad in ([], [{"joints": {}}], [{"f": 1, "joints": {"tail": [1, 0, 0]}}], [{"f": 1, "ease": "wobble"}]):
+            with self.assertRaises(Exception):
+                self.s.set_pose_keys(sid, cid, bad)
+
     def test_a_view_shares_nothing_with_the_shot_or_the_stored_scene(self):
         """resolve uses the scene it has just read without copying it (an episode scene is a megabyte of pose keys): what a
         caller does to the view never reaches the shot it passed or the next view."""

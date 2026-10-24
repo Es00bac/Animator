@@ -1088,50 +1088,91 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
             self._save_shot(shot, by, f"Removed “{member['name']}” from the shot")
         return {"removed": cast_id}
 
-    def set_pose_key(self, shot_id: str, cast_id: str, f: int, joints: dict | None = None, root: dict | None = None,
-                     expression: str | None = None, ease: str | None = None, replace: bool = False,
-                     by: str = "user", hands: dict | None = None) -> dict:
-        """Create or edit the pose key at frame f. Unless replace, unspecified joints keep the evaluated pose. hands:
-        {"l"|"r": shape name (rig.HAND_SHAPES) or {shape, curl: [thumb, index, middle, ring, pinky], spread}}."""
+    @staticmethod
+    def _check_pose_args(joints=None, ease=None, hands=None):
         for name in joints or {}:
             if name not in rig.POSABLE:
                 raise StudioError(f"unknown joint {name!r}; posable joints: {', '.join(rig.POSABLE)}")
         if ease and ease not in model.EASES:
             raise StudioError(f"ease must be one of {', '.join(model.EASES)}")
+        for side, spec in (hands or {}).items():
+            if side not in ("l", "r"):
+                raise StudioError("hands are 'l' and 'r'")
+            if isinstance(spec, str) and spec not in rig.HAND_SHAPES:
+                raise StudioError(f"unknown hand shape {spec!r}; shapes: {', '.join(rig.HAND_SHAPES)}")
+
+    @staticmethod
+    def _pose_key(member: dict, f: int, joints=None, root=None, expression=None, ease=None, replace=False, hands=None) -> dict:
+        """The pose key at frame f with these changes over the key there, or over the pose evaluated there."""
+        existing = next((k for k in member["keys"] if k["f"] == f), None)
+        base = existing or rig.evaluate(member["keys"], f)
+        key = {"f": f,
+               "root": dict(base.get("root") or {"pos": [0, 0, 0], "yaw": 0}),
+               "joints": {} if replace else {k: list(v) for k, v in (base.get("joints") or {}).items()},
+               "expression": base.get("expression", ""),
+               "ease": (existing or {}).get("ease", "ease_in_out")}
+        if root:
+            if "pos" in root:
+                key["root"]["pos"] = [float(c) for c in root["pos"]][:3]
+            for axis in ("yaw", "pitch", "roll"):
+                if axis in root:
+                    key["root"][axis] = float(root[axis])
+        for name, v in (joints or {}).items():
+            key["joints"][name] = [float(c) for c in (list(v) + [0, 0, 0])[:3]]
+        if expression is not None:
+            key["expression"] = expression
+        if ease:
+            key["ease"] = ease
+        if base.get("hands"):
+            key["hands"] = dict(base["hands"])
+        for side, spec in (hands or {}).items():
+            key.setdefault("hands", {})[side] = rig.hand_shape(spec)
+        return key
+
+    def set_pose_key(self, shot_id: str, cast_id: str, f: int, joints: dict | None = None, root: dict | None = None,
+                     expression: str | None = None, ease: str | None = None, replace: bool = False,
+                     by: str = "user", hands: dict | None = None) -> dict:
+        """Create or edit the pose key at frame f. Unless replace, unspecified joints keep the evaluated pose. hands:
+        {"l"|"r": shape name (rig.HAND_SHAPES) or {shape, curl: [thumb, index, middle, ring, pinky], spread}}."""
+        self._check_pose_args(joints, ease, hands)
         with self.lock:
             shot = self.shot(shot_id)
             member = self._cast(shot, cast_id)
             f = int(f)
-            existing = next((k for k in member["keys"] if k["f"] == f), None)
-            base = existing or rig.evaluate(member["keys"], f)
-            key = {"f": f,
-                   "root": dict(base.get("root") or {"pos": [0, 0, 0], "yaw": 0}),
-                   "joints": {} if replace else {k: list(v) for k, v in (base.get("joints") or {}).items()},
-                   "expression": base.get("expression", ""),
-                   "ease": (existing or {}).get("ease", "ease_in_out")}
-            if root:
-                if "pos" in root:
-                    key["root"]["pos"] = [float(c) for c in root["pos"]][:3]
-                for axis in ("yaw", "pitch", "roll"):
-                    if axis in root:
-                        key["root"][axis] = float(root[axis])
-            for name, v in (joints or {}).items():
-                key["joints"][name] = [float(c) for c in (list(v) + [0, 0, 0])[:3]]
-            if expression is not None:
-                key["expression"] = expression
-            if ease:
-                key["ease"] = ease
-            if base.get("hands"):
-                key["hands"] = dict(base["hands"])
-            for side, spec in (hands or {}).items():
-                if side not in ("l", "r"):
-                    raise StudioError("hands are 'l' and 'r'")
-                if isinstance(spec, str) and spec not in rig.HAND_SHAPES:
-                    raise StudioError(f"unknown hand shape {spec!r}; shapes: {', '.join(rig.HAND_SHAPES)}")
-                key.setdefault("hands", {})[side] = rig.hand_shape(spec)
+            key = self._pose_key(member, f, joints, root, expression, ease, replace, hands)
             member["keys"] = timing.upsert_key(member["keys"], key)
             self._save_shot(shot, by, f"Posed “{member['name']}” at frame {f}", cast_id=cast_id, frame=f)
         return key
+
+    def set_pose_keys(self, shot_id: str, cast_id: str, keys: list, clear=None, by: str = "user") -> dict:
+        """Many pose keys of one cast member in one write: each {f, joints, root, expression, ease, replace, hands} as
+        set_pose_key takes it, applied in order (a key builds on the ones before it, as single calls would). clear = [f0, f1]
+        first removes the member's keys in that range. One save, so a staging tool can put a whole performance at once
+        (a scene of an episode is a megabyte: a call per key rewrote it a thousand times)."""
+        if not isinstance(keys, list) or not keys:
+            raise StudioError("keys is a list of pose keys ({f, joints, root, ...})")
+        if len(keys) > 5000:
+            raise StudioError("at most 5000 keys in one call")
+        for k in keys:
+            if not isinstance(k, dict) or "f" not in k:
+                raise StudioError("every key needs its frame f")
+            self._check_pose_args(k.get("joints"), k.get("ease"), k.get("hands"))
+        with self.lock:
+            shot = self.shot(shot_id)
+            member = self._cast(shot, cast_id)
+            removed = 0
+            if clear is not None:
+                f0, f1 = int(clear[0]), int(clear[1])
+                before = len(member["keys"])
+                member["keys"] = [k for k in member["keys"] if not (f0 <= k["f"] <= f1)]
+                removed = before - len(member["keys"])
+            for k in keys:
+                key = self._pose_key(member, int(k["f"]), k.get("joints"), k.get("root"), k.get("expression"), k.get("ease"),
+                                     bool(k.get("replace", False)), k.get("hands"))
+                member["keys"] = timing.upsert_key(member["keys"], key)
+            lo, hi = min(int(k["f"]) for k in keys), max(int(k["f"]) for k in keys)
+            self._save_shot(shot, by, f"Posed “{member['name']}”: {len(keys)} keys, frames {lo} to {hi}", cast_id=cast_id)
+        return {"keys": len(keys), "removed": removed, "start": lo, "end": hi}
 
     def apply_preset(self, shot_id: str, cast_id: str, f: int, preset: str, mirror: bool = False,
                      expression: str | None = None, by: str = "user") -> dict:
@@ -3786,7 +3827,7 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
                          for p in self.list_projects()],
             "library": {k: len(self.store.list("assets", kind=k)) for k in model.KINDS},
             "jobs": counts,
-            "throughput": self.throughput_line(),   # drawings approved, first-time rate, accepted seconds (GET /api/metrics has the numbers)
+            "throughput": self.throughput_line(grace=120.0, background=True),   # drawings approved, first-time rate, accepted seconds (GET /api/metrics has the numbers)
             "previs": self.previs_overview(),
             "open_notes": len(self.store.list("notes", status="open")),
             "agents": self.list_agents(),

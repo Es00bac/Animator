@@ -219,6 +219,12 @@ def _pose_key(s, a, q, b, by):
                           b.get("ease"), bool(b.get("replace", False)), by, b.get("hands"))
 
 
+@route("PUT", "/api/shots/{id}/cast/{cid}/keys/bulk")
+def _pose_keys(s, a, q, b, by):
+    """Many pose keys of one cast member in one write: {keys: [{f, joints, root, expression, ease, replace, hands}], clear?: [f0, f1]}."""
+    return s.set_pose_keys(a["id"], a["cid"], b.get("keys"), b.get("clear"), by)
+
+
 @route("DELETE", "/api/shots/{id}/cast/{cid}/keys/{f}")
 def _pose_key_del(s, a, q, b, by):
     return s.delete_pose_key(a["id"], a["cid"], int(a["f"]), by)

@@ -16,6 +16,7 @@ things happened to it: asked when it was made, decided when it was approved or r
 """
 
 import statistics
+import threading
 import time
 
 from .errors import NotFound
@@ -205,15 +206,27 @@ class MetricsMixin:
                             in_window += 1.0 / lay["fps"]
         return {"accepted_seconds": round(total, 2), "accepted_frames": frames_total, "in_window_seconds": round(in_window, 2)}
 
-    def throughput_line(self, hours: float = 24.0, grace: float = 5.0) -> str:
+    def throughput_line(self, hours: float = 24.0, grace: float = 5.0, background: bool = False) -> str:
         """One sentence of throughput over the last `hours` for the studio overview (`metrics` of the studio, kept for `grace` seconds so
-        that the overview, which the interface asks for after nearly every event, does not work it out each time)."""
-        kept = self.__dict__.setdefault("_throughput_line", [0.0, ""])
+        that the overview, which the interface asks for after nearly every event, does not work it out each time). background: once
+        there is a line, an old one is answered at once and the new one worked out on a thread of its own (a big studio's numbers take
+        seconds, and every agent and the interface ask for the overview all the time)."""
+        kept = self.__dict__.setdefault("_throughput_line", [0.0, "", False])   # [when, line, being worked out]
         now = time.time()
-        if now - kept[0] >= grace:
+        if now - kept[0] < grace or kept[2]:
+            return kept[1]
+
+        def work():
             try:
-                kept[:] = [now, self.metrics(since=now // 60 * 60 - hours * 3600)["line"]]   # (a window that starts on the minute can be kept)
+                line = self.metrics(since=now // 60 * 60 - hours * 3600)["line"]   # (a window that starts on the minute can be kept)
             except Exception as e:  # noqa: BLE001 - a line of numbers must never take the studio's overview down with it
                 self.bus.publish("engine.error", f"The throughput numbers could not be worked out: {e}", "studio")
-                kept[:] = [now, ""]
+                line = ""
+            kept[:] = [now, line, False]
+
+        if background and kept[0]:
+            kept[2] = True
+            threading.Thread(target=work, name="throughput", daemon=True).start()
+        else:
+            work()
         return kept[1]

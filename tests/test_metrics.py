@@ -199,6 +199,35 @@ class KeptTest(unittest.TestCase):
                 self.assertEqual(spy.call_count, 2)
             s.engine.stop()
 
+    def test_the_overview_line_is_worked_out_on_a_thread_once_there_is_one(self):
+        """A big studio's numbers take seconds and everyone asks for the overview all the time: after the first line, an old one is
+        answered at once while the new one is worked out on its own thread."""
+        import threading
+        with tempfile.TemporaryDirectory() as tmp:
+            h = History(tmp)
+            h.fill()
+            s = h.s
+            first = s.throughput_line(grace=60, background=True)       # the first one: worked out there and then
+            self.assertTrue(first)
+            gate, real = threading.Event(), s.metrics
+
+            def slow(*a, **k):
+                gate.wait(5)
+                return real(*a, **k)
+
+            with mock.patch.object(s, "metrics", side_effect=slow):
+                t0 = time.time()
+                self.assertEqual(s.throughput_line(grace=0, background=True), first)
+                self.assertLess(time.time() - t0, 1.0)
+                self.assertEqual(s.throughput_line(grace=0, background=True), first)   # one thread at a time
+                gate.set()
+                for _ in range(200):
+                    if not s._throughput_line[2]:
+                        break
+                    time.sleep(0.02)
+            self.assertFalse(s._throughput_line[2])
+            s.engine.stop()
+
     def test_the_route(self):
         with tempfile.TemporaryDirectory() as tmp:
             h = History(tmp)
