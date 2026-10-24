@@ -1663,7 +1663,8 @@ past it is cut where the mark ends (with the soft fade). The panel says *leave r
 
 ### Tests
 `tests/test_review_in_place.py` (no model turn: the fake Codex answers an edit crop with the same picture drifted and the marked area painted red): candidates in `render_frame`
-only with the flag, held, outlined, never in an export; `candidates` with `base` and placement; the edit's frozen pictures and words, mask, crop, `sees` tables; rect, polygon and
+only with the flag, held, outlined, never in an export; background plates the same (placed and camera-mapped, re-projected as the camera turns, and in a
+holdout cut from their layer), listed with the layer's picture as `base`, approved as shown; `candidates` with `base` and placement; the edit's frozen pictures and words, mask, crop, `sees` tables; rect, polygon and
 painted regions and their refusals; the whole run (aligned, pasted, every byte outside the feather the drawing's own); approve (new version, history), reject (untouched), the stale
 refusal, an edit of a candidate replacing it; policy refusals through `approve`, `reject` and the placement routes; `auto`; colour match and take-from-frame; placement fixes and
 the reason; `job_redraw` with a region over HTTP and MCP. `tests/test_review_ui.py` (node): the candidate drawings, exposure, A/B, the pointer's pixels, moving and resizing, the
