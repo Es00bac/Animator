@@ -518,5 +518,172 @@ class BrowserTwinTest(StudioCase):
         self.assertLessEqual(int(np.abs(js - py).max()), 40)
 
 
+# ---- Motion blur on any layer -------------------------------------------------------------------------------------------------------
+def square(size=(20, 40), color=(255, 255, 255)):
+    return Image.new("RGBA", size, color + (255,))
+
+
+class SmearTest(StudioCase):
+    def test_a_layer_keyed_across_the_frame_is_smeared_along_its_move(self):
+        sc = self.scene(w=320, h=180, cast=False)
+        s = self.studio
+        lid = sc.add_image(square(), fit="none")
+        s.set_layer_key(sc.shot_id, lid, "x", 0, -100, ease="linear")
+        s.set_layer_key(sc.shot_id, lid, "x", 10, 100, ease="linear")      # 20 px a frame
+        sharp = rgba(sc.render(5))[..., 0]
+        s.update_layer(sc.shot_id, lid, {"motion_blur": 0.5})
+        trace = []
+        soft_ = np.asarray(compose.render_frame(s.store, sc.shot, 5, "final", trace=trace), dtype=int)[..., 0]
+        plan = next(t for t in trace if t["layer"]["id"] == lid)["smear"]
+        self.assertEqual([round(t, 4) for t in plan["times"]], [4.75, 5.0, 5.25])   # 10 px of travel: three samples
+        self.assertEqual([round(D[0][2], 3) for D in plan["deltas"]], [-5.0, 0.0, 5.0])
+        row, col = soft_[90], soft_[:, 160]
+        self.assertEqual((sharp[90, 147], sharp[90, 160]), (0, 255))
+        self.assertTrue(60 < row[147] < 200 and row[160] == 255 and row[176] < 5, row[140:180])   # its sides ramp over the 10 px it moved
+        self.assertEqual(col.tolist(), sharp[:, 160].tolist())                 # across the move it stays sharp
+        self.assertAlmostEqual(float(soft_.sum()), float(sharp.sum()), delta=0.01 * sharp.sum())   # the light is spread, not lost
+        s.update_layer(sc.shot_id, lid, {"motion_blur": 0})
+        self.assertEqual(rgba(sc.render(5))[..., 0].tolist(), sharp.tolist())
+
+    def test_a_camera_pan_smears_what_it_moves_and_not_what_is_pinned(self):
+        sc = self.scene(w=320, h=180, cast=False)
+        s = self.studio
+        near, pinned = sc.add_image(square(), fit="none"), sc.add_image(square((10, 10), (0, 255, 0)), fit="none", parallax=0.0)
+        s.update_layer(sc.shot_id, pinned, {"transform": {"base": {"y": 60}}})
+        s.set_camera_key(sc.shot_id, 0, {"pan_x": 0}, ease="linear")
+        s.set_camera_key(sc.shot_id, 10, {"pan_x": 300}, ease="linear")      # a whip: 30 px a frame
+        for lid in (near, pinned):
+            s.update_layer(sc.shot_id, lid, {"motion_blur": 0.5})
+        trace = []
+        compose.render_frame(s.store, sc.shot, 5, "final", trace=trace)
+        got = {t["layer"]["id"]: t["smear"] for t in trace}
+        self.assertIsNone(got[pinned])                                          # fixed to the screen: nothing moves
+        self.assertEqual(len(got[near]["times"]), 4)                           # 15 px of travel: four samples
+        self.assertAlmostEqual(got[near]["deltas"][-1][0][2], -7.5, places=6)  # (content slides left as the view pans right)
+
+    def test_a_character_is_smeared_along_its_screen_motion(self):
+        sc = self.scene(w=320, h=180)
+        s = self.studio
+        cid, lid = sc.cast["id"], sc.cast["layer_id"]
+        s.set_pose_key(sc.shot_id, cid, 0, root={"pos": [-2.0, 0, 0], "yaw": 90}, ease="linear")
+        s.set_pose_key(sc.shot_id, cid, 12, root={"pos": [2.0, 0, 0], "yaw": 90}, ease="linear")
+        shot = s.shot(sc.shot_id)
+        d = s._new_drawing(shot, s._layer(shot, lid), 6, "key")
+        d.update({"blob": s.store.put_blob_image(square((40, 80), (200, 60, 60))), "status": "approved", "placement": [140, 50, 40, 80]})
+        s.store.put("drawings", d)
+        s.update_layer(sc.shot_id, lid, {"motion_blur": 0.5})
+        trace = []
+        compose.render_frame(s.store, sc.shot, 6, "final", trace=trace)
+        plan = next(t for t in trace if t["layer"]["id"] == lid)["smear"]
+        member = s.shot(sc.shot_id)["cast"][0]
+        want = compose.carry_matrix(sc.shot, member, 6, plan["times"][-1])
+        self.assertTrue(np.allclose(plan["deltas"][-1], want, atol=1e-9))      # where the rig's torso goes over the shutter
+        self.assertGreater(plan["deltas"][-1][0][2], 2)                         # (to screen right)
+        later = []
+        compose.render_frame(s.store, sc.shot, 9, "final", trace=later)        # held from 6, not carried: smeared all the same
+        self.assertIsNotNone(next(t for t in later if t["layer"]["id"] == lid)["smear"])
+
+    def test_the_tools_and_the_guide_know_it(self):
+        props = mcp.TOOLS["layer_add"]["def"]["inputSchema"]["properties"]
+        self.assertNotIn("Mapped plates", props["motion_blur"]["description"])
+        self.assertIn("motion_blur", (ROOT / "animator" / "director_prompt.md").read_text())
+
+
+SMEAR_SCRIPT = r"""
+import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+const spec = JSON.parse(readFileSync(0, 'utf8'));
+""" + CANVAS + r"""
+const R = await import(pathToFileURL(process.env.JS + '/rig3d.js').href);
+await R.loadRig({ get: async () => spec.rig });
+const C = await import(pathToFileURL(process.env.JS + '/compositor.js').href);
+const comp = C.createCompositor({ webgl: false });
+comp.preload(spec.shot, spec.drawings);
+await new Promise((done) => setTimeout(done, 30));
+const out = [];
+for (const f of spec.frames) {
+  const c = new Canvas(); c.width = spec.shot.width; c.height = spec.shot.height;
+  const rep = comp.render(c.getContext('2d'), spec.shot, f, { W: spec.shot.width, H: spec.shot.height, mode: 'final', drawings: spec.drawings, rig: R.rigDef(), pixelScale: 1 });
+  const rgb = Buffer.alloc(c.width * c.height * 3);
+  for (let i = 0, o = 0; i < c.px.length; i += 4, o += 3) { rgb[o] = Math.round(c.px[i]); rgb[o + 1] = Math.round(c.px[i + 1]); rgb[o + 2] = Math.round(c.px[i + 2]); }
+  out.push({ rgb: rgb.toString('base64'), smear: Object.fromEntries(rep.layers.map((l) => [l.id, l.smear || null])) });
+}
+process.stdout.write(JSON.stringify(out));
+"""
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class SmearTwinTest(StudioCase):
+    """compositor.js smears as compose does: the same sample times and the same moves (matrices) for every kind of motion, and the same
+    pixels on a canvas that keeps them (moves of whole pixels, so that the two ways of sampling cannot differ)."""
+
+    def run_js(self, sc, frames):
+        shot = json.loads(json.dumps(sc.shot))
+        drawings = json.loads(json.dumps(self.studio.store.list("drawings", shot_id=shot["id"])))
+        spec = {"shot": shot, "drawings": drawings, "frames": list(frames), "pictures": pictures(self.studio.store, shot, drawings),
+                "rig": json.loads(json.dumps(server._rig(None, {}, {}, {}, "user")))}
+        return node(SMEAR_SCRIPT, spec)
+
+    def test_the_same_times_and_moves_for_every_kind_of_motion(self):
+        sc = self.scene(w=320, h=180)
+        s = self.studio
+        cid, cel = sc.cast["id"], sc.cast["layer_id"]
+        spin = sc.add_image(square(), fit="none")
+        for prop, vals in (("x", (-80, 60)), ("rotation", (0, 90)), ("scale_x", (1, 1.6))):
+            s.set_layer_key(sc.shot_id, spin, prop, 0, vals[0], ease="linear")
+            s.set_layer_key(sc.shot_id, spin, prop, 12, vals[1], ease="ease_in")
+        s.update_layer(sc.shot_id, spin, {"effects": [{"type": "shake", "amplitude": 6, "frequency": 5}]})
+        flying = s.add_layer(sc.shot_id, "vector", "Streak", shapes=[{"type": "rect", "x": 100, "y": 70, "w": 60, "h": 6, "fill": "#ffffff"}])["id"]
+        s.set_layer_key(sc.shot_id, flying, "y", 0, -50, ease="linear")
+        s.set_layer_key(sc.shot_id, flying, "y", 12, 50, ease="linear")
+        s.update_layer(sc.shot_id, sc.bg_id, {"blob": sc.blob(stripes((320, 180))), "parallax": 0.5})
+        s.set_camera_key(sc.shot_id, 0, {"pan_x": 0, "zoom": 1}, ease="linear")
+        s.set_camera_key(sc.shot_id, 12, {"pan_x": 120, "zoom": 1.5}, ease="linear")
+        s.set_pose_key(sc.shot_id, cid, 0, root={"pos": [-1.5, 0, 0], "yaw": 90}, ease="linear")
+        s.set_pose_key(sc.shot_id, cid, 12, root={"pos": [1.5, 0, 1.0], "yaw": 90}, ease="linear")
+        shot = s.shot(sc.shot_id)
+        d = s._new_drawing(shot, s._layer(shot, cel), 4, "key")
+        d.update({"blob": s.store.put_blob_image(square((40, 80), (200, 60, 60))), "status": "approved", "placement": [130, 40, 50, 100]})
+        s.store.put("drawings", d)
+        s.update_layer(sc.shot_id, cel, {"carry": True})
+        for lid, shutter in ((spin, 0.5), (flying, 1.0), (sc.bg_id, 0.75), (cel, 0.5)):
+            s.update_layer(sc.shot_id, lid, {"motion_blur": shutter})
+        frames = (4, 7)
+        got = self.run_js(sc, frames)
+        checked = 0
+        for f, js in zip(frames, got):
+            trace = []
+            compose.render_frame(s.store, sc.shot, f, "final", trace=trace)
+            for t in trace:
+                py, jp = t["smear"], js["smear"].get(t["layer"]["id"])
+                if py is None:
+                    self.assertIsNone(jp, (f, t["layer"]["name"]))
+                    continue
+                self.assertEqual(len(jp["times"]), len(py["times"]), (f, t["layer"]["name"]))
+                self.assertTrue(np.allclose(jp["times"], py["times"], atol=1e-9))
+                for D, J in zip(py["deltas"], jp["deltas"]):      # (canvas order [a, b, c, d, e, f])
+                    self.assertTrue(np.allclose([D[0][0], D[1][0], D[0][1], D[1][1], D[0][2], D[1][2]], J, atol=1e-6), (f, t["layer"]["name"], D, J))
+                checked += 1
+        self.assertEqual(checked, 8)                                            # four layers, two frames, every one moving
+
+    def test_the_same_pixels(self):
+        sc = self.scene(w=320, h=180, cast=False)
+        s = self.studio
+        sc.set_bg(stripes((320, 180), 40))
+        lid = sc.add_image(square((30, 60), (250, 240, 200)), fit="none")
+        s.set_layer_key(sc.shot_id, lid, "x", 0, -64, ease="linear")
+        s.set_layer_key(sc.shot_id, lid, "x", 16, 64, ease="linear")       # 8 px a frame: half a frame's shutter moves it 2 px either way
+        s.update_layer(sc.shot_id, lid, {"motion_blur": 0.5, "glow": {"radius": 8, "threshold": 0.5}})
+        s.set_camera_key(sc.shot_id, 0, {"pan_y": 0}, ease="linear")
+        s.set_camera_key(sc.shot_id, 16, {"pan_y": -64}, ease="linear")     # the view pans 4 px a frame: the plate slides 1 px either way
+        s.update_layer(sc.shot_id, sc.bg_id, {"motion_blur": 0.5, "blur": 2})
+        got = self.run_js(sc, (8,))
+        js = np.frombuffer(base64.b64decode(got[0]["rgb"]), np.uint8).reshape(180, 320, 3).astype(int)
+        py = np.asarray(sc.render(8), dtype=int)
+        diff = np.abs(js - py)
+        self.assertLessEqual(int(diff.max()), 2)
+        self.assertLess(float(diff.mean()), 0.2)
+
+
 if __name__ == "__main__":
     unittest.main()

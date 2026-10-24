@@ -192,6 +192,49 @@ export function layerFx(shot, layer, f) {
   return blur > 0 || glow ? { blur, glow } : null;
 }
 
+// A layer's motion blur at frame f (compose.smear_plan): {times, deltas, pad} or null when it has none or nothing moves. The shutter is the
+// motion_blur of effectLayer (frames, centred on f); the picture `src` is where the layer puts it at each time t: its shake, the 2D camera and its
+// own transform at t, and for a character's cel showing a drawing or its stand-in (src.onFrame) the move of the rig's torso through the staging
+// camera from f to t (carryMatrix). deltas: canvas affines in frame pixels, where the picture is at each time from where it is at f; pad: how far
+// (frame pixels) a time reaches outside the frame for what it shows. cap: samples at most (16, as compose; fewer while playing).
+const invertM = (m) => {
+  const det = m[0] * m[3] - m[1] * m[2];
+  if (!det || !Number.isFinite(det)) return null;
+  return [m[3] / det, -m[1] / det, -m[2] / det, m[0] / det, (m[2] * m[5] - m[3] * m[4]) / det, (m[1] * m[4] - m[0] * m[5]) / det];
+};
+export function smearPlan(rig, shot, layer, f, src, W, H, cap = 16) {
+  const shutter = Math.max(0, Number(effectLayer(shot, layer).motion_blur) || 0);
+  if (!(shutter > 0)) return null;
+  const fps = shot.fps || 24;
+  const member = layer.kind === 'cel' && src.onFrame ? (shot.cast || []).find((c) => c.id === layer.cast_id) : null;
+  const at = (t) => {
+    let M = finalMatrix(W, H, cameraValues(shot, t), layer, layerValues(layer, t), src.w, src.h, src.fit, shakeOffset(layer, t, fps));
+    if (member && rig && t !== f) { let R = null; try { R = carryMatrix(rig, shot, member, f, t, W, H); } catch (e) { console.warn('smear', layer.id, e); } if (R) M = mul(M, R); }
+    return src.carry ? mul(M, src.carry) : M;
+  };
+  const [bx, by, bw, bh] = src.box || [0, 0, src.w, src.h];
+  const pts = [[bx, by], [bx + bw, by], [bx + bw, by + bh], [bx, by + bh], [bx + bw / 2, by + bh / 2]];
+  const a = f - shutter / 2, b = f + shutter / 2, Ma = at(a), Mf = at(f), Mb = at(b);
+  let moved = 0;
+  for (const [x, y] of pts) {
+    const pa = apply(Ma, x, y), pf = apply(Mf, x, y), pb = apply(Mb, x, y);
+    moved = Math.max(moved, Math.hypot(pf[0] - pa[0], pf[1] - pa[1]) + Math.hypot(pb[0] - pf[0], pb[1] - pf[1]));
+  }
+  if (!(moved >= 1)) return null;
+  const back = invertM(Mf);
+  if (!back) return null;
+  const n = Math.min(cap, 16, Math.max(2, Math.ceil(moved / 4)));
+  const times = Array.from({ length: n }, (_, i) => a + ((b - a) * i) / (n - 1));
+  const deltas = times.map((t) => mul(at(t), back));
+  let pad = 0;
+  for (const D of deltas) {
+    const Di = invertM(D);
+    if (!Di) continue;
+    for (const [x, y] of [[0, 0], [W, 0], [W, H], [0, H]]) { const q = apply(Di, x, y); pad = Math.max(pad, Math.hypot(q[0] - x, q[1] - y)); }
+  }
+  return { times, deltas, pad };
+}
+
 // ---- The compositor -------------------------------------------------------------------------------------
 // options.webgl = false draws camera-mapped plates on the CPU (what happens without WebGL), for testing; options.lit = 'cpu' draws the lit animatic in software.
 export function createCompositor(options = {}) {
@@ -232,18 +275,23 @@ export function createCompositor(options = {}) {
   const fxKept = new Map();   // layer id -> {key, blur: ImageData placement, light} of the last frame (a layer that holds still)
 
   // Paint into an offscreen canvas of the frame (same pixel density as the display), using matrix M.
-  function group(env, slot, M, paint) {
+  // pad: room of that many canvas pixels around the frame (a smear draws from what is just outside it); `frame`: cut the picture to its own
+  // nominal frame first (a vector layer's shapes, as compose draws them on a canvas of the frame's size).
+  function group(env, slot, M, paint, pad = 0, frame = null) {
     const px = Math.max(1, Math.round(env.W * env.sc)), py = Math.max(1, Math.round(env.H * env.sc));
-    const off = canvasOf(slot, px, py), og = off.getContext('2d');
+    const off = canvasOf(slot, px + 2 * pad, py + 2 * pad), og = off.getContext('2d');
     og.setTransform(1, 0, 0, 1, 0, 0);
     og.globalAlpha = 1; og.globalCompositeOperation = 'source-over';
-    og.clearRect(0, 0, px, py);
+    og.clearRect(0, 0, px + 2 * pad, py + 2 * pad);
     og.imageSmoothingEnabled = true; og.imageSmoothingQuality = env.smoothing;
-    og.setTransform(px / env.W, 0, 0, py / env.H, 0, 0);
+    og.save();
+    og.setTransform(px / env.W, 0, 0, py / env.H, pad, pad);
     og.transform(M[0], M[1], M[2], M[3], M[4], M[5]);
+    if (frame) { og.beginPath(); og.rect(0, 0, frame[0], frame[1]); og.clip(); }
     paint(og);
+    og.restore();
     og.setTransform(1, 0, 0, 1, 0, 0);
-    return { off, og, px, py };
+    return { off, og, px, py, pad };
   }
   function tint(grp, color, a) {
     grp.og.globalCompositeOperation = 'source-atop';
@@ -253,10 +301,10 @@ export function createCompositor(options = {}) {
     grp.og.globalAlpha = 1; grp.og.globalCompositeOperation = 'source-over';
   }
   function blit(env, grp, alpha, op) {
-    const g = env.g;
+    const g = env.g, pad = grp.pad || 0;
     g.save();
     g.globalAlpha = alpha; g.globalCompositeOperation = op;
-    g.drawImage(grp.off, 0, 0, grp.px, grp.py, 0, 0, env.W, env.H);
+    g.drawImage(grp.off, pad, pad, grp.px, grp.py, 0, 0, env.W, env.H);
     g.restore();
   }
 
@@ -270,13 +318,15 @@ export function createCompositor(options = {}) {
   };
   // A piece generated for a window of the shot frame (a character cut-out, a background plate): the layer acts as
   // a full-frame picture with the piece drawn at its window rect [x, y, w, h] (frame pixels).
+  // (`onFrame`: a picture the layer holds as a full-frame one, a piece at its window or a stand-in, which a character's cel moves with the rig
+  // over a shutter: compose._parts.)
   const placed = (env, img, rect, tag, frame = null) => {
     const [w, h] = sizeOf(img);
     if (!w || !h) return null;
-    return { ready: true, tag, frame, w: env.W, h: env.H, fit: 1, box: rect, still: img.src ? `${img.src}|${rect.join(',')}` : null, paint: (c) => c.drawImage(img, rect[0], rect[1], rect[2], rect[3]) };
+    return { ready: true, tag, frame, w: env.W, h: env.H, fit: 1, box: rect, onFrame: true, still: img.src ? `${img.src}|${rect.join(',')}` : null, paint: (c) => c.drawImage(img, rect[0], rect[1], rect[2], rect[3]) };
   };
   // Full-frame helper pictures (layout guide, mannequin stand-ins) drawn straight in frame coordinates.
-  const frameDrawn = (env, tag, paint) => ({ ready: true, tag, w: env.W, h: env.H, fit: 1, paint });
+  const frameDrawn = (env, tag, paint) => ({ ready: true, tag, w: env.W, h: env.H, fit: 1, onFrame: true, paint });
   const waiting = (e, frame = null) => ({ ready: false, tag: e.state === 'error' ? 'missing' : 'loading', pending: e.state === 'loading', frame });
 
   // The layout guide at the shot frame's own size (the staging camera describes the shot frame): the lit scene, or the grey guide.
@@ -484,12 +534,12 @@ export function createCompositor(options = {}) {
 
   // The picture of the base drawing a face part is cut from, placed as it is shown now, on a canvas of the frame's size (compose.render_frame
   // multiplies the part by its alpha). null when it is not there to cut by.
-  function clipOf(env, base) {
+  function clipOf(env, base, pad = 0) {
     const src = celSource(env, base);
     if (!src || !src.ready || src.tag === 'standin') return null;
     let M = finalMatrix(env.W, env.H, env.cam, base, layerValues(base, env.f), src.w, src.h, src.fit, shakeOffset(base, env.f, env.fps));
     if (src.carry) M = mul(M, src.carry);
-    return group(env, 'clip', M, src.paint);
+    return group(env, 'clip', M, src.paint, pad);
   }
 
   function celSource(env, layer) {
@@ -561,11 +611,13 @@ export function createCompositor(options = {}) {
     }
   }
 
-  // Paint a layer's picture through M (picture pixels -> composition pixels) at `alpha`, with the layer's blend, flashes and effects (layerFx).
-  function paintSource(env, layer, src, M, alpha, op, flashes, fx = null) {
+  // Paint a layer's picture through M (picture pixels -> composition pixels) at `alpha`, with the layer's blend, flashes, motion blur (smearPlan)
+  // and effects (layerFx).
+  function paintSource(env, layer, src, M, alpha, op, flashes, fx = null, smear = null) {
     const { g } = env;
-    const clip = src.clipBase ? clipOf(env, src.clipBase) : null;   // a face part is cut to the outline of the drawing it is laid on
-    if (!fx && !flashes.length && !clip && !(src.vector && (alpha < 1 || op !== 'source-over'))) {
+    const pad = smear ? Math.min(Math.round(Math.max(env.W, env.H) * env.sc), Math.ceil(smear.pad * env.sc) + 2) : 0;
+    const clip = src.clipBase ? clipOf(env, src.clipBase, pad) : null;   // a face part is cut to the outline of the drawing it is laid on
+    if (!fx && !smear && !flashes.length && !clip && !(src.vector && (alpha < 1 || op !== 'source-over'))) {
       g.save();
       g.globalAlpha = alpha; g.globalCompositeOperation = op;
       g.transform(M[0], M[1], M[2], M[3], M[4], M[5]);
@@ -573,13 +625,14 @@ export function createCompositor(options = {}) {
       g.restore();
       return;
     }
-    const grp = group(env, 'layer', M, src.paint);
+    let grp = group(env, 'layer', M, src.paint, pad, smear && src.vector ? [src.w, src.h] : null);
     if (clip) {   // keep the part only where the base drawing is (multiplied by its alpha)
       grp.og.globalCompositeOperation = 'destination-in';
       grp.og.drawImage(clip.off, 0, 0);
       grp.og.globalCompositeOperation = 'source-over';
     }
-    const light = fx ? effects(env, layer, grp, src, M, fx, !clip) : null;   // blur in place; the glow's light to add
+    if (smear) grp = smeared(env, grp, smear);
+    const light = fx ? effects(env, layer, grp, src, M, fx, !clip && !smear, smear) : null;   // blur in place; the glow's light to add
     for (const fl of flashes) tint(grp, fl.color, fl.a);
     blit(env, grp, alpha, op);
     if (light) blit(env, light, alpha, 'lighter');
@@ -587,14 +640,15 @@ export function createCompositor(options = {}) {
 
   // Blur and glow (compositor-fx.js applyFx, compose._effects) on a layer painted on its canvas `grp`: the blur in place, and the glow's light
   // returned as a canvas to add (or null). Worked out on a copy at most FX_PIXELS big (FX_DRAFT while playing), stretched back when smaller.
-  function effects(env, layer, grp, src, M, fx, keep) {
-    const { px, py } = grp, kx = px / env.W, ky = py / env.H;
+  function effects(env, layer, grp, src, M, fx, keep, smear = null) {
+    const { px, py } = grp;
     const q = Math.min(1, Math.sqrt((env.opts.playing ? FX_DRAFT : FX_PIXELS) / (px * py)));
     const cw = Math.max(1, Math.round(px * q)), ch = Math.max(1, Math.round(py * q)), sx = (cw / env.W), sy = (ch / env.H);
     const blur = fx.blur * sx, glow = fx.glow ? { ...fx.glow, radius: fx.glow.radius * sx } : null;
-    // where the picture is on the working canvas: the corners of its box through M (compose._warp's box)
+    // where the picture is on the working canvas: the corners of its box through M (compose._warp's box), and through each of a smear's times
     const [bx, by, bw, bh] = src.box || [0, 0, src.w, src.h];
-    const pts = [[bx, by], [bx + bw, by], [bx + bw, by + bh], [bx, by + bh]].map(([x, y]) => apply(M, x, y));
+    const pts = [];
+    for (const D of smear ? smear.deltas : [[1, 0, 0, 1, 0, 0]]) for (const [x, y] of [[bx, by], [bx + bw, by], [bx + bw, by + bh], [bx, by + bh]]) pts.push(apply(mul(D, M), x, y));
     const x0 = Math.max(0, Math.floor(Math.min(...pts.map((p) => p[0])) * sx)), x1 = Math.min(cw, Math.ceil(Math.max(...pts.map((p) => p[0])) * sx));
     const y0 = Math.max(0, Math.floor(Math.min(...pts.map((p) => p[1])) * sy)), y1 = Math.min(ch, Math.ceil(Math.max(...pts.map((p) => p[1])) * sy));
     if (!(x1 > x0 && y1 > y0)) return null;
@@ -632,6 +686,25 @@ export function createCompositor(options = {}) {
     lg.putImageData(new ImageData(FX.lightPixels({ ...L, strength: fx.glow.strength }), L.w, L.h), L.x, L.y);
     return { off: lc, og: lg, px: cw, py: ch };
   }
+  // Motion blur (compose._smeared): the layer's picture, painted with room around the frame on `grp`, drawn again where it is at each time of
+  // the shutter (smear.deltas, frame pixels) at 1/n each, added up ('lighter' sums the premultiplied pixels: their mean). A canvas of the frame.
+  function smeared(env, grp, smear) {
+    const { px, py, pad } = grp, k = px / env.W, n = smear.deltas.length;
+    const out = canvasOf('smear', px, py), sg = out.getContext('2d');
+    sg.setTransform(1, 0, 0, 1, 0, 0);
+    sg.globalAlpha = 1; sg.globalCompositeOperation = 'source-over';
+    sg.clearRect(0, 0, px, py);
+    sg.imageSmoothingEnabled = true; sg.imageSmoothingQuality = env.smoothing;
+    sg.globalCompositeOperation = 'lighter'; sg.globalAlpha = 1 / n;
+    for (const D of smear.deltas) {   // canvas pixels of the frame: S(k) . D . S(1/k), the room's corner at (-pad, -pad)
+      sg.setTransform(D[0], D[1], D[2], D[3], D[4] * k, D[5] * k);
+      sg.drawImage(grp.off, -pad, -pad);
+    }
+    sg.setTransform(1, 0, 0, 1, 0, 0);
+    sg.globalAlpha = 1; sg.globalCompositeOperation = 'source-over';
+    return { off: out, og: sg, px, py, pad: 0 };
+  }
+
   // Premultiplied bytes (w x h) as ImageData, which has straight alpha.
   function straight(px, w, h) {
     const out = new ImageData(w, h), d = out.data;
@@ -697,9 +770,12 @@ export function createCompositor(options = {}) {
     const op = BLEND[layer.blend] || 'source-over';
     const flashes = flashOverlays(layer, f);
     const fx = layerFx(env.shot, layer, f);
-    if (src.plate && op === 'source-over' && !flashes.length && !fx) { gatherPlate(env, layer, src, M, alpha); return; }
+    let smear = null;
+    try { smear = smearPlan(env.rig, env.shot, layer, f, src, W, H, env.opts.playing ? 8 : 16); } catch (e) { console.warn('motion blur', layer.id, e); }
+    if (smear) entry.smear = { times: smear.times, deltas: smear.deltas };
+    if (src.plate && op === 'source-over' && !flashes.length && !fx && !smear) { gatherPlate(env, layer, src, M, alpha); return; }
     flushPlates(env);
-    paintSource(env, layer, src, M, alpha, op, flashes, fx);
+    paintSource(env, layer, src, M, alpha, op, flashes, fx, smear);
     if (src.parts) refit(entry, src.parts);   // a stand-in is as big as the figures it drew
   }
 

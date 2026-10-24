@@ -920,30 +920,127 @@ def frame_matrix(shot: dict, layer: dict, f: float, size=None) -> np.ndarray:
 
 
 def _place(store, shot: dict, layer: dict, f: float, mode: str, ow: int, oh: int, cam: dict, cache, given=None, props=None,
-           candidates: bool = False, marks: dict | None = None, lit=None):
+           candidates: bool = False, marks: dict | None = None, lit=None, pad: int = 0):
     """Where a layer's picture lands in a render of ow x oh at frame f: ((x, y, premultiplied piece), m, picture, clip), m taking
     the picture's pixels to the output's, clip the base layer a face part is cut to (else None); None when the layer shows
     nothing there. `given` is a picture to place instead of
-    the layer's own (render_frame's rig overlay). candidates and marks: see _source."""
+    the layer's own (render_frame's rig overlay). candidates and marks: see _source. pad: see _put."""
     W, H = int(shot.get("width", 1920)), int(shot.get("height", 1080))
     src = given or _source(store, shot, layer, f, mode, ow / W, cache, candidates, marks, lit)
     if src is None:
         return None
-    img, nw, nh, (ox, oy, sx, sy), *placed = src
+    return _put(shot, layer, f, src, ow, oh, cam, props, pad)
+
+
+def _parts(layer, src):
+    """A _source answer as (picture, nominal w, h, (ox, oy, sx, sy), fit, carry, clip, on the frame): on the frame is a picture the
+    layer holds as a full-frame one (a piece at its window, a stand-in), not an image placed by its own size and the layer's fit."""
+    img, nw, nh, crop, *placed = src
     fit = placed[0] if placed else "none" if layer.get("kind") == "vector" else layer.get("fit") or "cover"
     carry = placed[1] if len(placed) > 1 else np.eye(3)  # a held drawing carried along with the rig
     clip = placed[2] if len(placed) > 2 else None   # a face part: the base layer whose outline it is cut to
-    dx, dy = _shake(layer, f, float(shot.get("fps") or 24))
-    to_view = _S(ow / W, oh / H) @ _T(dx, dy) @ _camera_matrix(cam, layer.get("parallax", 1.0), W, H) \
-        @ _layer_matrix(layer, props or _props(layer, f), W, H, nw, nh, fit)  # nominal image pixels -> output pixels
-    m = to_view @ carry @ _T(ox, oy) @ _S(sx, sy)  # image pixels -> output pixels
+    return img, nw, nh, crop, fit, carry, clip, bool(placed)
+
+
+def _view(shot, layer, t, ow, oh, nw, nh, fit, cam=None, props=None):
+    """Nominal picture pixels -> output pixels for a layer at time t (any fraction of a frame): its shake, the 2D camera move with its
+    parallax and its own transform. cam and props: the 2D camera and the layer's values at t, when the caller has them."""
+    W, H = int(shot.get("width", 1920)), int(shot.get("height", 1080))
+    cam = cam or timing.keyed((shot.get("camera") or {}).get("keys") or [], t, CAMERA2D_PROPS, CAMERA_DEFAULT)
+    dx, dy = _shake(layer, t, float(shot.get("fps") or 24))
+    return _S(ow / W, oh / H) @ _T(dx, dy) @ _camera_matrix(cam, layer.get("parallax", 1.0), W, H) \
+        @ _layer_matrix(layer, props or _props(layer, t), W, H, nw, nh, fit)
+
+
+def _put(shot, layer, f, src, ow, oh, cam, props=None, pad: int = 0):
+    """_place for a picture already had (`src`, a _source answer). pad: room of that many output pixels around the output (the
+    piece's position is then in an output pad pixels bigger on every side), for a smear to draw from what is just outside it."""
+    img, nw, nh, (ox, oy, sx, sy), fit, carry, clip, _frame = _parts(layer, src)
+    m = _view(shot, layer, f, ow, oh, nw, nh, fit, cam, props) @ carry @ _T(ox, oy) @ _S(sx, sy)  # image pixels -> output pixels
     if not np.isfinite(m).all() or abs(np.linalg.det(m)) < 1e-12:
         return None  # collapsed or broken placement: nothing to draw
     try:
-        piece = _warp(img, m, ow, oh)
+        piece = _warp(img, _T(pad, pad) @ m if pad else m, ow + 2 * pad, oh + 2 * pad)
     except (ArithmeticError, ValueError):  # a placement too extreme to sample (e.g. numerically singular)
         return None
     return None if piece is None else (piece, m, img, clip)
+
+
+SMEAR_MAX = 16   # samples of a shutter, at most (as for a mapped plate's)
+
+
+def smear_plan(shot, layer, f, src):
+    """A layer's motion blur at frame f (docs/design.md "Effects"): {times, deltas, pad} or None when it has none or nothing moves.
+    The shutter is the motion_blur of effect_layer (frames, centred on f); the layer's picture (`src`, as _source gives it) is where
+    the layer puts it at each time t: its shake, the 2D camera and its own transform at t, and for a character's cel showing a drawing
+    or its stand-in the move of the rig's torso through the staging camera from f to t (carry_matrix). deltas: 3x3 shot-frame pixels,
+    where the picture is at each time from where it is at f. pad: how far (frame pixels) a time reaches outside the frame for what it shows."""
+    shutter = max(0.0, float(effect_layer(shot, layer).get("motion_blur") or 0))
+    if shutter <= 0:
+        return None
+    W, H = int(shot.get("width", 1920)), int(shot.get("height", 1080))
+    img, nw, nh, (ox, oy, sx, sy), fit, carry, _clip, on_frame = _parts(layer, src)
+    member = next((c for c in shot.get("cast") or [] if c["id"] == layer.get("cast_id")), None) \
+        if layer.get("kind") == "cel" and on_frame else None
+
+    def at(t):   # nominal picture pixels -> frame pixels at time t
+        M = _view(shot, layer, t, W, H, nw, nh, fit)
+        if member is not None and t != f:
+            R = carry_matrix(shot, member, f, t)
+            if R is not None:
+                M = M @ R
+        return M @ carry
+
+    box = (0.0, 0.0, float(nw), float(nh)) if layer.get("kind") == "vector" else \
+        (ox, oy, ox + sx * img.width, oy + sy * img.height)
+    pts = np.array([[box[0], box[2], box[2], box[0], (box[0] + box[2]) / 2],
+                    [box[1], box[1], box[3], box[3], (box[1] + box[3]) / 2], [1, 1, 1, 1, 1]], float)
+    a, b = f - shutter / 2, f + shutter / 2
+    Ma, Mf, Mb = at(a), at(f), at(b)
+    qa, qf, qb = Ma @ pts, Mf @ pts, Mb @ pts
+    moved = float(np.max(np.hypot(*(qf - qa)[:2]) + np.hypot(*(qb - qf)[:2])))
+    if not moved >= 1:
+        return None
+    n = int(min(SMEAR_MAX, max(2, math.ceil(moved / 4))))
+    try:
+        back = np.linalg.inv(Mf)
+    except np.linalg.LinAlgError:
+        return None
+    times = [a + (b - a) * i / (n - 1) for i in range(n)]
+    deltas = [at(t) @ back for t in times]
+    corners = np.array([[0, W, W, 0], [0, 0, H, H], [1, 1, 1, 1]], float)
+    pad = 0.0
+    for D in deltas:
+        try:
+            q = np.linalg.inv(D) @ corners
+        except np.linalg.LinAlgError:
+            continue
+        pad = max(pad, float(np.max(np.hypot(q[0] - corners[0], q[1] - corners[1]))))
+    return {"times": times, "deltas": deltas, "pad": pad}
+
+
+def _smeared(x, y, px, deltas, ow, oh):
+    """The mean of a placed picture (premultiplied px, its top-left at (x, y) of an ow x oh output, which may be outside it) moved by
+    each of `deltas` (3x3, output pixels): what the shutter saw, as (x, y, px) in the output; None when none of it lands there."""
+    img = Image.fromarray(np.ascontiguousarray(px), "RGBa")
+    pieces = []
+    for D in deltas:
+        try:
+            got = _warp(img, D @ _T(x, y), ow, oh)
+        except (ArithmeticError, ValueError):
+            got = None
+        if got is not None:
+            pieces.append(got)
+    if not pieces:
+        return None
+    x0, y0 = min(p[0] for p in pieces), min(p[1] for p in pieces)
+    x1, y1 = max(p[0] + p[2].width for p in pieces), max(p[1] + p[2].height for p in pieces)
+    acc = np.zeros((y1 - y0, x1 - x0, 4), np.float32)
+    for px_, py_, im in pieces:
+        acc[py_ - y0:py_ - y0 + im.height, px_ - x0:px_ - x0 + im.width] += np.asarray(im, np.float32)
+    acc *= np.float32(1.0 / len(deltas))
+    acc += 0.5
+    return x0, y0, np.clip(acc, 0, 255).astype(np.uint8)
 
 
 def layer_rgba(store, shot: dict, layer: dict, f: float, size=None, mode: str = "final", cache: dict | None = None):
@@ -1009,7 +1106,12 @@ def render_frame(store, shot: dict, f: float, mode: str = "animatic", size=None,
             opacity = max(0.0, min(1.0, float(rig)))
         if opacity <= 0:
             continue
-        placed = _place(store, shot, layer, f, mode, ow, oh, cam, cache, given, props, candidates, marks, plan)
+        src = given or _source(store, shot, layer, f, mode, ow / W, cache, candidates, marks, plan)
+        if src is None:
+            continue
+        smear = smear_plan(shot, layer, f, src) if given is None else None   # motion blur: where the picture is over the shutter
+        pad = min(max(ow, oh), int(math.ceil(smear["pad"] * ow / W)) + 2) if smear else 0
+        placed = _put(shot, layer, f, src, ow, oh, cam, props, pad)
         if placed is None:
             continue
         (x, y, im), m, img, clip = placed
@@ -1017,18 +1119,26 @@ def render_frame(store, shot: dict, f: float, mode: str = "animatic", size=None,
             outlines.append((m, img))
         pixels = np.asarray(im)
         if clip is not None:   # a face part: cut to the outline of the base drawing it is laid on
-            base = _place(store, shot, clip, f, mode, ow, oh, cam, cache, None, None, candidates, None, plan)
+            base = _place(store, shot, clip, f, mode, ow, oh, cam, cache, None, None, candidates, None, plan, pad)
             if base is not None:
                 pixels = _clipped(pixels, x, y, base[0])
+        if smear:   # the picture, from the room around the output, moved to where it is at each time of the shutter, averaged
+            S, Si = _S(ow / W, oh / H), _S(W / ow, H / oh)
+            got = _smeared(x - pad, y - pad, pixels, [S @ D @ Si for D in smear["deltas"]], ow, oh)
+            if got is None:
+                continue
+            x, y, pixels = got
         light = None
         if given is None:   # blur and glow (fx.py), on the picture where it landed
-            (x, y, pixels), light, strength = _effects(shot, layer, f, x, y, pixels, ow, oh, None if clip is not None else img, m)
+            still = None if clip is not None or smear else img
+            (x, y, pixels), light, strength = _effects(shot, layer, f, x, y, pixels, ow, oh, still, m)
         h, w = pixels.shape[:2]
         if trace is not None and given is None:  # where each layer landed: the corners of its picture and its pixels
             corners = [m @ np.array([cx, cy, 1.0]) for cx, cy in ((0, 0), (img.width, 0), (img.width, img.height),
                                                                     (0, img.height))]
             trace.append({"layer": layer, "quad": [(c[0] / c[2], c[1] / c[2]) for c in corners],
-                          "box": (x, y, x + w, y + h), "opacity": opacity, "clip": (clip or {}).get("id")})
+                          "box": (x, y, x + w, y + h), "opacity": opacity, "clip": (clip or {}).get("id"),
+                          "smear": {"times": smear["times"], "deltas": [D.tolist() for D in smear["deltas"]]} if smear else None})
         _blend(out[y:y + h, x:x + w], pixels, opacity, layer.get("blend") or "normal", _flashes(layer, f))
         if light is not None:   # the glow: light added over the layer
             fx.add_light(out, light, strength, opacity)

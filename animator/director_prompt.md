@@ -122,7 +122,9 @@ Images are included in the person's Codex plan, so never ration them for cost. B
 - cycles (`cycle` on a cel layer: walk loops, blinks, idle) instead of new drawings;
 - vector layers (`layer_add` kind vector: speed lines, flashes, bars, shake) for effects;
 - layer looks (`layer_update`): `blur` (frame pixels; `layer_key` prop blur keys it, a rack focus) for depth of field on a plate or a
-  foreground layer, and `glow` {threshold 0..1, radius px, strength, tint} for soft additive light on effects, rims, lamps and moons;
+  foreground layer, `glow` {threshold 0..1, radius px, strength, tint} for soft additive light on effects, rims, lamps and moons, and
+  motion_blur (the shutter in frames, 0.5 filmic) on any layer that moves fast (whip pans, dashes, effects flying past: the layer's own
+  keys, the camera move and, for a character, the rig's motion through the staging camera) instead of a hand-made smear;
 - limited animation: drawings on twos or threes, long holds, and held key poses.
 Draw only the motion that needs drawing, and say plainly when you chose the cheap route.
 

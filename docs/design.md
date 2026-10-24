@@ -574,9 +574,10 @@ The composite's gizmo has no Python twin: it reads the layer math above and writ
 - `flash {f, frames, color}`: overlays `color` over the layer's pixels with opacity
   `1 − (f − f0)/frames` for f0 ≤ f < f0+frames.
 
-Two layer fields work on a layer's pixels where they landed in the output (after placement, a face part's cut and motion blur; before
-flash, opacity and blend): `animator/fx.py`, and in the browser `web/js/compositor-fx.js`, a port of every step, so the two agree to the
-byte on the same pixels (`tests/test_layer_fx.py` runs the functions and a whole frame of `compositor.js` under node against Python).
+Three layer fields work on the layer's picture where it lands in the output, in this order: its motion blur, then its blur and its glow
+(after placement and a face part's cut; before flash, opacity and blend). Blur and glow are `animator/fx.py`, and in the browser
+`web/js/compositor-fx.js`, a port of every step, so the two agree to the byte on the same pixels (`tests/test_layer_fx.py` runs the
+functions, the motion blur's sample times and moves for every kind of motion, and whole frames of `compositor.js` under node against Python).
 - **blur** `σ` (frame pixels: a number, or keys `[{f, v, ease}]`, which `layer_key` with prop `blur` edits; 0 to 200): a Gaussian of
   standard deviation `s = σ·ow/W` output pixels. The frame's edge pixels repeat outward, so a plate that ends at the frame edge does not
   darken there and a figure the frame cuts stays cut, while a picture inside the frame softens into transparency. It is worked out on
@@ -601,6 +602,22 @@ byte on the same pixels (`tests/test_layer_fx.py` runs the functions and a whole
   blurred as above by `ρ·ow/W` output pixels, and after the layer is blended `out += min(255, g·light) · opacity` (the layer's opacity
   times its keyed opacity), clipped at white, whatever the layer's blend: a white disc glows and a grey one below the threshold does not,
   an anti-aliased edge glows as faintly as it covers, and the bright parts themselves grow brighter. The browser adds it with `lighter`.
+- **motion_blur** `σ` (the shutter in frames, 0 to 2; 0.5 is a film camera's; `compose.smear_plan`, `compositor.js` `smearPlan`): what the
+  layer shows at f is drawn where it is at times across `[f − σ/2, f + σ/2]` and averaged, whatever the kind of layer. Where it is at time t:
+  ```
+  M(t) = T(shake(t)) · M_cam(t) · M_layer(t) · R(t) · C          (shot-frame pixels; the output's scale in front)
+  ```
+  its shake, the 2D camera move and its own transform at t, the carry C of a held drawing as it is at f, and for a character's cel layer
+  showing a drawing or its stand-in the rig's motion `R(t)` = `carry_matrix` of its torso from f to t (so a whip of the staging camera, or a
+  dash, smears the character along its path on the screen, held or not; a full-frame picture of another layer has `R = I`). Samples: the
+  picture's box (a piece's window; the frame for vector layers and full-frame pictures; else the image) has its corners and centre travel
+  `m = max over them of |p(f) − p(a)| + |p(b) − p(f)|` frame pixels, a = f − σ/2, b = f + σ/2; no smear when m < 1, else
+  `n = clamp(⌈m/4⌉, 2, 16)` times evenly from a to b inclusive (the browser at most 8 while playing). The picture is placed at f with room
+  round the output as far as any of those times reaches outside the frame for what it shows (`pad`), a face part is cut to its head there,
+  and the copies moved by `Δᵢ = M(tᵢ)·M(f)⁻¹` (bicubic; the browser draws its canvas through each with `lighter` at 1/n) are averaged,
+  premultiplied, a copy that falls outside the frame counting as nothing. Blur and glow then work on the smeared picture. A camera-mapped
+  plate keeps its own average over the staging camera's turn ("Camera-mapped plates") and gets this one for its 2D moves; a vector
+  layer's shapes are smeared by the layer's transform and the camera, not by their own keys.
 - A **mouth or eyes cel** takes the blur and the motion blur of the drawing it is cut from (`compose.effect_layer`, `compositor.js`
   `effectLayer`: its base layer), so a face is never sharper than its head; its glow is its own.
 - **What is kept, and speed.** A picture that holds still (the same blob through the same matrix: a static camera) is blurred once: the
@@ -674,7 +691,8 @@ transform, 2D camera move, shake, flash and blend like any full-frame layer.
   `[f − σ/2, f + σ/2]` (inclusive). n: map the frame corners and center from time a = f − σ/2 to the
   pixel showing the same plate point at b = f + σ/2 (`H_b⁻¹ · H_a`); with the largest move m in frame
   pixels, n = 1 if m < 1, else clamp(⌈m/4⌉, 2, 16); n = 16 if any mapped point has w ≤ 0. The
-  browser may cap n lower for speed.
+  browser may cap n lower for speed. The same `motion_blur` also smears the layer's 2D moves (its keys, the 2D camera, shake), as on
+  any layer: "Effects".
 - **Order**: within the run of background layers at the bottom of the stack, plates whose
   `projection.cover = [a, b]` contains f are drawn after the others (stable order otherwise), so the plate
   painted for the current moment is on top where neighboring plates overlap.

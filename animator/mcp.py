@@ -183,7 +183,7 @@ LAYER_FIELDS = {
                  "(a counter before the cast); invert: elsewhere."),
     "crop": BOOL("Cel: draw only what the frame shows (extreme close-ups)"),
     "carry": BOOL("Cel: a held drawing follows the rig until the next drawing"),
-    "motion_blur": NUM("Mapped plates: shutter (0.5 filmic) smearing fast turns", minimum=0, maximum=2),
+    "motion_blur": NUM("Shutter, frames (0.5 filmic): smears fast moves", minimum=0, maximum=2),
     "blur": NUM("Depth of field, px (keys: layer_key)"),
     "glow": OBJ("Bloom {threshold 0..1, radius px, strength, tint}; null: none"),
 }

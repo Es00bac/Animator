@@ -129,9 +129,10 @@ function look(kit, layer) {
     selectInput({ key: 'l-blend', value: layer.blend || 'normal', options: BLENDS, onCommit: (v) => patch({ blend: v }) })));
   const [pr, prn] = sliderNum({ key: 'l-parallax', value: layer.parallax ?? 1, min: 0, max: 2, step: 0.05, onCommit: (v) => patch({ parallax: v }), title: 'Parallax' });
   out.push(row('Parallax', 'How much camera moves affect this layer: 0 = pinned to the screen, 1 = moves with the stage, less than 1 = far away', pr, prn));
-  if (layer.projection) {
+  if (isFace(layer)) out.push(note('Motion blur: a mouth or eyes layer is smeared as the head it is on is (set it on that layer).'));
+  else {
     const [mb, mbn] = sliderNum({ key: 'l-blur', value: layer.motion_blur ?? 0, min: 0, max: 1, step: 0.05, onCommit: (v) => patch({ motion_blur: Math.max(0, Math.min(1, v)) }), title: 'Motion blur' });
-    out.push(row('Motion blur', 'Smears the plate while the camera sweeps across it — the shutter as a fraction of a frame (0 = none, 1 = a whole frame)', mb, mbn));
+    out.push(row('Motion blur', `Smears the layer along its own motion while the shutter is open: its keys, the camera move${layer.kind === 'cel' && layer.cast_id ? ', the character moving through the staging camera' : ''}${layer.projection ? ', the camera turning across the plate' : ''}. The shutter as a fraction of a frame (0 = none, 0.5 = a film camera, 1 = a whole frame)`, mb, mbn));
   }
   out.push(...softness(kit, layer));
   if (layer.kind === 'cel' || layer.kind === 'vector') {
