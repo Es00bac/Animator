@@ -254,7 +254,8 @@ def _walk(s, a, q, b, by):
     # `end` or a `pace` (stroll, walk, brisk, run: the time follows from the length of the route)
     return s.walk(a["id"], a["cid"], int(b["start"]), None if b.get("end") is None else int(b["end"]), b["to"], b.get("from"),
                   bool(b.get("run")), b.get("stride"), by, via=b.get("via") or (), style=b.get("style") or "normal",
-                  preview=_wants_preview(b), pace=b.get("pace") or None)
+                  preview=_wants_preview(b), pace=b.get("pace") or None, moving_in=bool(b.get("moving_in")),
+                  moving_out=bool(b.get("moving_out")))
 
 
 @route("POST", "/api/shots/{id}/cast/{cid}/jump")

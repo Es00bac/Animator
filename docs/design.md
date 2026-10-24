@@ -72,7 +72,7 @@ Walks and runs are planned foot-first. **Steps** follow speed (Alexander: stride
 between 0.25 and 1.0 leg lengths for a walk, 0.6-2.4 for a run); a walk faster than Froude 0.6 or longer-stepped than
 the legs allow becomes a run, and the result carries a `note` saying how many more frames would keep it a walk. Each
 walk starts from standing (a weight shift onto the first standing foot), accelerates over the first step (two for a
-run), brakes into the last and closes with the feet together. **Footsteps**: each foot lands where the pelvis will be
+run), brakes into the last and closes with the feet together; a cut that catches someone mid-run asks for `moving_in` / `moving_out` instead (`gait.flying_keys`: the plan gets a run-up before the first frame and a run-out after the last, fitted so the staged points are still passed at those frames, and only the cut's frames are kept). **Footsteps**: each foot lands where the pelvis will be
 `mid` steps later (0.44 walk; a run lands closer), the walk's feet 0.035 h from the line of travel and turned out 6°.
 A **standing foot** lands heel first (toes up 18°, rolling flat), stays flat, then rises over its toe tip as far as the
 knee's pre-swing bend (to 40° at toe-off) and the leg's reach need; a run's foot leaves once the body is its reach

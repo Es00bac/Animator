@@ -916,6 +916,52 @@ def gait_keys(start, end, a, b, body=None, run=False, stride=None, pitch0=0.0, f
     return thin(keys, body, every)
 
 
+def flying_keys(start, end, a, b, body=None, run=False, stride=None, pitch0=0.0, fps=24.0, every=2, via=(), style="normal",
+                moving_in=False, moving_out=False) -> list:
+    """gait_keys for a walk or run that is already under way at `start` (moving_in) and/or still going at `end` (moving_out):
+    a cut that catches a character mid-run. The plan gets a run-up before `start` and a run-out after `end`, straight along the
+    route's first and last directions, and only frames start..end are kept, so the picture shows the cruise and not the
+    start-up or the stop. The run-up and run-out are fitted (a few passes) so the character still passes `a` at `start` and
+    `b` at `end`, where the staging put them."""
+    if not (moving_in or moving_out):
+        return gait_keys(start, end, a, b, body, run, stride, pitch0, fps, every, via, style)
+    start, end = int(start), int(end)
+    pts = [[float(a[0]), float(a[1])], *[[float(v[0]), float(v[1])] for v in via], [float(b[0]), float(b[1])]]
+
+    def unit(p, q):
+        dx, dz = q[0] - p[0], q[1] - p[1]
+        n = math.hypot(dx, dz) or 1.0
+        return dx / n, dz / n
+
+    d0, d1 = unit(pts[0], pts[1]), unit(pts[-2], pts[-1])
+    length = sum(math.dist(pts[i], pts[i + 1]) for i in range(len(pts) - 1))
+    speed = length / max(1e-3, (end - start) / fps)
+    lead = max(8, round(0.9 * fps))                     # longer than the plan's start-up or stop
+    s0, s1 = (start - lead if moving_in else start), (end + lead if moving_out else end)
+    ext0 = speed * lead / fps if moving_in else 0.0     # metres of run-up before a, of run-out after b
+    ext1 = speed * lead / fps if moving_out else 0.0
+    keys = None
+    for _ in range(8):
+        a2 = [pts[0][0] - d0[0] * ext0, pts[0][1] - d0[1] * ext0]
+        b2 = [pts[-1][0] + d1[0] * ext1, pts[-1][1] + d1[1] * ext1]
+        through = ([pts[0]] if moving_in else []) + pts[1:-1] + ([pts[-1]] if moving_out else [])
+        keys = gait_keys(s0, s1, a2, b2, body, run, stride, pitch0, fps, 1, through, style)
+        at = {k["f"]: k["root"]["pos"] for k in keys}
+        miss0 = miss1 = 0.0
+        if moving_in:   # the run-up is what the character covers before `start`: then `start` finds them at a
+            p = at[start]
+            covered = (p[0] - a2[0]) * d0[0] + (p[2] - a2[1]) * d0[1]
+            miss0, ext0 = covered - ext0, max(0.0, covered)
+        if moving_out:  # the run-out is what they cover after `end`: then `end` finds them at b
+            p = at[end]
+            left = (b2[0] - p[0]) * d1[0] + (b2[1] - p[2]) * d1[1]
+            miss1, ext1 = left - ext1, max(0.0, left)
+        if abs(miss0) < 0.02 and abs(miss1) < 0.02:
+            break
+    kept = [k for k in keys if start <= k["f"] <= end]
+    return thin(kept, body, every)
+
+
 # How fast people go, as the Froude number v^2 / (g leg) the plan itself judges a walk by (leg: the hip's height): a walk
 # becomes a run at about 0.6. The interface offers these four; a pace chooses how long a route takes (pace_frames).
 PACES = {

@@ -442,7 +442,7 @@ tool("library_get", "One asset in full: description, body, parents, every view w
      "view_image) and history.", {"asset_id": ASSET_DOC}, http=("GET", "/api/assets/{asset_id}"))
 tool("library_create", "Add a library item. character = the BASE body in plain gray underwear unless base='dressed'; outfit = "
      "garments on a ghost mannequin; accessory/prop/furniture = the object alone; architecture/environment = places, empty; "
-     "style = an art sample. `description` is the brief in every prompt: be concrete. 'Bob in uniform A' is create_composite. "
+     "style = an art sample. `description` is the brief in every prompt. 'Bob in uniform A' is create_composite. "
      "request_sheet=true queues views.",
      {"kind": STR(enum=[k for k in model.KINDS if k != "composite"]), "name": STR(), "description": STR("The design brief"),
       "body": OBJ("Stylized or non-human mannequin {height_m, head_scale, build, ears, preset chibi|penguin|duck, proportions, "
@@ -536,9 +536,10 @@ tool("pose_preset", "Set the pose key at `frame` from a preset (replaces that ke
 tool("pose_delete", "Delete the pose key at a frame.", {"shot_id": SHOT, "cast_id": CAST, "frame": FRAME},
      http=("DELETE", "/api/shots/{shot_id}/cast/{cast_id}/keys/{frame}"))
 tool("pose_walk", "Walk (or run) from where they stand (or `from`) through `via` to `to` ([x, z] m) over start..end, "
-     "from standing to standing, feet planted; too fast to walk becomes a run (see `note`). Replaces keys there.",
+     "standing at both ends unless moving_in / moving_out (going at start / end); too fast to walk becomes a run (`note`). "
+     "Replaces keys there.",
      {"shot_id": SHOT, "cast_id": CAST, "start": FRAME, "end": FRAME, "to": VEC("", 2), "from": VEC("", 2),
-      "via": ARR("Points to pass on the way, [x, z] m", VEC("", 2)), "run": BOOL(),
+      "via": ARR("Points to pass on the way, [x, z] m", VEC("", 2)), "run": BOOL(), "moving_in": BOOL(), "moving_out": BOOL(),
       "style": STR("normal, tired, sneak, confident, happy, march, waddle (big-footed bodies waddle anyway)"),
       "stride": NUM("Meters per step (default from speed and leg length)")},
      ["start", "end", "to"], http=("POST", "/api/shots/{shot_id}/cast/{cast_id}/walk"))
@@ -624,7 +625,7 @@ TITLE_LOOK = {
     "anim": OBJ("in (fade|slide|type), out (fade|slide), side, in_frames, out_frames, motion (roll|crawl)")}
 
 tool("title_add", "Text on the picture from a template (a layer every export includes). lower_third takes name and role, "
-     "end_credits no text (made from the project). Each `text` line fills the next slot; the style is already good.",
+     "end_credits no text (made from the project). Each `text` line fills the next slot.",
      {"shot_id": SHOT, "template": STR(enum=["opening_title", "title_card", "lower_third", "caption", "chapter_card", "end_credits"]),
       "text": STR(), **TITLE_TIME, **TITLE_LOOK}, ["shot_id", "template"],
      fn=lambda api, a: _title_call(api, "POST", f"/api/shots/{a['shot_id']}/titles", a))
@@ -829,8 +830,7 @@ def _voices_list(api, a):
 
 tool("voices_list", "Voices to cast: the account's, or (library=true) ElevenLabs' public Voice Library of actors, "
      "filtered by gender, age (young|middle_aged|old), accent, language (en), use_case (characters_animation, "
-     "narrative_story...), category; a library voice has the public_owner_id voice_save needs. `search` matches name, "
-     "description, labels.",
+     "narrative_story...), category; a library voice has the public_owner_id voice_save needs.",
      {"library": BOOL(), "search": STR(), "gender": STR(), "age": STR(), "accent": STR(), "language": STR(), "use_case": STR(),
       "category": STR(enum=["premade", "cloned", "generated", "professional", "high_quality", "famous"]),
       "limit": INT("Default 25"), "page_token": STR()}, fn=_voices_list, ro=True)
@@ -846,8 +846,8 @@ tool("voice_save", "Give a character its voice: voice_id (voices_list), with pub
      {"asset_id": ASSET, "voice_id": STR(), "public_owner_id": STR(), "design_id": STR(), "index": INT(), "name": STR(),
       "description": STR(), "settings": OBJ(), "model": STR("Overrides the studio's tts_model for this voice")}, ["asset_id"],
      http=("POST", "/api/assets/{asset_id}/voice"), post=lambda r, a: r["voice"])
-tool("audio_cue_add", "A sound on the shot's timeline (a scene's shots share it). dialog: text = the words ([laughs], "
-     "[whispers] work), cast_id = speaker; sfx: text = the effect, length frames; music: text = prompt; ambience: a "
+tool("audio_cue_add", "A sound on the shot's timeline (a scene's shots share it). dialog: text = the words ([laughs] "
+     "works), cast_id = speaker; sfx: text = the effect, length frames; music: text = prompt; ambience: a "
      "looped bed. Silent until an audio_take is approved.",
      {"shot_id": SHOT, "kind": STR(enum=list(audio.KINDS)), **CUE_FIELDS, "source": SRC}, ["kind", "text"],
      http=("POST", "/api/shots/{shot_id}/audio"))

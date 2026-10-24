@@ -1189,11 +1189,12 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
 
     def walk(self, shot_id: str, cast_id: str, start: int, end: int | None, to, frm=None, run: bool = False,
              stride: float | None = None, by: str = "user", via=(), style: str = "normal", preview: bool = False,
-             pace: str | None = None) -> dict:
+             pace: str | None = None, moving_in: bool = False, moving_out: bool = False) -> dict:
         """Walk (or run) from where the character stands (or `frm`) through `via` to `to`, replacing the keys in
         start..end. Without `end`, a `pace` (gait.PACES: stroll, walk, brisk, run) sets the time from the length of the
-        route. preview: answer with the plan (route, footsteps and when they land, frames, note, how many keys it would
-        replace) and change nothing."""
+        route. moving_in / moving_out: already under way at `start` / still going at `end` (a cut that catches someone
+        mid-run: gait.flying_keys), still passing `frm` at `start` and `to` at `end`. preview: answer with the plan (route,
+        footsteps and when they land, frames, note, how many keys it would replace) and change nothing."""
         from . import gait
         if (style or "normal") not in gait.STYLES:
             raise StudioError(f"walk style is one of {', '.join(gait.STYLES)}")
@@ -1225,8 +1226,12 @@ class Studio(AudioMixin, ScriptMixin, PrevisMixin, PlanMixin, OutdatedMixin, Met
                             "from": [round(float(c), 3) for c in frm], "to": [round(float(c), 3) for c in to[:2]],
                             "via": via, **gait.describe(p, member["body"]), "seated": self._low(member, start),
                             "replaces": self._keys_between(member, start, end)}
-                new = rig.walk_keys(start, end, frm, to, member["body"].get("height_m", 1.7), stride, run, pitch0,
-                                    body=member["body"], fps=fps, via=via, style=style)
+                if moving_in or moving_out:
+                    new = gait.flying_keys(start, end, frm, to, member["body"], run, stride, pitch0, fps, via=via, style=style,
+                                           moving_in=bool(moving_in), moving_out=bool(moving_out))
+                else:
+                    new = rig.walk_keys(start, end, frm, to, member["body"].get("height_m", 1.7), stride, run, pitch0,
+                                        body=member["body"], fps=fps, via=via, style=style)
             except ValueError as e:
                 raise self._planner_error(e) from None
             note = getattr(gait.gait_keys, "note", "")

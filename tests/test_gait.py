@@ -131,5 +131,33 @@ class GaitTest(unittest.TestCase):
         self.assertGreater(heel[1], tip[1] + 0.03)            # pushes off over the toes, heel raised
 
 
+    def test_a_cut_can_catch_a_run_already_under_way(self):
+        """moving_in / moving_out: the start-up and the stop happen outside the frames kept, the character still passes the
+        staged points at the cut's first and last frames, and the feet stay planted (an opening's rooftop run must not stop
+        at the end of every cut)."""
+        for via in ((), ([4.0, 1.0],)):
+            b = [11.0, 0.0] if not via else [8.0, 6.0]
+            keys = gait.flying_keys(100, 138, [0.0, 0.0], b, BODY, run=True, via=via, moving_in=True, moving_out=True)
+
+            def speed(f):
+                p, q = rig.evaluate(keys, f)["root"]["pos"], rig.evaluate(keys, f + 2)["root"]["pos"]
+                return math.dist(p, q) / 2 * 24
+
+            p0, p1 = rig.evaluate(keys, 100)["root"]["pos"], rig.evaluate(keys, 138)["root"]["pos"]
+            self.assertLess(math.dist([p0[0], p0[2]], [0.0, 0.0]), 0.05, via)
+            self.assertLess(math.dist([p1[0], p1[2]], b), 0.05, via)
+            mid = speed(118)
+            self.assertGreater(mid, 5.0)
+            self.assertGreater(speed(100), 0.85 * mid, via)                 # already running at the first frame
+            self.assertGreater(speed(136), 0.85 * mid, via)                 # still running at the last
+            self.assertEqual((keys[0]["f"], keys[-1]["f"]), (100, 138))
+            planted = [r for r in contacts(keys, BODY) if r["l"][0] or r["r"][0]]
+            self.assertGreater(len(planted), 4)                               # feet still land on the floor
+        # one end only: a run that starts under way and stops at the staged point
+        keys = gait.flying_keys(100, 138, [0.0, 0.0], [11.0, 0.0], BODY, run=True, moving_in=True)
+        end = rig.evaluate(keys, 138)["root"]["pos"]
+        self.assertLess(math.dist([end[0], end[2]], [11.0, 0.0]), 0.05)
+        self.assertLess(math.dist(rig.evaluate(keys, 136)["root"]["pos"], end) / 2 * 24, 1.5)   # it does stop there
+
 if __name__ == "__main__":
     unittest.main()
