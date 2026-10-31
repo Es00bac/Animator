@@ -93,6 +93,16 @@ class ActionRigTest(unittest.TestCase):
             self.assertLess(w["head"]["pos"][1], w["pelvis"]["pos"][1])   # head below pelvis at the top of the flip
             s.engine.stop()
 
+    def test_labeled_guide_survives_a_neighbour_behind_the_camera(self):
+        """A neighbouring drawing's pose can sit behind the camera of the frame being drawn (a chasing camera that has
+        passed it): its motion arrows are left out instead of failing the drawing's preparation."""
+        member = {"id": "c", "body": {}, "keys": [{"f": 0, "root": {"pos": [0, 0, 12]}, "joints": {}},
+                                                  {"f": 10, "root": {"pos": [0, 0, 0]}, "joints": {}}]}
+        shot = {"width": 320, "height": 180, "fps": 24, "duration": 12, "cast": [member], "objects": [],
+                "camera3d": {"keys": [{"f": 0, "pos": [0, 1.5, 6], "target": [0, 1, 0], "fov": 40}]}}
+        img = guide.render_pose_labeled(shot, 10, member, (320, 180), motion_from=[0])
+        self.assertEqual(img.size, (320, 180))
+
     def test_camera_tracks_and_rolls(self):
         shot = {"cast": [{"id": "c", "body": {}, "keys": [{"f": 0, "root": {"pos": [0, 0, 0]}, "joints": {}},
                                                           {"f": 10, "root": {"pos": [3, 0, 0]}, "joints": {}}]}],

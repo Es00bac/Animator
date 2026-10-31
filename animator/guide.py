@@ -581,8 +581,8 @@ def render_pose_labeled(shot: dict, f: float, member: dict, size, window=None, m
     world = rig.solve(rig.evaluate(member.get("keys") or [], f), body)
 
     def at(p):
-        x, y, z = cam.project(p)
-        return None if x is None else (x, y)
+        q = cam.project(p)   # None behind the camera: a neighbour's pose can be there when the camera has moved a lot
+        return None if q is None or q[0] is None else (q[0], q[1])
 
     for other in motion_from or ():
         ow = rig.solve(rig.evaluate(member.get("keys") or [], other), body)
