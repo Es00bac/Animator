@@ -248,3 +248,7 @@ find faults; they cannot judge acting, appeal or timing, and a run with fewer fl
 Requirements, all from Portage: Python 3 with numpy and Pillow, ffmpeg (with ffprobe), the Codex CLI
 and Claude Code, ssh to the desktop for sound, and for the desktop app Electron 44 (`dev-util/electron-bin:44`).
 The browser code is plain ES modules with no external libraries.
+
+## License
+
+SPDX-License-Identifier: GPL-3.0-or-later. Licensed under the GNU General Public License, version 3 or later; see [COPYING](COPYING).
